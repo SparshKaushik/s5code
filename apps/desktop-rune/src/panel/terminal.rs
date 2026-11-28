@@ -37,8 +37,8 @@ enum Stream {
 }
 
 impl Stream {
-    fn for_terminal(app: &App, thread: &str, id: &str) -> Self {
-        if can_write(app, thread, id) { Self::Attach } else { Self::Observe }
+    fn for_terminal(app: &App) -> Self {
+        if super::drawer::can_operate(app) { Self::Attach } else { Self::Observe }
     }
 
     fn method(self) -> &'static str {
@@ -345,7 +345,7 @@ pub fn attach(app: &mut App, thread: &str, id: &str, payload: Value) {
     }
     app.ui.panel.terminal.gone.retain(|(t, i)| !(t == thread && i == id));
     let mut session = Session::new(thread, id);
-    session.stream = Stream::for_terminal(app, thread, id);
+    session.stream = Stream::for_terminal(app);
     if let Some(net) = app.src.net() {
         net.watch_resource(session.stream.method(), session.stream.input(&payload));
         session.payload = Some(payload);
@@ -470,7 +470,7 @@ pub fn focus(app: &mut App, thread: &str, id: &str) {
 fn can_write(app: &App, thread: &str, id: &str) -> bool {
     let local = app.ui.panel.terminal.get(thread, id).and_then(|s| s.env.as_deref())
         .is_none_or(|env| env == app.ui.env.active.as_str());
-    local && (super::drawer::can_operate(app) || app.ui.panel.drawer.owner_of(thread, id).is_none())
+    local && super::drawer::can_operate(app)
 }
 
 fn send(app: &mut App, thread: &str, id: &str, data: String) {
@@ -596,7 +596,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         if session.env.as_deref().is_some_and(|env| env != app.ui.env.active.as_str()) {
             continue;
         }
-        let stream = Stream::for_terminal(app, &session.thread, &session.id);
+        let stream = Stream::for_terminal(app);
         let switched = stream != session.stream;
         let events = match (&session.payload, app.src.net()) {
             (Some(payload), Some(net)) => {
@@ -1573,6 +1573,13 @@ pub fn fixture(app: &mut App, thread: &str, id: &str, recorded: &str) {
     apply(session, &event);
 }
 
+pub(super) fn read_only_menu_fixture(app: &mut App) {
+    let crate::Route::Thread(thread) = app.route.clone() else { return };
+    let environment = app.ui.env.active.clone();
+    crate::settings::permissions::set_session(app, &environment, json!({"authenticated": true, "permissions": ["terminal:read"]}));
+    app.ui.panel.terminal.menu = Some(Menu { thread, id: "term-1".into(), at: (850.0, 260.0), selection: false });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1596,6 +1603,21 @@ mod tests {
         assert_eq!(font_size(&settings(json!({}))), 13.);
         assert_eq!(font_size(&settings(json!({"fontSizeCode": 15, "fontSizeTerminal": 10}))), 15.);
         assert_eq!(font_size(&settings(json!({"typographyAdvanced": true, "fontSizeCode": 15, "fontSizeTerminal": 10}))), 10.);
+    }
+
+    #[test]
+    fn read_only_input_does_not_queue_while_attach_is_pending() {
+        let mut app = App::new();
+        let environment = app.ui.env.active.clone();
+        let mut session = Session::new("t", "term-1");
+        session.payload = Some(json!({"threadId":"t","terminalId":"term-1","cwd":"/repo"}));
+        app.ui.panel.terminal.sessions.push(session);
+        for (permission, queued) in [("terminal:read", None), ("terminal:operate", Some("text"))] {
+            crate::settings::permissions::set_session(&mut app, &environment, json!({"authenticated": true, "permissions": [permission]}));
+            send(&mut app, "t", "term-1", "text".into());
+            let session = app.ui.panel.terminal.get_mut("t", "term-1").unwrap();
+            assert_eq!(session.queued.take().as_deref(), queued);
+        }
     }
 
     #[test]

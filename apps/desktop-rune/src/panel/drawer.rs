@@ -360,7 +360,7 @@ pub(super) fn composer_key(app: &App, thread: &str) -> String {
 }
 
 pub(super) fn can_operate(app: &App) -> bool {
-    crate::chat::details::grants(app, "terminal:operate")
+    crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:operate")
 }
 
 /// The current thread; a draft gets the thread id it will be created with (web's draft terminals).
@@ -414,7 +414,7 @@ pub fn toggle(app: &mut App) {
         return;
     };
     if !app.ui.panel.drawer.is_open(&thread)
-        && !crate::chat::details::grants(app, "terminal:read")
+        && !crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:read")
         && !can_operate(app)
     {
         return;
@@ -445,21 +445,18 @@ pub fn sync_topbar(app: &mut App) {
 
 /// Opens the drawer on a terminal the server started, such as a setup script's
 /// (`storeEnsureTerminal` with open and active, then focus).
-pub fn show(app: &mut App, id: &str) {
-    let Some(thread) = current_thread(app) else {
-        return;
-    };
+pub(crate) fn show_for(app: &mut App, thread: &str, id: &str) {
     let drawer = &mut app.ui.panel.drawer;
-    let owner = drawer.owner_of(&thread, id);
+    let owner = drawer.owner_of(thread, id);
     if owner != Some(Owner::Panel) {
-        let state = drawer.threads.entry(thread.clone()).or_default();
+        let state = drawer.threads.entry(thread.to_owned()).or_default();
         state.open = true;
         if owner.is_none() {
             state.groups.add(id);
         }
     }
-    activate(app, &thread, id);
-    start(app, &thread, id, true);
+    activate(app, thread, id);
+    start(app, thread, id, true);
     sync_topbar(app);
 }
 
@@ -517,7 +514,7 @@ pub fn run(app: &mut App, cwd: &str, worktree: Option<&str>, input: String) {
     let running: Vec<String> = known.iter().filter(|k| k.2).map(|k| k.0.clone()).chain(drawer.iter().filter(|id| ui.terminal.get(&thread, id).is_some_and(|s| s.running)).cloned()).collect();
     let active = ui.drawer.threads.get(&thread).map(|t| t.groups.active.clone()).unwrap_or_default();
     // Reading back a reused terminal's scrollback needs terminal:read.
-    let reusable = crate::chat::details::grants(app, "terminal:read").then(|| reusable_script_terminal(&drawer, &active, &panel, &running)).flatten();
+    let reusable = crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:read").then(|| reusable_script_terminal(&drawer, &active, &panel, &running)).flatten();
     let size = reusable.is_none().then_some(SCRIPT_TERMINAL_SIZE);
     let id = reusable.unwrap_or_else(|| allocate(app, &thread));
     let state = app.ui.panel.drawer.threads.entry(thread.clone()).or_default();
@@ -1450,7 +1447,8 @@ mod tests {
     fn read_only_connections_cannot_change_the_drawer_layout() {
         let mut app = App::new();
         app.navigate(Route::Thread("t".into()));
-        crate::chat::details::set_session(&mut app, Some(Ok(json!({"authenticated": true, "scopes": ["terminal:read"]}))));
+        let environment = app.ui.env.active.clone();
+        crate::settings::permissions::set_session(&mut app, &environment, json!({"authenticated": true, "permissions": ["terminal:read"]}));
         toggle(&mut app);
         assert!(app.ui.panel.drawer.groups(Owner::Drawer, "t").unwrap().is_empty());
         terminal::known_fixture(&mut app, "t", &["term-1", "term-2"]);
