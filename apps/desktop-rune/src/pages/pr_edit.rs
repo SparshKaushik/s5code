@@ -781,7 +781,7 @@ pub fn reaction_bar(s: &App, t: &T, c: &Value) -> Option<El> {
             .child(text(count.to_string()).font(theme::TEXT_XS.features("'tnum' 1")).color(if reacted { t.c.foreground } else { t.c.muted_foreground }));
         if can_react && let Some(&(known, ..)) = REACTIONS.iter().find(|x| x.0 == content) {
             let (subject, sig) = (subject.clone(), sig.clone());
-            pill = pill.hover(t.c.primary.alpha_mul(0.12)).cursor(Cursor::Pointer).on_press(move |s: &mut App| toggle_reaction(s, &subject, &sig, known, !reacted));
+            pill = pill.focusable(true).focus_ring(1.0, -1.0, t.c.ring).hover(t.c.primary.alpha_mul(0.12)).cursor(Cursor::Pointer).on_press(move |s: &mut App| toggle_reaction(s, &subject, &sig, known, !reacted));
         }
         bar = bar.child(pill);
     }
@@ -799,6 +799,8 @@ pub fn reaction_bar(s: &App, t: &T, c: &Value) -> Option<El> {
             .border(1.0, t.c.border.alpha_mul(0.7))
             .hover(t.c.accent.alpha_mul(0.5))
             .cursor(Cursor::Pointer)
+            .focusable(true)
+            .focus_ring(1.0, -1.0, t.c.ring)
             .role("button")
             .label("Add a reaction")
             .help("Add a reaction")
