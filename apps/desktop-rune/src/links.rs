@@ -933,7 +933,7 @@ fn poll_thread(s: &mut App) -> bool {
     }
     let key = key.to_owned();
     let Some(link) = s.ui.links.pending_thread.take() else { return false };
-    crate::shell::sidebar::open_thread_in(s, &link.thread, Some(&key));
+    crate::shell::sidebar::open_environment_thread(s, &key, &link.thread);
     match link.prompt {
         Some(Err(message)) => crate::shell::palette::toast_error(s, "Could not open the linked prompt", Some(&message)),
         Some(Ok((prompt, hidden))) => place_prompt(s, &prompt, hidden, None),

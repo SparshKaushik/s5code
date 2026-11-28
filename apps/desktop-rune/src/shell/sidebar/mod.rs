@@ -177,6 +177,14 @@ impl Ui {
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("sidebar-home", scene_home),
+    ("sidebar-snooze-duration", |s| {
+        scene_home(s);
+        s.ui.shell.sidebar.custom_snooze = Some(snooze::Custom::new(vec![], s.now_ms, crate::data::Zone::Fixed(0)));
+        if let Some(custom) = &mut s.ui.shell.sidebar.custom_snooze {
+            custom.duration = true;
+            custom.amount.replace_text("1.5");
+        }
+    }),
     ("sidebar-stage-nightly", |s| {
         scene_home(s);
         s.client_settings.values.insert("environmentIdentificationMode".into(), json!("nightly-artwork"));
@@ -1267,18 +1275,13 @@ fn run_plan(s: &mut App, id: &str, plan: Plan) {
 // --- Navigation -------------------------------------------------------------------------------
 
 pub fn go(s: &mut App, route: Route) {
-    go_in(s, route, None);
-}
-
-fn go_in(s: &mut App, route: Route, environment: Option<&str>) {
-    if s.route != route {
-        let ui = &mut s.ui.shell.sidebar;
-        ui.back.push(s.route.clone());
-        ui.forward.clear();
-    } else if environment.is_none_or(|key| key == s.ui.env.active) {
+    if s.route == route {
         return;
     }
-    s.navigate_in(route, environment);
+    let ui = &mut s.ui.shell.sidebar;
+    ui.back.push(s.route.clone());
+    ui.forward.clear();
+    s.navigate(route);
 }
 
 pub fn go_back(s: &mut App) {
@@ -1296,18 +1299,29 @@ pub fn go_forward(s: &mut App) {
 }
 
 pub fn open_thread(s: &mut App, id: &str) {
-    open_thread_in(s, id, None);
-}
-
-pub(crate) fn open_thread_in(s: &mut App, id: &str, environment: Option<&str>) {
     // A side chat of the open thread opens beside it (onOpenRelatedThread's openSideChatTab).
-    if environment.is_none_or(|key| key == s.ui.env.active) && crate::chat::side::open_tab(s, id) {
+    if crate::chat::side::open_tab(s, id) {
         return;
     }
     let ui = &mut s.ui.shell.sidebar;
     ui.selected.clear();
     ui.anchor = Some(id.to_string());
-    go_in(s, Route::Thread(id.to_string()), environment);
+    go(s, Route::Thread(id.to_string()));
+}
+
+pub(crate) fn open_environment_thread(s: &mut App, environment: &str, id: &str) {
+    if crate::env::source(s, environment).is_none() {
+        return;
+    }
+    let route = Route::Thread(id.to_owned());
+    let ui = &mut s.ui.shell.sidebar;
+    ui.selected.clear();
+    ui.anchor = Some(id.to_owned());
+    if s.route != route || s.ui.env.active != environment {
+        ui.back.push(s.route.clone());
+        ui.forward.clear();
+        s.navigate_in(route, Some(environment));
+    }
 }
 
 /// `chat.new`: with several open projects, pick one in the palette; otherwise `chat.newLocal`.
