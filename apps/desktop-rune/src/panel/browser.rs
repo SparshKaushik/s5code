@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -173,6 +173,7 @@ pub struct Live {
     pub pixels: Pixels,
     /// Runs in each of its documents before the page's own scripts.
     pub script: Option<String>,
+    pub file_pdf: bool,
     messages: Arc<Mutex<Vec<String>>>,
 }
 
@@ -180,7 +181,7 @@ impl Live {
     pub fn new(url: String, width: u32, height: u32, dark: bool) -> Live {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Live { id, url, width, height, dark, pixels: Pixels::new(), script: None, messages: Arc::default() }
+        Live { id, url, width, height, dark, pixels: Pixels::new(), script: None, file_pdf: false, messages: Arc::default() }
     }
 
     /// Its Chrome let it go without `LiveClose` (a relaunch).
@@ -340,9 +341,30 @@ pub struct Shared {
 /// The Default profile, which every tab uses unless it opens in another.
 pub const DEFAULT_PROFILE: &str = "default";
 pub const INCOGNITO_PROFILE: &str = "incognito";
+const SESSION_SEPARATOR: char = '\u{1f}';
 
-/// The panel's Chrome: one process per browser profile in use, as Electron keeps one session per
-/// profile. Only the Default profile's starts with the panel; another starts with its first tab.
+/// The Chrome session for a profile on an environment, as Electron's preview partitions: each
+/// environment keeps its own cookies and cache. This machine's sessions keep the bare profile, so
+/// their logins stay.
+pub fn session(environment: &str, profile: &str) -> String {
+    if environment == crate::env::LOCAL { profile.to_owned() } else { format!("{profile}{SESSION_SEPARATOR}{environment}") }
+}
+
+/// A session's profile, and its environment when that isn't this machine.
+fn split_session(session: &str) -> (&str, Option<&str>) {
+    match session.split_once(SESSION_SEPARATOR) {
+        Some((profile, environment)) => (profile, Some(environment)),
+        None => (session, None),
+    }
+}
+
+fn file_safe(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+/// The panel's Chrome: one process per session (an environment's browser profile) in use, as
+/// Electron keeps one partition per environment and profile. Only this machine's Default starts
+/// with the panel; another starts with its first tab. Workers are keyed by `session`.
 #[derive(Default)]
 pub struct Browser {
     workers: HashMap<String, Sender<Cmd>>,
@@ -428,20 +450,23 @@ impl Browser {
         }
     }
 
-    /// Clears a profile's cookies and cache, as Electron clears its session: through its Chrome
-    /// when it runs, else by deleting its folder. A removed profile's tabs stay open, as web's
-    /// "Removed profile", and its folder goes with the last of them.
+    /// Clears a profile's cookies and cache on every environment, as Electron clears its
+    /// partitions: through each Chrome that runs, else by deleting its folder. A removed profile's
+    /// tabs stay open, as web's "Removed profile", and each folder goes with its last tab.
     pub fn clear(&mut self, profile: &str, removed: bool) {
-        match self.workers.get(profile) {
-            Some(tx) => {
-                for cmd in [Cmd::ClearCookies, Cmd::ClearCache] {
-                    let _ = tx.send(cmd);
-                }
-                if removed && !self.doomed.iter().any(|p| p == profile) {
-                    self.doomed.push(profile.to_owned());
-                }
+        let running: Vec<String> = self.workers.keys().filter(|k| split_session(k).0 == profile).cloned().collect();
+        for session in &running {
+            for cmd in [Cmd::ClearCookies, Cmd::ClearCache] {
+                let _ = self.workers[session].send(cmd);
             }
-            None => self.quit(profile, true),
+            if removed && !self.doomed.contains(session) {
+                self.doomed.push(session.clone());
+            }
+        }
+        let held: Vec<PathBuf> = running.iter().map(|s| profile_dir(s)).collect();
+        let idle: Vec<PathBuf> = session_dirs(profile).into_iter().filter(|d| !held.contains(d)).collect();
+        if !idle.is_empty() {
+            std::thread::spawn(move || idle.into_iter().for_each(|d| drop(std::fs::remove_dir_all(d))));
         }
     }
 
@@ -506,9 +531,9 @@ impl Browser {
                 }
                 if closed {
                     self.profiles.remove(&tab.unwrap_or_default());
-                    // Only the Default profile's Chrome outlives its tabs.
+                    // Only this machine's Default Chrome outlives its tabs.
                     if profile != DEFAULT_PROFILE && !self.profiles.values().any(|p| *p == profile) {
-                        let wipe = profile == INCOGNITO_PROFILE || self.doomed.iter().any(|p| *p == profile);
+                        let wipe = split_session(&profile).0 == INCOGNITO_PROFILE || self.doomed.iter().any(|p| *p == profile);
                         self.doomed.retain(|p| *p != profile);
                         self.quit(&profile, wipe);
                     }
@@ -522,15 +547,33 @@ impl Browser {
     }
 }
 
-/// Where a profile keeps its Chrome data: Default's own folder, one per named profile, and a
-/// throwaway one for Incognito, emptied whenever its Chrome starts.
-pub fn profile_dir(profile: &str) -> PathBuf {
-    let root = crate::host::t3_home().join("userdata").join("browser");
+/// Where a session keeps its Chrome data: Default's own folder, one per named profile, and a
+/// throwaway one for Incognito, emptied whenever its Chrome starts. Another environment's
+/// sessions live in a folder of their own.
+pub fn profile_dir(session: &str) -> PathBuf {
+    profile_dir_in(&crate::host::t3_home().join("userdata").join("browser"), session)
+}
+
+fn profile_dir_in(root: &Path, session: &str) -> PathBuf {
+    let (profile, environment) = split_session(session);
+    let base = environment.map_or_else(|| root.to_owned(), |e| root.join(format!("env-{}", file_safe(e))));
     match profile {
-        DEFAULT_PROFILE => root.join("rune-default"),
-        INCOGNITO_PROFILE => std::env::temp_dir().join(format!("s5-rune-incognito-{}", std::process::id())),
-        other => root.join(format!("rune-profile-{}", other.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>())),
+        DEFAULT_PROFILE => base.join("rune-default"),
+        INCOGNITO_PROFILE => std::env::temp_dir().join(format!("s5-rune-incognito-{}{}", std::process::id(), environment.map(|e| format!("-{}", file_safe(e))).unwrap_or_default())),
+        other => base.join(format!("rune-profile-{}", file_safe(other))),
     }
+}
+
+/// A profile's folders on every environment that has one.
+fn session_dirs(profile: &str) -> Vec<PathBuf> {
+    session_dirs_in(&crate::host::t3_home().join("userdata").join("browser"), profile)
+}
+
+fn session_dirs_in(root: &Path, profile: &str) -> Vec<PathBuf> {
+    let local = profile_dir_in(root, profile);
+    let name = local.file_name().map(ToOwned::to_owned).unwrap_or_default();
+    let environments = std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("env-"));
+    std::iter::once(local).chain(environments.map(|e| e.path().join(&name))).collect()
 }
 
 fn chrome_path() -> String {
@@ -563,6 +606,13 @@ pub fn shutdown() {
         let _ = child.wait();
     }
     let _ = std::fs::remove_dir_all(profile_dir(INCOGNITO_PROFILE));
+    // Other environments' Incognito folders.
+    let prefix = format!("s5-rune-incognito-{}-", std::process::id());
+    for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Stops one profile's Chrome.
@@ -579,10 +629,10 @@ fn shutdown_profile(profile: &str) {
 /// profile; a folder another instance holds falls back to a throwaway one.
 fn launch(profile: &str, scale: f32) -> Result<(Child, String, PathBuf), String> {
     let dir = profile_dir(profile);
-    if profile == INCOGNITO_PROFILE {
+    if split_session(profile).0 == INCOGNITO_PROFILE {
         let _ = std::fs::remove_dir_all(&dir);
     }
-    let spare = std::env::temp_dir().join(format!("s5-rune-chrome-{}-{profile}", std::process::id()));
+    let spare = std::env::temp_dir().join(format!("s5-rune-chrome-{}-{}", std::process::id(), file_safe(profile)));
     match launch_in(&dir, scale) {
         Ok((child, ws)) => Ok((child, ws, dir)),
         Err(_) => launch_in(&spare, scale).map(|(child, ws)| (child, ws, spare)),
@@ -1491,6 +1541,26 @@ impl Worker {
                     }
                 }
                 // A link the page opens goes to a browser tab, as web's frame hands it to the panel.
+                "Fetch.requestPaused" => {
+                    let session = v["sessionId"].as_str().unwrap_or_default();
+                    let current = p["request"]["url"].as_str();
+                    let pdf = self.lives.get(&id).is_some_and(|frame| {
+                        frame.live.file_pdf && frame.target.as_deref() == p["frameId"].as_str()
+                            && current == Some(frame.live.url.as_str())
+                    });
+                    if pdf {
+                        let document = base64::engine::general_purpose::STANDARD.encode(file_pdf_viewer(current.unwrap_or_default(), None));
+                        let headers = json!([
+                            {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                            {"name": "Cache-Control", "value": "no-store"},
+                            {"name": "Referrer-Policy", "value": "no-referrer"},
+                            {"name": "Content-Security-Policy", "value": "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'"},
+                        ]);
+                        self.send(Some(session), "Fetch.fulfillRequest", json!({"requestId": p["requestId"], "responseCode": 200, "responseHeaders": headers, "body": document}), None);
+                    } else {
+                        self.send(Some(session), "Fetch.continueRequest", json!({"requestId": p["requestId"]}), None);
+                    }
+                }
                 "Page.windowOpen" => {
                     let url = p["url"].as_str().unwrap_or_default().to_owned();
                     if url.starts_with("http") {
@@ -1651,7 +1721,7 @@ impl Worker {
                 let Some(frame) = self.lives.get_mut(&id) else { return };
                 frame.session = Some(session.clone());
                 let queue = std::mem::take(&mut frame.queue);
-                let (url, dark, script) = (frame.live.url.clone(), frame.live.dark, frame.live.script.clone());
+                let (url, dark, script, file_pdf) = (frame.live.url.clone(), frame.live.dark, frame.live.script.clone(), frame.live.file_pdf);
                 for (method, params) in [
                     ("Page.enable", json!({})),
                     ("Runtime.enable", json!({})),
@@ -1662,6 +1732,9 @@ impl Worker {
                 }
                 if let Some(source) = script {
                     self.send(Some(&session), "Page.addScriptToEvaluateOnNewDocument", json!({ "source": source }), None);
+                }
+                if file_pdf {
+                    self.send(Some(&session), "Fetch.enable", json!({"patterns": [{"resourceType": "Document", "requestStage": "Response"}]}), None);
                 }
                 self.live_view(id);
                 self.send(Some(&session), "Page.navigate", json!({ "url": url }), None);
@@ -2411,6 +2484,18 @@ fn pdf_viewer(url: &str) -> String {
     PDF_VIEWER.replace("{title}", &escape(&name)).replacen("{pdfjs}", PDFJS, 1).replacen("{worker}", PDFJS_WORKER, 1)
 }
 
+pub(super) fn file_pdf_viewer(url: &str, fixture: Option<&[u8]>) -> String {
+    let name = url.split(['?', '#']).next().unwrap_or_default().rsplit('/').next().unwrap_or("PDF");
+    let name = s5_net::url::form_urlencoded::parse(format!("name={}", name.replace('+', "%2B")).as_bytes())
+        .next().map(|(_, name)| name.into_owned()).unwrap_or_else(|| "PDF".into());
+    let title = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('{', "&#123;");
+    let bytes = fixture.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)).unwrap_or_default();
+    let worker_attributes = if fixture.is_some() { "" } else { r#"type="text/plain""# };
+    include_str!("file_viewers/pdf.html").replace("{title}", &title).replace("{bytes}", &bytes)
+        .replace("{worker_attributes}", worker_attributes)
+        .replacen("{pdfjs}", PDFJS, 1).replacen("{worker}", PDFJS_WORKER, 1)
+}
+
 // pdf.js 3.11.174 (Apache-2.0, `assets/pdfjs/LICENSE`), bundled as Electron bundles its viewer so
 // PDFs show offline. The `.txt` names keep the repo's JS lint and formatter off minified code.
 const PDFJS: &str = include_str!("../../assets/pdfjs/pdf.min.js.txt");
@@ -2954,6 +3039,45 @@ mod tests {
         b.send(Cmd::Close(1));
         assert!(matches!(drain(&default_rx)[..], [Cmd::Close(1)]));
         assert_eq!(b.workers.keys().collect::<Vec<_>>(), [DEFAULT_PROFILE]);
+    }
+
+    #[test]
+    fn each_environment_keeps_its_own_sessions_and_clearing_a_profile_reaches_them_all() {
+        let remote = session("env-2", DEFAULT_PROFILE);
+        assert_eq!(session(crate::env::LOCAL, "work"), "work", "this machine keeps its folders, so logins stay");
+        assert_ne!(remote, DEFAULT_PROFILE);
+        let root = std::env::temp_dir().join(format!("s5-rune-sessions-test-{}", std::process::id()));
+        assert_eq!(profile_dir_in(&root, DEFAULT_PROFILE), root.join("rune-default"));
+        assert_eq!(profile_dir_in(&root, &remote), root.join("env-env-2").join("rune-default"));
+        assert_eq!(profile_dir_in(&root, &session("box/1", "work")), root.join("env-box_1").join("rune-profile-work"));
+        assert_ne!(profile_dir_in(&root, &session("env-2", INCOGNITO_PROFILE)), profile_dir_in(&root, INCOGNITO_PROFILE));
+        std::fs::create_dir_all(root.join("env-env-2")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let mut dirs = session_dirs_in(&root, "work");
+        dirs.sort();
+        assert_eq!(dirs, [root.join("env-env-2").join("rune-profile-work"), root.join("rune-profile-work")]);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let mut b = Browser::default();
+        let (local_tx, local_rx) = channel();
+        let (remote_tx, remote_rx) = channel();
+        let (remote_work_tx, remote_work_rx) = channel();
+        // A name no real profile has: clearing deletes idle folders of it under the T3 home.
+        let work = format!("test-work-{}", std::process::id());
+        b.workers.insert(DEFAULT_PROFILE.into(), local_tx);
+        b.workers.insert(remote.clone(), remote_tx);
+        b.workers.insert(session("env-2", &work), remote_work_tx);
+        let drain = |rx: &Receiver<Cmd>| rx.try_iter().collect::<Vec<_>>();
+        b.open(1, Pixels::new(), DEFAULT_PROFILE);
+        b.open(2, Pixels::new(), &remote);
+        assert!(matches!(drain(&local_rx)[..], [Cmd::Open(1, _)]));
+        assert!(matches!(drain(&remote_rx)[..], [Cmd::Open(2, _)]), "the same profile on another environment is another Chrome");
+        b.clear(&work, false);
+        assert!(matches!(drain(&remote_work_rx)[..], [Cmd::ClearCookies, Cmd::ClearCache]));
+        assert!(drain(&remote_rx).is_empty() && drain(&local_rx).is_empty());
+        // Another environment's Default goes with its last tab; this machine's stays.
+        b.send(Cmd::Close(2));
+        assert!(matches!(drain(&remote_rx)[..], [Cmd::Close(2), Cmd::Quit { wipe: false }]));
     }
 
     #[test]
