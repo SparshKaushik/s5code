@@ -508,6 +508,7 @@ fn reopen_closed(app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 fn remove_surface(app: &mut App, surface: Surface) {
+    if !app.ui.panel.surfaces.contains(&surface) { return; }
     let was_active = app.ui.panel.active == Some(surface);
     if app.ui.panel.tabs.rename.as_ref().is_some_and(|(id, _)| Surface::Tab(*id) == surface) {
         tabs::finish_rename(app, true);
@@ -517,6 +518,8 @@ fn remove_surface(app: &mut App, surface: Surface) {
         app.ui.panel.active = None;
         if let Some(next) = next {
             activate(app, next);
+        } else {
+            close_panel(app);
         }
     }
 }
@@ -1365,7 +1368,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         tabs = tabs.child(tabs::dragged(app, surface, tab));
     }
     let tabs = row().h(51.).gap(4.).pl(8.).pr(12.).center_y()
-        .child(tabs::strip(app, tabs, strip_width))
+        .child(tabs::strip(app, tabs, strip_width, max_scroll))
         .children(tabs::overflow(app, t, max_scroll))
         .child(
             el().key("panel-add").child(
@@ -1748,6 +1751,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         files::preview_fixture(s, "src/lib.rs", "pub mod settings;\n", false);
     }),
+    ("panel-tabs-file-menu", |s| {
+        let scene = SCENES.iter().find(|(name, _)| *name == "panel-tabs-files").unwrap().1;
+        scene(s);
+        s.ui.panel.tab_menu = s.ui.panel.active.map(|surface| (surface, (1100., 54.)));
+    }),
     ("panel-tabs-terminal", |s| {
         panel_terminal(s, TERMINAL_DEV);
         drawer::fixture(s, drawer::Owner::Panel, &[(&[("term-1", TERMINAL_DEV), ("term-2", TERMINAL_VIM)], false), (&[("term-3", TERMINAL_HTOP)], false)], "term-1");
@@ -1871,6 +1879,15 @@ fn tab_menu(app: &App, t: &T, surface: Surface, at: (f32, f32), out: &mut Vec<El
         menu = menu.item(kit::MenuItem::new("Rename").on_select(move |s: &mut App| {
             done(s);
             tabs::rename(s, surface);
+        }));
+    }
+    if let Some(tabs::Target::File(path)) = app.ui.panel.tabs.target(surface) {
+        let path = tabs::clipboard_path(path, &workspace(app).unwrap_or_default());
+        menu = menu.item(kit::MenuItem::new("Copy path").on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            done(s);
+            tx.copy(path.clone());
+            use crate::shell::toast::{self, Kind, Toast};
+            toast::add(s, Toast::new("Path copied", Some(&path), Kind::Success), Some(toast::TIMEOUT_MS));
         }));
     }
     let close_where = move |keep: fn(usize, usize) -> bool| {
@@ -2016,6 +2033,26 @@ mod tests {
         for key in ["panel-tabs-scroll-left", "panel-tabs-scroll-right"] {
             assert!(nodes.iter().any(|e| e.key.as_deref() == Some(key) && e.rect[2] > 0.), "{key} is present on the first frame");
         }
+        let [x, y, w, h] = nodes.iter().find(|e| e.key.as_deref() == Some(tabs::STRIP)).unwrap().rect;
+        let x = x + w / 2.;
+        let y = y + h / 2.;
+        rt.pointer_move(x, y);
+        rt.wheel_event(rune::WheelEvent::new(0., 100.).at(x, y));
+        rt.frame(16.);
+        assert!(rt.elements().iter().any(|e| e.role == "tab" && e.scrolled[0] > 0.));
+    }
+
+    #[test]
+    fn closing_the_final_file_tab_hides_the_panel_and_can_be_reopened() {
+        let mut app = App::new();
+        scene(&mut app, None);
+        open_file(&mut app, "main.rs".into());
+        let active = app.ui.panel.active.unwrap();
+        close(&mut app, active);
+        assert!(app.ui.panel.active.is_none() && !app.ui.shell.panel_open);
+        assert!(reopen_closed(&mut app, &mut Tx::default()));
+        assert_eq!(app.ui.panel.active, Some(active));
+        assert!(app.ui.shell.panel_open);
     }
 
     #[test]

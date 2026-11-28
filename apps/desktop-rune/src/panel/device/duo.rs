@@ -12,6 +12,7 @@ use super::motion::{self, Quat, Vec3};
 
 /// How long a requested display handoff may take before the view settles back on the shown one.
 const HANDOFF_MS: f64 = 5000.;
+const PINCH_IDLE_MS: f64 = 160.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum RestFace {
@@ -81,6 +82,76 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
+fn rest_pivot(model: &Model, angle: f32, face: RestFace) -> Vec3 {
+    let parts = model.parts(angle);
+    let panel = if face == RestFace::Cover { 1 } else { 3 };
+    let half = match face { RestFace::Left => 1, RestFace::Right => 2, _ => 0 };
+    let half = if angle > 20. && angle < 165. { half } else { 0 };
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for mesh in model.meshes.iter().filter(|m| m.panel == panel && (half == 0 || m.part == half)) {
+        for &position in &mesh.positions {
+            let p = super::model::point(&parts[usize::from(mesh.part.min(2))], position);
+            for axis in 0..3 {
+                min[axis] = min[axis].min(p[axis]);
+                max[axis] = max[axis].max(p[axis]);
+            }
+        }
+    }
+    if min[0].is_finite() { std::array::from_fn(|i| (min[i] + max[i]) / 2.) } else { [0.; 3] }
+}
+
+/// Critically damped center and distance, with clearance from the current bounds throughout.
+#[derive(Default)]
+pub struct Framing {
+    spring: Option<(Vec3, Vec3, f64)>,
+    moving: bool,
+}
+
+impl Framing {
+    pub fn fit((min, max): (Vec3, Vec3), aspect: f32) -> Vec3 {
+        let tan_y = (super::model::FOV_Y / 2.).tan();
+        let tan_x = tan_y * aspect;
+        let size = ((max[0] - min[0]) / tan_x).max((max[1] - min[1]) / tan_y);
+        [(min[0] + max[0]) / 2., (min[1] + max[1]) / 2., (size * 0.565 + max[2]).max(1.)]
+    }
+
+    pub fn step(&mut self, target: Vec3, now: f64, hold: bool) -> bool {
+        let (position, velocity, at) = self.spring.get_or_insert((target, [0.; 3], now));
+        let dt = ((now - *at) / 1000.).max(0.) as f32;
+        *at = now;
+        let before = *position;
+        if hold {
+            self.moving = false;
+        } else if dt > 0.5 {
+            (*position, *velocity, self.moving) = (target, [0.; 3], false);
+        } else {
+            const OMEGA: f32 = 14.;
+            let decay = (-OMEGA * dt).exp();
+            self.moving = false;
+            for i in 0..3 {
+                let error = position[i] - target[i];
+                let coefficient = velocity[i] + OMEGA * error;
+                position[i] = target[i] + (error + coefficient * dt) * decay;
+                velocity[i] = (velocity[i] - OMEGA * coefficient * dt) * decay;
+                self.moving |= (position[i] - target[i]).abs() > 0.0005 || velocity[i].abs() > 0.005;
+            }
+            if !self.moving { (*position, *velocity) = (target, [0.; 3]); }
+        }
+        *position != before
+    }
+
+    pub fn eye(&self, bounds: (Vec3, Vec3), aspect: f32) -> Vec3 {
+        let mut eye = self.spring.map_or_else(|| Self::fit(bounds, aspect), |(eye, _, _)| eye);
+        let (min, max) = bounds;
+        let tan_y = (super::model::FOV_Y / 2.).tan();
+        let horizontal = (min[0] - eye[0]).abs().max((max[0] - eye[0]).abs()) / (tan_y * aspect);
+        let vertical = (min[1] - eye[1]).abs().max((max[1] - eye[1]).abs()) / tan_y;
+        eye[2] = eye[2].max(horizontal.max(vertical) * 1.02 + max[2]);
+        eye
+    }
+}
+
 /// `duoViewSnaps`: each face held to the camera in each rotation its display shows, a leaf only
 /// upright (the right) or upside down (the left) and tipped back; on the inner panel, no view or
 /// turn that shows a leaf edge on.
@@ -131,6 +202,12 @@ pub fn nearest(rotation: Quat, snaps: &[Snap]) -> Option<Snap> {
 pub struct DuoView {
     /// The hinge angle shown, eased toward `target`.
     pub angle: f32,
+    pub pivot: Vec3,
+    pub framing: Framing,
+    pub aspect: std::cell::Cell<Option<f32>>,
+    pivot_goal: Option<(f32, RestFace, Vec3)>,
+    pivot_at: Option<f64>,
+    pinch: Option<(f64, f32)>,
     target: f32,
     /// When the hinge last stepped, in `now_ms` milliseconds.
     at: Option<f64>,
@@ -168,7 +245,7 @@ impl DuoView {
     /// whether at once, when the readout changes how the Duo should be presented. `snaps` gives a
     /// display's rest views with the hinge at an angle.
     pub fn screen(&mut self, next: &Screen, rotation: Quat, snaps: &dyn Fn(u8, f32) -> Vec<Snap>) -> Option<(Quat, bool)> {
-        if self.seen.as_ref() == Some(next) {
+        if self.pinch.is_some() || self.seen.as_ref() == Some(next) {
             return None;
         }
         let previous = self.seen.replace(next.clone());
@@ -326,6 +403,64 @@ impl DuoView {
     pub fn moving(&self) -> bool {
         (self.angle - self.target).abs() > 0.01
     }
+
+    pub fn frame(&mut self, model: &Model, rotation: Quat, held: bool, now: f64) -> (bool, bool) {
+        let previous_goal = self.pivot_goal;
+        let target = match self.pivot_goal {
+            Some((angle, face, target)) if angle == self.angle && face == self.rest_face => target,
+            _ => rest_pivot(model, self.angle, self.rest_face),
+        };
+        self.pivot_goal = Some((self.angle, self.rest_face, target));
+        let before = self.pivot;
+        let mut elapsed = self.pivot_at.replace(now).map_or(0.016, |at| ((now - at) / 1000.).max(0.) as f32);
+        if previous_goal.is_some_and(|(_, _, previous)| previous == self.pivot && previous != target) {
+            elapsed = elapsed.min(0.016);
+        }
+        if previous_goal.is_none() {
+            self.pivot = target;
+        } else {
+            let amount = 1. - (-14. * elapsed).exp();
+            self.pivot = std::array::from_fn(|i| self.pivot[i] + (target[i] - self.pivot[i]) * amount);
+            if distance(self.pivot, target) <= 0.001 { self.pivot = target; }
+        }
+        let mut changed = before != self.pivot;
+        if let Some(aspect) = self.aspect.get() {
+            let world = super::model::world_at(rotation, self.pivot);
+            let bounds = super::model::bounds_in(model.posed_bounds(&model.parts(self.angle)), &world);
+            changed |= self.framing.step(Framing::fit(bounds, aspect), now, held);
+        }
+        (changed, self.pivot != target || self.framing.moving)
+    }
+
+    pub fn begin_pinch(&mut self, screen: &Screen, now: f64) {
+        self.clear_handoff();
+        self.requested_orientation = false;
+        self.touch = None;
+        let side = if screen.screen_id == Some(1) && self.angle > 20. { 1. } else { -1. };
+        self.pinch = Some((now + PINCH_IDLE_MS, side));
+    }
+
+    pub fn pinch_until(&self) -> Option<f64> { self.pinch.map(|(at, _)| at) }
+
+    pub fn end_pinch(&mut self) {
+        if self.pinch.take().is_some() && let Some(screen) = &self.seen {
+            self.target = reported_angle(screen);
+        }
+    }
+
+    pub fn pinch(&mut self, log_scale: f32, now: f64) -> Option<(f32, Quat)> {
+        let (_, side) = self.pinch?;
+        let next = (self.angle + log_scale * 120.).clamp(0., 180.);
+        self.pinch = Some((now + PINCH_IDLE_MS, side));
+        if next == self.angle { return None; }
+        let correction = motion::axis_angle([0., 1., 0.], side * (next - self.angle) * PI / 360.);
+        (self.angle, self.target) = (next, next);
+        Some((next, correction))
+    }
+}
+
+fn distance(a: Vec3, b: Vec3) -> f32 {
+    a.into_iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt()
 }
 
 #[cfg(test)]
@@ -366,6 +501,44 @@ mod tests {
         let (rolled, _) = view.screen(&screen(3, 180., None, "landscape_left"), motion::IDENTITY, &none).unwrap();
         assert!(motion::angle_to(rolled, motion::axis_angle([0., 0., 1.], 0.)) < 1e-4, "{rolled:?}");
         assert!(settled(&screen(1, 0., None, "portrait")) && !settled(&screen(1, 30., None, "portrait")));
+
+        let open = screen(3, 180., None, "portrait");
+        view.screen(&open, motion::IDENTITY, &none);
+        view.begin_pinch(&open, 100.);
+        let (angle, correction) = view.pinch(-0.25, 110.).unwrap();
+        assert_eq!(angle, 150.);
+        let matching_leaf_turn = motion::axis_angle([0., 1., 0.], 30. * PI / 360.);
+        assert!(motion::angle_to(correction, matching_leaf_turn) < 1e-5);
+        assert_eq!(view.pinch(-10., 120.).unwrap().0, 0.);
+        assert!(view.pinch(-0.25, 130.).is_none());
+        view.end_pinch();
+        assert!(view.moving(), "releasing reuses the last device readout");
+    }
+
+    #[test]
+    fn a_duo_face_changes_pivot_and_the_camera_springs_without_clipping() {
+        let model = super::super::model::model("iphone-duo", true, || {}).unwrap();
+        let mut view = DuoView { angle: 110., ..DuoView::default() };
+        view.aspect.set(Some(0.9));
+        let now = 0.;
+        view.frame(&model, motion::IDENTITY, false, now);
+        let from = view.pivot;
+        view.rest_face = RestFace::Cover;
+        let goal = rest_pivot(&model, view.angle, view.rest_face);
+        assert_ne!(from, goal);
+        let (_, moving) = view.frame(&model, motion::IDENTITY, false, now + 16.);
+        assert!(moving && distance(view.pivot, goal) < distance(from, goal) && view.pivot != goal);
+        for step in 2..=120 { view.frame(&model, motion::IDENTITY, false, f64::from(step * 16)); }
+        assert_eq!(view.pivot, goal);
+
+        let mut framing = Framing::default();
+        let base = ([-1., -1., -0.5], [1., 1., 0.5]);
+        let wider = ([-2., -1., -0.5], [4., 1., 0.5]);
+        framing.step(Framing::fit(base, 1.), 0., false);
+        framing.step(Framing::fit(wider, 1.), 16., false);
+        let eye = framing.eye(wider, 1.);
+        assert!(eye[0] > 0. && eye[0] < 1.);
+        assert!(eye[2] > Framing::fit(wider, 1.)[2], "the eye clears the right edge as it catches up");
     }
 
     #[test]

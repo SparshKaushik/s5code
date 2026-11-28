@@ -13,6 +13,8 @@ const RECORD_LIMIT: usize = 1024 * 1024;
 const COLUMNS: usize = 1024;
 const LINE_HEIGHT: f32 = 20.0;
 const SCROLL: &str = "full-file-scroll";
+const TABLE_SCROLL: &str = "full-table-scroll";
+const TABLE_ROW_HEIGHT: f32 = 29.0;
 
 fn row_key(_: &App, index: usize) -> Cow<'_, str> {
     Cow::Owned(format!("full-file-row-{index}"))
@@ -130,21 +132,29 @@ impl LargeText {
             format!("{} lines · {bytes}", super::grouped(count as u64))
         };
         let theme = *t;
-        // Rune virtualizes only a list that is the viewport's direct child, so the heading is row 0.
+        let rows = if table.is_some() { count.saturating_sub(1) } else { count };
+        let row_height = if table.is_some() { TABLE_ROW_HEIGHT } else { LINE_HEIGHT };
         let list = col().w_full().growth(GrowthSpec::default()).selection_group(true)
-            .virtual_rows(count, LINE_HEIGHT, row_key, move |app: &App, i| {
-                let Some(super::Content::Large(file)) = super::active(app) else { return el().h(LINE_HEIGHT) };
+            .virtual_rows(rows, row_height, row_key, move |app: &App, i| {
+                let Some(super::Content::Large(file)) = super::active(app) else { return el().h(row_height) };
                 match file.display_table(rendered) {
-                    Some((separator, index)) => file.table_row(separator, index, i, &theme),
+                    Some((separator, index)) => file.table_row(separator, index, i + 1, &theme),
                     None => file.source_row(app, wrap, i, &theme),
                 }
             }).virtual_rows_version(rendered);
-        let content = match table {
-            Some((_, index)) => list.min_w(56.0 + index.columns as f32 * 160.0),
-            None => list,
+        let scrolling = ScrollSpec { stick_bottom: false };
+        let content = if let Some((separator, index)) = table {
+            // One horizontal viewport keeps the header and scrolling body aligned. The body
+            // stays the vertical viewport's direct child, as Rune's virtualization requires.
+            let body = el().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
+            let header = (count > 0).then(|| self.table_row(separator, index, 0, t).key("full-table-header"));
+            el().key("full-table-horizontal").w_full().grow(1.0).min_h(0.0).min_w(0.0).scroll_x()
+                .child(col().h_full().min_w(56.0 + index.columns as f32 * 160.0).children(header).child(body))
+        } else {
+            let viewport = el().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
+            let viewport = if wrap { viewport.scroll(scrolling) } else { viewport.scroll_xy() };
+            viewport.child(list)
         };
-        let viewport = el().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
-        let viewport = if wrap && table.is_none() { viewport.scroll(ScrollSpec { stick_bottom: false }) } else { viewport.scroll_xy() };
         let full = bar(t).child(note("Full file", t).grow(1.0))
             .child(kit::icon_button(&icons::COPY, "Copy contents").variant("ghost").size("icon-xs").build(t)
                 .on_press_tx(super::super::files::copy_contents).help("Copy contents"))
@@ -153,7 +163,7 @@ impl LargeText {
         col().grow(1.0).min_h(0.0).min_w(0.0)
             .child(full).child(super::divider(t))
             .child(bar(t).child(note(summary, t)).role("status")).child(super::divider(t))
-            .child(viewport.child(content))
+            .child(content)
     }
 
     fn table_row(&self, separator: char, index: &Index, i: usize, t: &T) -> El {
@@ -161,7 +171,7 @@ impl LargeText {
         let parsed = parse_delimited(record, separator, 1, COLUMNS, 8192);
         let cells = parsed.rows.into_iter().next().unwrap_or_default();
         let font = if i == 0 { theme::XS_MEDIUM } else { theme::TEXT_XS };
-        row().w_full().min_h(29.0).fill(if i == 0 { t.c.background } else { rune::Color::TRANSPARENT })
+        row().w_full().min_h(TABLE_ROW_HEIGHT).fill(if i == 0 { t.c.background } else { rune::Color::TRANSPARENT })
             .child(table_number((i != 0).then_some(i), t))
             .children(cells.into_iter().map(|cell| row().w(160.0).px(12.0).py(6.0)
                 .child(text(cell.clone()).font(font).color(t.c.foreground).truncate().help_when_truncated(cell).selectable(i != 0))))

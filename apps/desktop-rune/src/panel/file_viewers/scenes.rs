@@ -64,7 +64,7 @@ fn large_text(app: &mut App) {
 
 fn large_table(app: &mut App) {
     scene(app, "data/builds.csv", true);
-    let fixture = format!("machine,job,elapsed,result\n{}", "Studio,Rune Linux,278,Passed\nBuild box,Server bundle,104,Passed\n".repeat(20000));
+    let fixture = format!("machine,job,elapsed,result,platform,branch,commit,runner\n{}", "Studio,Rune Linux,278,Passed,Linux,main,96f43a1,Ubuntu\nBuild box,Server bundle,104,Passed,macOS,main,96f43a1,Apple Silicon\n".repeat(20000));
     show(app, Mode::Large(Some(',')), LargeText::new(fixture.into_bytes(), Some(',')).map(Content::Large));
 }
 
@@ -76,7 +76,9 @@ fn image_zoom(app: &mut App) {
 fn shot(app: &mut App, mode: Mode, url: String, ready: bool) {
     html_frame::scene_waker(app);
     let result = (|| {
+        let pdf_script = matches!(mode, Mode::Pdf).then(browser::file_pdf_fixture_script);
         let script = match mode {
+            Mode::Pdf => pdf_script.as_deref(),
             Mode::Font => Some("addEventListener('DOMContentLoaded', () => { document.fonts.load('24px preview').then(() => window.__s5Frame?.('file-preview-ready')); });"),
             Mode::Audio => Some("addEventListener('loadedmetadata', event => { if (event.target instanceof HTMLAudioElement) window.__s5Frame?.('file-preview-ready'); }, true);"),
             _ => None,
@@ -104,7 +106,7 @@ fn shot(app: &mut App, mode: Mode, url: String, ready: bool) {
         }
         let mut frame = Frame::new(mode, String::new());
         if live.pixels.size().0 == 0 || !loaded || !finished {
-            return Err("Chrome could not render this scene.".into());
+            return Err(format!("Chrome could not render this scene (loaded: {loaded}, ready: {finished}, frame: {}).", live.pixels.size().0 > 0));
         }
         frame.still = Some(live.pixels);
         Ok(Content::Browser(frame))

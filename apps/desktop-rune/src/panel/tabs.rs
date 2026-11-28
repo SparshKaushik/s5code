@@ -121,6 +121,14 @@ pub(super) fn file_path(path: &str) -> String {
     if trimmed.is_empty() { path.to_owned() } else { trimmed.to_owned() }
 }
 
+pub(super) fn clipboard_path(path: &str, workspace: &str) -> String {
+    let windows = |path: &str| {
+        let path = path.as_bytes();
+        matches!(path, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) || path.starts_with(b"\\\\")
+    };
+    if windows(path) || (!path.starts_with('/') && windows(workspace)) { path.replace('/', "\\") } else { path.to_owned() }
+}
+
 pub(super) fn open(app: &mut App, target: Target) -> usize {
     if matches!(app.src, crate::data::Source::Live(_)) {
         super::switch_thread(app);
@@ -288,10 +296,20 @@ pub(super) fn dragged(app: &App, surface: Surface, tab: El) -> El {
     }
 }
 
-pub(super) fn strip(app: &App, tabs: El, width: f32) -> El {
+pub(super) fn strip(app: &App, tabs: El, width: f32, max_scroll: f32) -> El {
     let scroll = app.ui.panel.tabs.scroll.clone();
     let wake = app.ui.panel.waker.clone();
     row().key(STRIP).w(width).min_w(0.).h_full().scroll_x().scroll_edge_fade(24.)
+        .on_wheel(move |s: &mut App, e, tx| {
+            if e.mods.ctrl || e.mods.cmd || max_scroll <= 0. || e.dy.abs() <= e.dx.abs() { return false; }
+            let mut offset = s.ui.panel.tabs.scroll.lock().unwrap_or_else(|error| error.into_inner());
+            let current = offset.clamp(0., max_scroll);
+            let next = (current + e.dy).clamp(0., max_scroll);
+            if next == current { return false; }
+            *offset = next;
+            tx.scroll_to_x(STRIP, next);
+            true
+        })
         .on_scroll_offset(move |at: rune::ScrollPos| {
             let mut prior = scroll.lock().unwrap_or_else(|error| error.into_inner());
             let next = at.offset[0];
@@ -387,6 +405,14 @@ mod tests {
             ("C://", "C:/"), ("./", "."), ("file with spaces.rs", "file with spaces.rs"),
         ] {
             assert_eq!(file_path(input), normalized);
+        }
+        for (path, root, copied) in [
+            ("src/main.rs", "/repo", "src/main.rs"),
+            ("src/main.rs", "C:/repo", "src\\main.rs"),
+            ("src/main.rs", "\\\\server\\repo", "src\\main.rs"),
+            ("/remote/main.rs", "C:/repo", "/remote/main.rs"),
+        ] {
+            assert_eq!(clipboard_path(path, root), copied);
         }
         for malformed in [
             json!({"kind":"file","path":""}),
