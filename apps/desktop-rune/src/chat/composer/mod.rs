@@ -126,6 +126,8 @@ pub struct Ui {
     editing: Option<(String, String)>,
     /// The queued message's text when its edit began, to tell a changed edit apart.
     editing_original: String,
+    editing_revision: u64,
+    queued_saves: Vec<(u64, u64, String)>,
     /// The draft whose send was refused for its length; the message follows the prompt.
     length_error: Option<String>,
     /// Threads launched in the background, which stay closed when their launch lands.
@@ -331,8 +333,13 @@ pub fn editing_run(s: &App) -> Option<&str> {
 }
 
 pub fn edit_queued(s: &mut App, thread: &str, run: &str, text: &str) {
-    s.ui.chat.composer.editing = Some((thread.to_owned(), run.to_owned()));
-    s.ui.chat.composer.editing_original = text.to_owned();
+    let composer = &mut s.ui.chat.composer;
+    if let Some((thread, run)) = composer.editing.take() {
+        composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
+    }
+    composer.editing_revision += 1;
+    composer.editing = Some((thread.to_owned(), run.to_owned()));
+    composer.editing_original = text.to_owned();
     let d = draft_mut(s);
     d.edit = TextEdit::new(text);
     d.edit.set_caret(text.len());
@@ -342,10 +349,6 @@ pub fn edit_queued(s: &mut App, thread: &str, run: &str, text: &str) {
 /// Leaves a queued-message edit (recoverQueuedMessageEdit): a changed edit moves into the thread's
 /// draft when that is empty, so nothing typed is lost; otherwise the edit goes.
 pub fn cancel_queued_edit(s: &mut App) {
-    end_queued_edit(s, true);
-}
-
-fn end_queued_edit(s: &mut App, recover: bool) {
     let Some(thread) = s.ui.chat.composer.editing.as_ref().map(|(thread, _)| thread.clone()) else { return };
     if editing_run(s).is_none() {
         return;
@@ -356,12 +359,31 @@ fn end_queued_edit(s: &mut App, recover: bool) {
     composer.editing = None;
     let changed = edit.as_ref().is_some_and(|d| d.edit.text != composer.editing_original || !d.attachments.is_empty());
     let thread_empty = composer.drafts.get(&thread).is_none_or(|d| d.edit.text.trim().is_empty() && d.attachments.is_empty());
-    if let Some(edit) = edit.filter(|_| recover && changed && thread_empty) {
+    if let Some(edit) = edit.filter(|_| changed && thread_empty) {
         let d = composer.drafts.entry(thread).or_default();
         d.edit = edit.edit;
         d.attachments = edit.attachments;
     }
     draft_mut(s).edit.focused = true;
+}
+
+fn finish_queued_save(s: &mut App, revision: u64, thread: &str, result: Result<Value, Value>) {
+    if s.ui.chat.composer.editing_revision != revision || s.ui.chat.composer.editing.is_none() {
+        return;
+    }
+    let error = result.err().map(|error| crate::shell::palette::error_message(&error, "Could not save the edited queued message."));
+    crate::chat::timeline::error_banner::set_local(s, thread, error.as_deref());
+    if error.is_some() {
+        return;
+    }
+    let focus = editing_run(s).is_some();
+    let composer = &mut s.ui.chat.composer;
+    if let Some((thread, run)) = composer.editing.take() {
+        composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
+        if focus {
+            draft_mut(s).edit.focused = true;
+        }
+    }
 }
 
 /// How a message sent now is delivered (resolveComposerDispatchMode): an idle thread starts a
@@ -987,7 +1009,8 @@ fn resume(s: &mut App) {
 pub(crate) fn send_busy(s: &App) -> bool {
     let key = active_key(s);
     let c = &s.ui.chat.composer;
-    c.uploads.iter().any(|u| u.outgoing.key == key) || c.sends.iter().any(|(r, o)| o.key == key && c.launches.iter().any(|(l, _)| l == r))
+    (editing_run(s).is_some() && c.queued_saves.iter().any(|(_, revision, _)| *revision == c.editing_revision))
+        || c.uploads.iter().any(|u| u.outgoing.key == key) || c.sends.iter().any(|(r, o)| o.key == key && c.launches.iter().any(|(l, _)| l == r))
 }
 
 /// The mode new threads start in (`defaultRuntimeMode`); the footer names any other.
@@ -1124,9 +1147,9 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         }
         if let Some(net) = s.src.net() {
             let request = net.dispatch(json!({"type": "queued-run.edit", "commandId": s5_net::uuid(), "threadId": thread, "runId": run, "text": text}));
-            s.ui.chat.composer.sends.push((request, Outgoing { key: thread, draft: Value::Null }));
+            let composer = &mut s.ui.chat.composer;
+            composer.queued_saves.push((request, composer.editing_revision, thread));
         }
-        end_queued_edit(s, false);
         return;
     }
     if crate::chat::details::run_on::holds_send(s) || fanout::send(s) {
@@ -1575,6 +1598,12 @@ pub fn poll(s: &mut App) -> bool {
     let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s);
     let Some(net) = s.src.net() else { return false };
     let composer = &mut s.ui.chat.composer;
+    let mut queued_results = Vec::new();
+    composer.queued_saves.retain(|(request, revision, thread)| {
+        let Some(result) = net.take_reply(*request) else { return true };
+        queued_results.push((*revision, thread.clone(), result));
+        false
+    });
     let mut failed = Vec::new();
     let mut i = 0;
     while i < composer.uploads.len() {
@@ -1620,6 +1649,10 @@ pub fn poll(s: &mut App) -> bool {
             (Ok(_), _) => {}
             (Err(e), launch) => failed.push((outgoing, e, launch.map(|_| quiet))),
         }
+        changed = true;
+    }
+    for (revision, thread, result) in queued_results {
+        finish_queued_save(s, revision, &thread, result);
         changed = true;
     }
     for (outgoing, error, background) in failed {
@@ -3578,6 +3611,27 @@ mod tests {
         cancel_queued_edit(&mut s);
         assert_eq!(s.ui.chat.composer.drafts[&id].edit.text, "rewritten");
         assert!(!s.ui.chat.composer.drafts.keys().any(|k| k.starts_with("queued-edit:")));
+    }
+
+    #[test]
+    fn a_queued_save_retains_rejected_text_and_ignores_an_older_success() {
+        let mut s = App::new();
+        let thread = data::s(&s.state().threads[0], "id").to_owned();
+        s.navigate(Route::Thread(thread.clone()));
+        edit_queued(&mut s, &thread, "run-1", "original");
+        set_text(&mut s, "changed");
+        let revision = s.ui.chat.composer.editing_revision;
+        finish_queued_save(&mut s, revision, &thread, Err(json!({"message": "rejected"})));
+        assert_eq!(editing_run(&s), Some("run-1"));
+        assert_eq!(draft(&s).unwrap().edit.text, "changed");
+
+        edit_queued(&mut s, &thread, "run-1", "new edit");
+        finish_queued_save(&mut s, revision, &thread, Ok(Value::Null));
+        assert_eq!(draft(&s).unwrap().edit.text, "new edit");
+        let current = s.ui.chat.composer.editing_revision;
+        finish_queued_save(&mut s, current, &thread, Ok(Value::Null));
+        assert_eq!(editing_run(&s), None);
+        assert!(!s.ui.chat.composer.drafts.keys().any(|key| key.starts_with("queued-edit:")));
     }
 
     #[test]
