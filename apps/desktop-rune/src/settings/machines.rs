@@ -624,7 +624,7 @@ fn channel(version: &str) -> &'static str {
 }
 
 /// Web `resolveVersionMismatch`: the server is behind the client.
-fn behind(server: &str, client: &str) -> bool {
+pub(crate) fn behind(server: &str, client: &str) -> bool {
     let (server, client) = (server.trim(), client.trim());
     if server.is_empty() || client.is_empty() {
         return false;
@@ -639,51 +639,93 @@ fn behind(server: &str, client: &str) -> bool {
 }
 
 /// `crossesReleaseTrack`: Stable and Nightly; preview builds cross nothing.
-fn crosses_track(from: &str, to: &str) -> bool {
+pub(crate) fn crosses_track(from: &str, to: &str) -> bool {
     let (from, to) = (channel(from), channel(to));
     from != to && from != "preview" && to != "preview"
 }
 
 /// Web `savedServerUpdateTargets` and `ServerUpdatesAction`'s `eligible`, for one environment's config.
+#[cfg(test)]
 fn target_for(key: &str, label: &str, config: &Value, client: &str, connected: bool) -> Option<Target> {
+    assess(key, label, Some(config), client, connected, false)?.ok()
+}
+
+/// Web `collectServerUpdateTargets` for one saved server: `None` while it is current, else the
+/// update it can take or why update everything skips it. Update everything also holds a preview
+/// server to its channel; a single server's update only refuses crossing Stable and Nightly.
+fn assess(key: &str, label: &str, config: Option<&Value>, client: &str, connected: bool, same_channel: bool) -> Option<Result<Target, String>> {
+    let Some(config) = config else { return Some(Err("not connected".into())) };
     let environment = &config["environment"];
-    let server = environment["serverVersion"].as_str()?;
-    let self_update = environment["capabilities"]["serverSelfUpdate"].as_str()?;
-    let desktop_app = environment["capabilities"]["desktopAppUpdate"] == true;
-    if !connected || !behind(server, client) || (self_update == "desktop-managed" && !desktop_app) {
+    let server = environment["serverVersion"].as_str().unwrap_or_default();
+    if !behind(server, client) {
         return None;
     }
-    if config["managedPolicy"]["limits"]["updates"]["mode"] == "off" || crosses_track(server, client) {
-        return None;
+    if !connected {
+        return Some(Err("not connected".into()));
     }
-    Some(Target { key: key.to_owned(), label: label.to_owned(), self_update: self_update.to_owned(), target_version: client.trim().to_owned() })
+    let self_update = environment["capabilities"]["serverSelfUpdate"].as_str();
+    let policy = &config["managedPolicy"];
+    let organization = policy["organization"].as_str().unwrap_or_default();
+    // `managedMachineUpdateDenial`: a desktop app's own feed isn't held to the nightly limit.
+    if policy["limits"]["updates"]["mode"] == "off" {
+        return Some(Err(format!("{organization} manages T3 Code updates.")));
+    }
+    if self_update != Some("desktop-managed") && policy["limits"]["updates"]["allowNightly"] == false && channel(client) != "stable" {
+        return Some(Err(format!("{organization} manages T3 Code updates. Only stable releases can be installed.")));
+    }
+    let Some(self_update) = self_update else { return Some(Err("needs a manual update".into())) };
+    if self_update == "desktop-managed" && environment["capabilities"]["desktopAppUpdate"] != true {
+        return Some(Err("needs a newer desktop app".into()));
+    }
+    if self_update != "desktop-managed" && (crosses_track(server, client) || (same_channel && channel(server) != channel(client))) {
+        return Some(Err(format!("on the {} channel", channel(server))));
+    }
+    Some(Ok(Target { key: key.to_owned(), label: label.to_owned(), self_update: self_update.to_owned(), target_version: client.trim().to_owned() }))
 }
 
 /// The version this client ships: the server it bundles.
-fn client_version(s: &App) -> Option<String> {
-    env::source(s, env::LOCAL)?.state().config.as_ref()?["environment"]["serverVersion"].as_str().map(str::to_owned)
+fn client_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        if let Some(version) = option_env!("APP_VERSION").map(str::trim).filter(|version| !version.is_empty()) {
+            return version.to_owned();
+        }
+        let web: Value = serde_json::from_str(include_str!("../../../web/package.json")).expect("web package manifest");
+        web["version"].as_str().expect("web package version").to_owned()
+    })
 }
 
-pub(crate) fn targets(s: &App) -> Vec<Target> {
-    let Some(client) = client_version(s) else { return Vec::new() };
+pub(crate) fn config_version_gap(config: &Value) -> Option<(String, &'static str)> {
+    let server = config["environment"]["serverVersion"].as_str()?.trim();
+    let client = client_version();
+    behind(server, client).then(|| (server.to_owned(), client))
+}
+
+/// Every saved server behind this client: its update, or why it can't take one.
+pub(crate) fn assessed(s: &App, same_channel: bool) -> Vec<(String, String, Result<Target, String>)> {
+    let client = client_version();
     s.ui.env
         .saved
         .iter()
         .filter(|e| !s.ui.env.off.contains(&e.id))
         .filter_map(|e| {
-            let state = env::source(s, &e.id)?.state();
+            let state = env::source(s, &e.id).map(|src| src.state());
             // Web `OutdatedServerUpdateAction`: an outdated server's descriptor stands in for its config.
-            if let Some(descriptor) = env::outdated(s, &e.id) {
-                return target_for(&e.id, &e.label, &json!({"environment": descriptor}), &client, state.conn == s5_net::Conn::Open);
-            }
-            target_for(&e.id, &e.label, state.config.as_ref()?, &client, env::connected(s, &e.id))
+            let verdict = match (env::outdated(s, &e.id), state) {
+                (Some(descriptor), state) => assess(&e.id, &e.label, Some(&json!({"environment": descriptor})), client, state.is_some_and(|st| st.conn == s5_net::Conn::Open), same_channel),
+                (None, state) => assess(&e.id, &e.label, state.and_then(|st| st.config.as_ref()), client, env::connected(s, &e.id), same_channel),
+            };
+            verdict.map(|v| (e.id.clone(), e.label.clone(), v))
         })
         .collect()
 }
 
+pub(crate) fn targets(s: &App) -> Vec<Target> {
+    assessed(s, false).into_iter().filter_map(|(_, _, verdict)| verdict.ok()).collect()
+}
+
 fn update_all(s: &mut App) {
-    let pending: Vec<String> = s.ui.settings.connections.machines.updating.iter().map(|(_, t)| t.key.clone()).collect();
-    let available: Vec<Target> = targets(s).into_iter().filter(|t| !pending.contains(&t.key)).collect();
+    let available: Vec<Target> = targets(s).into_iter().filter(|t| !row_updating(s, &t.key)).collect();
     if available.iter().any(|t| t.self_update == "desktop-managed") {
         s.ui.settings.connections.machines.confirm = Some(available);
         return;
@@ -692,14 +734,14 @@ fn update_all(s: &mut App) {
 }
 
 /// Web `resolveServerConfigVersionMismatch`: `(server, client)` while this server is behind.
-pub(super) fn version_gap(s: &App, key: &str) -> Option<(String, String)> {
-    let client = client_version(s)?;
+pub(crate) fn version_gap(s: &App, key: &str) -> Option<(String, String)> {
+    let client = client_version();
     let environment = match env::outdated(s, key) {
         Some(descriptor) => descriptor,
         None => &env::source(s, key)?.state().config.as_ref()?["environment"],
     };
     let server = environment["serverVersion"].as_str()?.trim().to_owned();
-    behind(&server, &client).then(|| (server, client.trim().to_owned()))
+    behind(&server, client).then(|| (server, client.trim().to_owned()))
 }
 
 /// Web's per-row `ServerUpdateAction`: whether this saved server can update to this client.
@@ -709,10 +751,15 @@ pub(super) fn row_update(s: &App, key: &str) -> bool {
 
 pub(crate) fn row_updating(s: &App, key: &str) -> bool {
     let machines = &s.ui.settings.connections.machines;
-    machines.updating.iter().any(|(_, t)| t.key == key) || machines.committing.iter().any(|(_, t, _)| t.key == key)
+    matches!(crate::chat::server_update::status_on(s, key), crate::chat::server_update::Status::Running { .. })
+        || machines.updating.iter().any(|(_, t)| t.key == key)
+        || machines.committing.iter().any(|(_, t, _)| t.key == key)
 }
 
 pub(super) fn row_failure<'a>(s: &'a App, key: &str) -> Option<&'a str> {
+    if let crate::chat::server_update::Status::Failed { message, .. } = crate::chat::server_update::status_on(s, key) {
+        return Some(message);
+    }
     s.ui.settings.connections.machines.failed.get(key).map(String::as_str)
 }
 
@@ -730,10 +777,16 @@ pub(super) fn update_row(s: &mut App, key: &str) {
 
 fn start(s: &mut App, targets: Vec<Target>) {
     for target in targets {
+        if row_updating(s, &target.key) {
+            continue;
+        }
         s.ui.settings.connections.machines.failed.remove(&target.key);
         // Web `canUpdateServer`: the session there must hold environment:maintain. An outdated
         // server's session can't be read, and web's `OutdatedServerUpdateAction` leaves it to the server.
-        if env::outdated(s, &target.key).is_none() && !super::permissions::can_on(s, &target.key, "environment:maintain") {
+        if env::outdated(s, &target.key).is_none() {
+            if super::permissions::can_on(s, &target.key, "environment:maintain") {
+                crate::chat::server_update::start_on(s, &target.key, &target.target_version, Some(target.label));
+            }
             continue;
         }
         let Some(id) = env::net_of(s, &target.key).map(|net| net.request("server.updateServer", json!({"targetVersion": target.target_version}))) else { continue };
@@ -817,7 +870,7 @@ pub(super) fn update_all_button(s: &App, t: &T) -> Option<El> {
     if targets.is_empty() {
         return None;
     }
-    let pending = !s.ui.settings.connections.machines.updating.is_empty();
+    let pending = targets.iter().any(|target| row_updating(s, &target.key));
     Some(kit::Button::new("Update all").variant("ghost-muted").size("xs").disabled(pending).on_press(update_all).build(t))
 }
 
@@ -974,6 +1027,29 @@ mod tests {
         assert!(target_for("k", "Box", &config("desktop-managed", true, "auto"), "0.1.7", true).is_some());
         assert!(target_for("k", "Box", &config("binary", false, "off"), "0.1.7", true).is_none(), "managed updates off");
         assert!(target_for("k", "Box", &config("binary", false, "auto"), "0.1.6", true).is_none(), "current");
+
+        // Update everything lists the rest as skipped, with web's reasons in its order.
+        let reason = |config: Option<&Value>, client: &str, connected: bool| assess("k", "Box", config, client, connected, true).and_then(Result::err);
+        assert_eq!(reason(None, "0.1.7", false).as_deref(), Some("not connected"), "no config yet");
+        assert_eq!(reason(Some(&config("binary", false, "auto")), "0.1.7", false).as_deref(), Some("not connected"));
+        assert_eq!(reason(Some(&config("binary", false, "auto")), "0.1.6", false), None, "a current server isn't listed");
+        let mut manual = config("binary", false, "auto");
+        manual["environment"]["capabilities"]["serverSelfUpdate"] = Value::Null;
+        assert_eq!(reason(Some(&manual), "0.1.7", true).as_deref(), Some("needs a manual update"));
+        assert_eq!(reason(Some(&config("desktop-managed", false, "auto")), "0.1.7", true).as_deref(), Some("needs a newer desktop app"));
+        let mut org = config("binary", false, "off");
+        org["managedPolicy"]["organization"] = json!("Acme");
+        assert_eq!(reason(Some(&org), "0.1.7", true).as_deref(), Some("Acme manages T3 Code updates."));
+        org["managedPolicy"]["limits"]["updates"] = json!({"mode": "auto", "allowNightly": false});
+        assert_eq!(reason(Some(&org), "0.1.8-nightly.20261101.1", true).as_deref(), Some("Acme manages T3 Code updates. Only stable releases can be installed."));
+        assert_eq!(reason(Some(&org), "0.1.7", true), None, "a stable target is allowed");
+        let mut nightly = config("boot-service", false, "auto");
+        nightly["environment"]["serverVersion"] = json!("0.1.6-nightly.20261101.1");
+        assert_eq!(reason(Some(&nightly), "0.1.7", true).as_deref(), Some("on the nightly channel"));
+        let mut preview = config("boot-service", false, "auto");
+        preview["environment"]["serverVersion"] = json!("0.1.6-preview.20261101.1");
+        assert_eq!(reason(Some(&preview), "0.1.7", true).as_deref(), Some("on the preview channel"));
+        assert!(target_for("k", "Box", &preview, "0.1.7", true).is_some(), "FAILED: a single server's update may leave preview");
     }
 
     #[test]
