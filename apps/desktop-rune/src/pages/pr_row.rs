@@ -791,7 +791,7 @@ pub fn checks(s: &App, t: &T, e: &Value, overlays: &mut Vec<El>) -> Option<El> {
     let key = row_key(e);
     let open = u.checks_open.as_deref() == Some(key.as_str());
     let entry = e.clone();
-    let trigger = el().cursor(Cursor::Pointer).role("button").label(format!("Checks: {label}")).child(icon(glyph, 14.0).color(ink)).on_press(move |s: &mut App| toggle_checks(s, &entry));
+    let trigger = el().focusable(true).focus_ring(1.0, -1.0, t.c.ring).cursor(Cursor::Pointer).role("button").label(format!("Checks: {label}")).child(icon(glyph, 14.0).color(ink)).on_press(move |s: &mut App| toggle_checks(s, &entry));
     let mut popover = Popover::new(format!("pr-checks-{key}"))
         .trigger(trigger)
         .open(open)

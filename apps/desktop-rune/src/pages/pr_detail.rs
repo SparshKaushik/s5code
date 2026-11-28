@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, Cursor, El, Live, ScrollSpec, Spring, Tx, col, el, icon, row, spacer, text};
 use rune_kit::diff::{FileDiff, LineKind};
 use rune_kit::markdown::{Markdown, MarkdownStyle};
 use serde_json::{Value, json};
@@ -93,6 +93,7 @@ pub struct Ui {
     pub meta: super::pr_meta::Ui,
     /// The header's condensed state per tab, which the scrollers set (condensedByTab).
     pub(super) condense: Arc<Condense>,
+    crumbs: Option<(bool, CrumbLayer, CrumbLayer)>,
     /// `sourceControl.appAccess` for the repository: what was asked, the request, the status.
     pub(super) app_access: (String, Option<u64>, Option<String>),
 }
@@ -115,6 +116,44 @@ impl Condense {
             self.tabs.fetch_or(1 << tab, Ordering::Relaxed);
         } else {
             self.tabs.fetch_and(!(1 << tab), Ordering::Relaxed);
+        }
+    }
+}
+
+struct CrumbLayer {
+    opacity: Live<f32>,
+    offset: Live<[f32; 2]>,
+    hidden_y: f32,
+}
+
+impl CrumbLayer {
+    fn new(shown: bool, hidden_y: f32) -> Self {
+        Self {
+            opacity: Live::new(if shown { 1.0 } else { 0.0 }),
+            offset: Live::new([0.0, if shown { 0.0 } else { hidden_y }]),
+            hidden_y,
+        }
+    }
+
+    fn show(&self, shown: bool) {
+        if shown {
+            let delay = std::time::Duration::from_millis(50);
+            self.opacity.pulse(0.0, 1.0, delay);
+            self.offset.pulse([0.0, self.hidden_y], [0.0, 0.0], delay);
+        } else {
+            self.opacity.set(0.0);
+            self.offset.set([0.0, self.hidden_y]);
+        }
+    }
+
+    fn bind(&self, layer: El, shown: bool) -> El {
+        if shown {
+            let enter = Spring::new(0.15, 0.0);
+            layer.live_opacity(self.opacity.smooth(Spring::NONE).rest(enter))
+                .live_offset(self.offset.smooth(Spring::NONE).rest(enter))
+        } else {
+            let exit = Spring::new(0.1, 0.0);
+            layer.live_opacity(self.opacity.smooth(exit)).live_offset(self.offset.smooth(exit))
         }
     }
 }
@@ -164,9 +203,25 @@ pub(super) fn scroller(tab: usize) -> String {
 
 /// Restores the condensed tab's scroll offset before the next paint; true when the header flipped.
 pub fn anchor_header(s: &mut App, tx: &mut Tx) -> bool {
-    let u = &s.ui.pages.detail;
+    let u = &mut s.ui.pages.detail;
     let tabs = u.condense.tabs.load(Ordering::Relaxed);
-    let flipped = u.condense.shown.swap(tabs, Ordering::Relaxed) != tabs;
+    let mut flipped = u.condense.shown.swap(tabs, Ordering::Relaxed) != tabs;
+    if u.detail.is_some() {
+        let condensed = u.condense.on(u.tab);
+        match &mut u.crumbs {
+            Some((previous, full, short)) if *previous != condensed => {
+                *previous = condensed;
+                full.show(!condensed);
+                short.show(condensed);
+                flipped = true;
+            }
+            None => {
+                u.crumbs = Some((condensed, CrumbLayer::new(!condensed, -4.0), CrumbLayer::new(condensed, 4.0)));
+                flipped = true;
+            }
+            _ => {}
+        }
+    }
     let Some((tab, y)) = u.condense.anchor.lock().ok().and_then(|mut a| a.take()) else { return flipped };
     if tab == u.tab && u.condense.on(tab) {
         tx.scroll_to_y(scroller(tab), y);
@@ -1242,12 +1297,9 @@ fn top(s: &App, t: &T, d: &Value, loaded: bool, overlays: &mut Vec<El>) -> El {
             .help("Back to pull requests")
             .ml(-6.0)
     });
-    // PullRequestDetailCrumbs: both rows stay in one cell and trade places once the title has
-    // scrolled away. The shell lands opacity and moves at once, so they cross through their
-    // colours' alpha, which settles in 150 ms; the hidden row is inert.
+    // Live properties animate through the shell's instant layout commits.
     let u = &s.ui.pages.detail;
     let condensed = loaded && u.condense.on(u.tab);
-    let fade = |c: Color, shown: bool| c.alpha_mul(if shown { 1.0 } else { 0.0 });
     let number = |key: &'static str, shown: bool| {
         let open_url = open_url.clone();
         row()
@@ -1259,8 +1311,8 @@ fn top(s: &App, t: &T, d: &Value, loaded: bool, overlays: &mut Vec<El>) -> El {
             .focusable(shown)
             .label(format!("Open {singular} #{} on host", d["number"]))
             .help(on_host.clone())
-            .child(text(format!("#{}", d["number"])).font(theme::XS_MEDIUM.features("'tnum' 1")).color(fade(tone(t, d), shown)).motion(kit::motion::COLOR))
-            .child(icon(&i::EXTERNAL_LINK, 10.0).color(fade(tone(t, d), shown)).motion(kit::motion::COLOR))
+            .child(text(format!("#{}", d["number"])).font(theme::XS_MEDIUM.features("'tnum' 1")).color(tone(t, d)).motion(kit::motion::COLOR))
+            .child(icon(&i::EXTERNAL_LINK, 10.0).color(tone(t, d)).motion(kit::motion::COLOR))
             // onAuxClick: a middle click opens it too.
             .pointer_buttons([rune::PointerButton::Middle])
             .on_press_tx(move |_: &mut App, tx: &mut Tx| {
@@ -1268,22 +1320,26 @@ fn top(s: &App, t: &T, d: &Value, loaded: bool, overlays: &mut Vec<El>) -> El {
             })
             .on_secondary_press(|s: &mut App, at: rune::PointerPress, _: &mut Tx| ui(s).number_menu = Some((at.x, at.y)))
     };
-    let layer = |key: &'static str, shown: bool| {
+    let layer = |key: &'static str, shown: bool, motion: Option<&CrumbLayer>| {
         let layer = row().key(key).gap(6.0).center_y().shrink().min_w(0.0);
-        if shown { layer } else { layer.absolute(0.0, 0.0).w_full().h_full().inert() }
+        let layer = if shown { layer } else { layer.absolute(0.0, 0.0).w_full().h_full().inert() };
+        match motion {
+            Some(motion) => motion.bind(layer, shown),
+            None => layer.opacity(if shown { 1.0 } else { 0.0 }),
+        }
     };
-    let repo = text(repository.clone()).font(theme::XS_MEDIUM).color(fade(t.c.muted_foreground, !condensed)).motion(kit::motion::COLOR).truncate().shrink().min_w(0.0);
+    let repo = text(repository.clone()).font(theme::XS_MEDIUM).color(t.c.muted_foreground).motion(kit::motion::COLOR).truncate().shrink().min_w(0.0);
     let repo = match repo_url {
         Some(url) => repo.key("pr-detail-repository").cursor(Cursor::Pointer).role("link").focusable(!condensed).help(format!("Open {repository} repository")).on_press_tx(move |_: &mut App, tx: &mut Tx| {
             let _ = tx.open_url(&url);
         }),
         None => repo.help(repository),
     };
-    let full = layer("pr-crumbs-full", !condensed).child(repo).child(number("pr-detail-number", !condensed));
+    let full = layer("pr-crumbs-full", !condensed, u.crumbs.as_ref().map(|(_, full, _)| full)).child(repo).child(number("pr-detail-number", !condensed));
     let short = loaded.then(|| {
         let title = field(d, "title").to_string();
-        let title = text(title.clone()).font(theme::XS_MEDIUM).color(fade(t.c.foreground, condensed)).motion(kit::motion::COLOR).truncate().shrink().min_w(0.0).help(title);
-        layer("pr-crumbs-condensed", condensed).child(number("pr-detail-number-condensed", condensed)).child(title)
+        let title = text(title.clone()).font(theme::XS_MEDIUM).color(t.c.foreground).motion(kit::motion::COLOR).truncate().shrink().min_w(0.0).help(title);
+        layer("pr-crumbs-condensed", condensed, u.crumbs.as_ref().map(|(_, _, short)| short)).child(number("pr-detail-number-condensed", condensed)).child(title)
     });
     let cell = el().shrink().min_w(0.0).child(full).children(short);
     let crumbs = row().gap(6.0).center_y().shrink().min_w(0.0).children(back).child(cell);
@@ -1757,6 +1813,8 @@ fn copyable(s: &App, t: &T, key: &'static str, value: String, (copy_label, copie
         .radius(radius::SM)
         .hover(t.c.accent.alpha_mul(0.45))
         .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(1.0, -1.0, t.c.ring)
         .role("button")
         .label(if copied { copied_label.to_string() } else { copy_label })
         .help(tip)
@@ -1881,6 +1939,8 @@ fn checks_popover(s: &App, t: &T, checks: &[Value], stale: bool, (glyph, ink, la
     let trigger = row()
         .center_y()
         .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(1.0, -1.0, t.c.ring)
         .role("button")
         .label(format!("Checks: {label}"))
         .child(icon(glyph, 14.0).color(ink))
@@ -2141,6 +2201,8 @@ fn collapsed(s: &App, t: &T, item: &conv::Item) -> El {
                 .radius(radius::MD)
                 .hover(t.c.muted)
                 .cursor(Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(1.0, -1.0, t.c.ring)
                 .role("button")
                 .label(label)
                 .child(text(label).font(theme::TEXT_XS).color(muted))

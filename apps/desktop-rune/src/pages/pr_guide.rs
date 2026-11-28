@@ -1184,6 +1184,8 @@ fn rail(t: &T, stops: &[Value], position: usize, seen: &HashSet<usize>, count: b
             .py(6.0)
             .radius(radius::MD)
             .cursor(Cursor::Pointer)
+            .focusable(true)
+            .focus_ring(1.0, -1.0, t.c.ring)
             .role("button")
             .label(title.clone())
             .child(bullet)
