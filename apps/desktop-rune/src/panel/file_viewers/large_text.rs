@@ -114,11 +114,14 @@ impl LargeText {
         rendered.then(|| self.table.as_ref().map(|(separator, index)| (*separator as char, index))).flatten()
     }
 
-    pub(super) fn reveal(&self, line: Option<usize>, tx: &mut Tx) {
-        if let Some(line) = line {
-            let line = line.saturating_sub(1).min(self.lines.count().saturating_sub(1));
-            tx.scroll_to_y(SCROLL, (line as f32 - 2.0).max(0.0) * LINE_HEIGHT);
-        }
+    pub(super) fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
+        let Some(line) = line else { return };
+        let (key, count, header, height) = match self.display_table(rendered) {
+            Some((_, index)) => (TABLE_SCROLL, index.count(), 1, TABLE_ROW_HEIGHT),
+            None => (SCROLL, self.lines.count(), 0, LINE_HEIGHT),
+        };
+        let row = line.saturating_sub(1).min(count.saturating_sub(1)).saturating_sub(header);
+        tx.scroll_to_y(key, row.saturating_sub(2) as f32 * height);
     }
 
     pub(super) fn view(&self, app: &App, rendered: bool, wrap: bool, t: &T) -> El {
@@ -138,7 +141,10 @@ impl LargeText {
             .virtual_rows(rows, row_height, row_key, move |app: &App, i| {
                 let Some(super::Content::Large(file)) = super::active(app) else { return el().h(row_height) };
                 match file.display_table(rendered) {
-                    Some((separator, index)) => file.table_row(separator, index, i + 1, &theme),
+                    Some((separator, index)) => {
+                        let selected = super::shown_line(app).is_some_and(|line| line.clamp(1, index.count().max(1)) == i + 2);
+                        file.table_row(separator, index, i + 1, selected, &theme)
+                    }
                     None => file.source_row(app, wrap, i, &theme),
                 }
             }).virtual_rows_version(rendered);
@@ -147,7 +153,8 @@ impl LargeText {
             // One horizontal viewport keeps the header and scrolling body aligned. The body
             // stays the vertical viewport's direct child, as Rune's virtualization requires.
             let body = el().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
-            let header = (count > 0).then(|| self.table_row(separator, index, 0, t).key("full-table-header"));
+            let selected = super::shown_line(app) == Some(1);
+            let header = (count > 0).then(|| self.table_row(separator, index, 0, selected, t).key("full-table-header"));
             el().key("full-table-horizontal").w_full().grow(1.0).min_h(0.0).min_w(0.0).scroll_x()
                 .child(col().h_full().min_w(56.0 + index.columns as f32 * 160.0).children(header).child(body))
         } else {
@@ -166,12 +173,13 @@ impl LargeText {
             .child(content)
     }
 
-    fn table_row(&self, separator: char, index: &Index, i: usize, t: &T) -> El {
+    fn table_row(&self, separator: char, index: &Index, i: usize, selected: bool, t: &T) -> El {
         let record = index.record(&self.source, i);
         let parsed = parse_delimited(record, separator, 1, COLUMNS, 8192);
         let cells = parsed.rows.into_iter().next().unwrap_or_default();
         let font = if i == 0 { theme::XS_MEDIUM } else { theme::TEXT_XS };
-        row().w_full().min_h(TABLE_ROW_HEIGHT).fill(if i == 0 { t.c.background } else { rune::Color::TRANSPARENT })
+        let background = if selected { t.c.accent } else if i == 0 { t.c.background } else { rune::Color::TRANSPARENT };
+        row().w_full().min_h(TABLE_ROW_HEIGHT).fill(background)
             .child(table_number((i != 0).then_some(i), t))
             .children(cells.into_iter().map(|cell| row().w(160.0).px(12.0).py(6.0)
                 .child(text(cell.clone()).font(font).color(t.c.foreground).truncate().help_when_truncated(cell).selectable(i != 0))))
@@ -207,5 +215,31 @@ mod tests {
         assert_eq!(index.record(&file.source, 1), "old,\"a\r\nb\"");
         assert_eq!(index.record(&file.source, 2), "new,c");
         assert!(LargeText::new(b"invalid\0text".to_vec(), None).is_err());
+    }
+
+    #[test]
+    fn the_table_header_stays_above_virtual_rows_and_shares_their_horizontal_offset() {
+        let mut app = App::new();
+        let scene = super::super::SCENES.iter().find(|(name, _)| *name == "panel-file-large-table").unwrap().1;
+        scene(&mut app);
+        let mut runtime = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::new(true, 1.));
+        runtime.frame(0.);
+        runtime.frame(0.016);
+        let header = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
+            .find(|element| element.key.as_deref() == Some("full-table-header")).unwrap();
+        let before = header(&runtime);
+        runtime.update(|_, tx| {
+            tx.scroll_to_y(TABLE_SCROLL, 870.);
+            tx.scroll_to_x("full-table-horizontal", 220.);
+        });
+        runtime.frame(0.016);
+        let after = header(&runtime);
+        assert!((after.rect[1] - before.rect[1]).abs() < 0.5);
+        assert!(after.scrolled[0] > 0.);
+        let row = runtime.elements().into_iter().find(|element| {
+            element.key.as_deref().and_then(|key| key.strip_prefix("full-file-row-"))
+                .and_then(|index| index.parse::<usize>().ok()).is_some_and(|index| index >= 30)
+        }).expect("later rows are mounted");
+        assert_eq!(row.scrolled[0], after.scrolled[0]);
     }
 }

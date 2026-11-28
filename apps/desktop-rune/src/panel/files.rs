@@ -415,6 +415,12 @@ fn use_asset(app: &mut App, purpose: AssetUse) {
 
 /// "Save file": a copy of the file wherever the user picks, as web's download does.
 pub(super) fn save_as(app: &mut App, tx: &mut Tx) {
+    if let Some(super::tabs::Target::Attachment(id)) = super::active_target(app) {
+        if let Some((url, name)) = crate::chat::timeline::attachments::panel_file(app, id) {
+            crate::chat::timeline::media::save_attachment(app, url.to_owned(), name.to_owned(), tx);
+        }
+        return;
+    }
     let name = fp::file_name(&app.ui.panel.files.selected).to_owned();
     let options = rune::FileDialogOptions { title: "Save file".into(), file_name: Some(name), ..Default::default() };
     tx.save_file(options, |app: &mut App, picked: rune::FileDialogResult, _| {
@@ -433,7 +439,7 @@ pub(super) fn copy_contents(app: &mut App, tx: &mut Tx) {
 
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-fn rendered_on(ui: &Ui) -> bool {
+pub(super) fn rendered_on(ui: &Ui) -> bool {
     ui.rendered.unwrap_or(matches!(fp::kind(&ui.selected), Kind::Table(_) | Kind::Mermaid))
 }
 
