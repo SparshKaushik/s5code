@@ -30,11 +30,39 @@ const MULTI_CLICK_MENU: Duration = Duration::from_millis(500);
 /// Middle-click pastes the terminal's own selection on X11-style desktops (`isMiddleClickPastePlatform`).
 const MIDDLE_PASTE: bool = cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"));
 
+#[derive(Clone, Copy, PartialEq)]
+enum Stream {
+    Attach,
+    Observe,
+}
+
+impl Stream {
+    fn for_terminal(app: &App) -> Self {
+        if super::drawer::can_operate(app) { Self::Attach } else { Self::Observe }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            Self::Attach => "terminal.attach",
+            Self::Observe => "terminal.observe",
+        }
+    }
+
+    fn input(self, payload: &Value) -> Value {
+        match self {
+            Self::Attach => payload.clone(),
+            Self::Observe => json!({"threadId": payload["threadId"], "terminalId": payload["terminalId"]}),
+        }
+    }
+}
+
 pub struct Session {
     pub thread: String,
     pub id: String,
     pub vt: Vt,
     payload: Option<Value>,
+    env: Option<String>,
+    stream: Stream,
     sequence: Option<u64>,
     pub status: String,
     pub label: String,
@@ -75,6 +103,8 @@ impl Session {
             id: id.into(),
             vt: Vt::new(80, 24),
             payload: None,
+            env: None,
+            stream: Stream::Attach,
             sequence: None,
             status: String::new(),
             label: String::new(),
@@ -186,7 +216,8 @@ fn add_to_chat(s: &mut App, thread: &str, id: &str) {
     for session in &mut s.ui.panel.terminal.sessions {
         session.input.focused = false;
     }
-    crate::chat::composer::add_terminal_context(s, thread, id, &label, start, end, &text);
+    let key = super::drawer::composer_key(s, thread);
+    crate::chat::composer::add_terminal_context(s, &key, id, &label, start, end, &text);
 }
 
 pub fn label_for(id: &str) -> String {
@@ -314,9 +345,11 @@ pub fn attach(app: &mut App, thread: &str, id: &str, payload: Value) {
     }
     app.ui.panel.terminal.gone.retain(|(t, i)| !(t == thread && i == id));
     let mut session = Session::new(thread, id);
+    session.stream = Stream::for_terminal(app);
     if let Some(net) = app.src.net() {
-        net.watch_resource("terminal.attach", payload.clone());
+        net.watch_resource(session.stream.method(), session.stream.input(&payload));
         session.payload = Some(payload);
+        session.env = Some(app.ui.env.active.clone());
     }
     app.ui.panel.terminal.sessions.push(session);
 }
@@ -401,6 +434,7 @@ pub fn title(app: &App, thread: &str, id: &str) -> String {
 
 /// Stops the process and deletes its history; a failed close falls back to typing `exit`.
 pub fn close(app: &mut App, thread: &str, id: &str) {
+    let writable = can_write(app, thread, id);
     let ui = &mut app.ui.panel.terminal;
     let Some(index) = ui
         .sessions
@@ -413,7 +447,10 @@ pub fn close(app: &mut App, thread: &str, id: &str) {
     ui.gone.push((thread.to_string(), id.to_string()));
     if let Some(net) = app.src.net() {
         if let Some(payload) = session.payload {
-            net.unwatch_resource("terminal.attach", payload);
+            net.unwatch_resource(session.stream.method(), session.stream.input(&payload));
+        }
+        if !writable {
+            return;
         }
         let request = net.request(
             "terminal.close",
@@ -430,12 +467,14 @@ pub fn focus(app: &mut App, thread: &str, id: &str) {
     }
 }
 
-fn can_write(app: &App) -> bool {
-    crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:operate")
+fn can_write(app: &App, thread: &str, id: &str) -> bool {
+    let local = app.ui.panel.terminal.get(thread, id).and_then(|s| s.env.as_deref())
+        .is_none_or(|env| env == app.ui.env.active.as_str());
+    local && super::drawer::can_operate(app)
 }
 
 fn send(app: &mut App, thread: &str, id: &str, data: String) {
-    if data.is_empty() || !can_write(app) {
+    if data.is_empty() || !can_write(app, thread, id) {
         return;
     }
     let data = match app.ui.panel.terminal.get_mut(thread, id) {
@@ -467,7 +506,9 @@ fn resize(app: &mut App, thread: &str, id: &str, cols: usize, rows: usize) {
     let Some(session) = app.ui.panel.terminal.get_mut(thread, id) else {
         return;
     };
-    if let Some((cols, rows)) = session.fit_to(cols, rows, Instant::now())
+    let settled = session.fit_to(cols, rows, Instant::now());
+    if let Some((cols, rows)) = settled
+        && can_write(app, thread, id)
         && let Some(net) = app.src.net()
     {
         let request = net.request("terminal.resize", json!({"threadId":thread,"terminalId":id,"cols":cols,"rows":rows}));
@@ -551,12 +592,28 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut writes = vec![];
     let mut ended = vec![];
     for index in 0..app.ui.panel.terminal.sessions.len() {
-        let payload = app.ui.panel.terminal.sessions[index].payload.clone();
-        let events = match (payload, app.src.net()) {
-            (Some(payload), Some(net)) => net.take_resource_events("terminal.attach", payload),
+        let session = &app.ui.panel.terminal.sessions[index];
+        if session.env.as_deref().is_some_and(|env| env != app.ui.env.active.as_str()) {
+            continue;
+        }
+        let stream = Stream::for_terminal(app);
+        let switched = stream != session.stream;
+        let events = match (&session.payload, app.src.net()) {
+            (Some(payload), Some(net)) => {
+                if switched {
+                    net.unwatch_resource(session.stream.method(), session.stream.input(payload));
+                    net.watch_resource(stream.method(), stream.input(payload));
+                }
+                net.take_resource_events(stream.method(), stream.input(payload))
+            }
             _ => vec![],
         };
         let session = &mut app.ui.panel.terminal.sessions[index];
+        if switched {
+            session.stream = stream;
+            session.attached = false;
+            session.queued = None;
+        }
         for event in &events {
             apply(session, event);
             changed = true;
@@ -580,7 +637,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             session.input.focused = focused;
             writes.push((session.thread.clone(), session.id.clone(), text));
         }
-        if session.exit_noted && !session.ended {
+        if stream == Stream::Attach && session.exit_noted && !session.ended {
             session.ended = true;
             ended.push((session.thread.clone(), session.id.clone()));
         }
@@ -851,13 +908,14 @@ fn key(app: &mut App, tx: &mut Tx, thread: &str, id: &str, e: &KeyEvent) -> bool
         return false;
     };
     let selection = session.vt.selection_text().is_some();
+    let writable = can_write(app, thread, id);
     match clip(e, cfg!(target_os = "macos"), selection) {
         Some(Clip::Copy { clear }) => {
             copy_selection(app, tx, thread, id, clear);
             return true;
         }
         Some(Clip::Paste) => {
-            if can_write(app) {
+            if writable {
                 paste_clipboard(tx, thread, id);
             }
             return true;
@@ -879,6 +937,9 @@ fn key(app: &mut App, tx: &mut Tx, thread: &str, id: &str, e: &KeyEvent) -> bool
     };
     if session.vt.history_key(e, cfg!(target_os = "macos")) {
         return true;
+    }
+    if !writable {
+        return false;
     }
     match session.vt.key(e) {
         Some(data) => {
@@ -1457,8 +1518,9 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
             focus(s, &thread, &id);
         })
     };
-    let entries = vec![
-        kit::MenuEntry::item({
+    let mut entries = Vec::new();
+    if app.ui.panel.drawer.owner_of(&menu.thread, &menu.id).is_some() {
+        entries.push(kit::MenuEntry::item({
             // Not `item`: the caret goes to the composer, not back to the terminal.
             let (thread, id) = (menu.thread.clone(), menu.id.clone());
             kit::MenuItem::new("Add to chat")
@@ -1467,13 +1529,13 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
                     add_to_chat(s, &thread, &id);
                 })
                 .disabled(!selection)
-        }),
-        kit::MenuEntry::item(item("Copy", |s, tx, th, id| copy_selection(s, tx, th, id, false)).disabled(!selection)),
-    ];
+        }));
+    }
+    entries.push(kit::MenuEntry::item(item("Copy", |s, tx, th, id| copy_selection(s, tx, th, id, false)).disabled(!selection)));
     let entries = if menu.selection {
         entries
     } else {
-        entries.into_iter().chain(right_click_entries(item, can_write(app))).collect()
+        entries.into_iter().chain(right_click_entries(item, can_write(app, &menu.thread, &menu.id))).collect()
     };
     kit::Menu::new("terminal-menu")
         .native(true)
@@ -1521,6 +1583,14 @@ pub(super) fn read_only_menu_fixture(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observe_uses_only_the_existing_session_identity() {
+        let attach = json!({"threadId": "t", "terminalId": "term-1", "cwd": "/repo", "cols": 100});
+        assert_eq!(Stream::Attach.input(&attach), attach);
+        assert_eq!(Stream::Observe.method(), "terminal.observe");
+        assert_eq!(Stream::Observe.input(&attach), json!({"threadId": "t", "terminalId": "term-1"}));
+    }
 
     #[test]
     fn links_and_fonts_follow_the_settings() {

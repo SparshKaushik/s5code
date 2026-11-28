@@ -1,11 +1,11 @@
 //! Git actions in the details card (GitActionsControl): the quick action and its menu, the
 //! commit, default-branch and publish dialogs, and live progress from `git.runStackedAction`.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rune::{Color, Cursor, El, Icon, ScrollSpec, TextEdit, col, el, icon, row, text};
 use serde_json::{Value, json};
 
-use super::{ROW, cwd};
+use super::{BranchTarget, ROW, cwd};
 use crate::chat::composer;
 use crate::shell::palette::{self, add_project};
 use crate::theme::{self, AlphaMul, T, radius};
@@ -15,8 +15,8 @@ const SUCCESS_MS: i64 = 10_000;
 
 #[derive(Default)]
 pub struct State {
-    running: Option<Running>,
-    success: Option<Success>,
+    running: HashMap<Scope, Running>,
+    success: HashMap<Scope, Success>,
     commit: Option<Commit>,
     confirm: Option<Confirm>,
     publish: Option<Publish>,
@@ -27,10 +27,23 @@ pub struct State {
     opening: Vec<u64>,
 }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Scope {
+    environment: String,
+    cwd: String,
+}
+
+impl Scope {
+    fn current(s: &App) -> Option<Self> {
+        Some(Self { environment: s.ui.env.active.clone(), cwd: cwd(s)? })
+    }
+}
+
 struct Running {
     id: u64,
-    cwd: String,
+    change_request: &'static str,
     pull: bool,
+    target: Option<BranchTarget>,
     label: Option<String>,
     phase_label: Option<String>,
     output: Option<String>,
@@ -41,7 +54,6 @@ struct Running {
 }
 
 struct Success {
-    cwd: String,
     title: String,
     description: Option<String>,
     until: i64,
@@ -56,6 +68,7 @@ struct Commit {
 
 #[derive(Clone)]
 struct Confirm {
+    scope: Scope,
     action: &'static str,
     branch: String,
     includes_commit: bool,
@@ -283,8 +296,7 @@ fn apply(r: &mut Running, event: &Value, now: i64) {
 /// Busy per checkout, as web keys action state by `{environmentId, cwd}`.
 fn is_busy(s: &App) -> bool {
     let g = &s.ui.chat.details.git;
-    let here = cwd(s);
-    g.running.as_ref().is_some_and(|r| Some(&r.cwd) == here.as_ref()) || g.publish.as_ref().is_some_and(|p| p.pending.is_some())
+    Scope::current(s).is_some_and(|scope| g.running.contains_key(&scope)) || g.publish.as_ref().is_some_and(|p| p.pending.is_some())
 }
 
 /// `resolveChangesTotals`: the branch's totals when it has work, else the working tree's, so a
@@ -324,10 +336,10 @@ fn quick_action(s: &App, status: Option<&Value>) -> Quick {
 
 /// Runs a stacked action, first asking on the default branch (`runGitActionWithToast`).
 fn run(s: &mut App, action: &'static str, message: Option<String>, files: Option<Vec<String>>, feature_branch: bool, skip_prompt: bool) {
-    if denied(s) {
+    if denied(s) || is_busy(s) || (feature_branch && !super::can_change_branch(s)) {
         return;
     }
-    let Some(cwd) = cwd(s) else { return };
+    let Some(scope) = Scope::current(s) else { return };
     let status = status(s);
     let is_default = !feature_branch && status.as_ref().is_some_and(|v| v["isDefaultRef"] == true);
     let branch = status.as_ref().and_then(|v| v["refName"].as_str()).map(str::to_string);
@@ -336,11 +348,11 @@ fn run(s: &mut App, action: &'static str, message: Option<String>, files: Option
     if !skip_prompt && is_default && action != "commit"
         && let Some(branch) = branch
     {
-        s.ui.chat.details.git.confirm = Some(Confirm { action, branch, includes_commit, message, files });
+        s.ui.chat.details.git.confirm = Some(Confirm { scope, action, branch, includes_commit, message, files });
         return;
     }
     let c = composer::ctx(s);
-    let mut payload = json!({"actionId": s5_net::uuid(), "cwd": cwd, "action": action});
+    let mut payload = json!({"actionId": s5_net::uuid(), "cwd": scope.cwd, "action": action});
     match (c.thread, c.project) {
         (Some(thread), _) => payload["threadId"] = json!(data::s(thread, "id")),
         (None, Some(project)) => payload["projectId"] = json!(data::s(project, "id")),
@@ -357,17 +369,19 @@ fn run(s: &mut App, action: &'static str, message: Option<String>, files: Option
     }
     let Some(net) = s.src.net() else { return };
     let id = net.request("git.runStackedAction", payload);
-    start(s, id, cwd, false);
+    start(s, id, scope, false);
 }
 
-fn start(s: &mut App, id: u64, cwd: String, pull: bool) {
+fn start(s: &mut App, id: u64, scope: Scope, pull: bool) {
+    let change_request = terms(status(s).as_ref()).short;
+    let target = BranchTarget::current(s);
     let git = &mut s.ui.chat.details.git;
-    git.success = None;
-    git.running = Some(Running { id, cwd, pull, label: None, phase_label: None, output: None, phase_at: data::now_ms(), hook_at: None, result: None, failure: None });
+    git.success.remove(&scope);
+    git.running.insert(scope, Running { id, change_request, pull, target, label: None, phase_label: None, output: None, phase_at: data::now_ms(), hook_at: None, result: None, failure: None });
 }
 
 fn run_quick(s: &mut App) {
-    if denied(s) {
+    if denied(s) || is_busy(s) {
         return;
     }
     let status = status(s);
@@ -375,10 +389,10 @@ fn run_quick(s: &mut App) {
     match q.kind {
         Kind::Publish => open_publish(s),
         Kind::Pull => {
-            let Some(cwd) = cwd(s) else { return };
+            let Some(scope) = Scope::current(s) else { return };
             let Some(net) = s.src.net() else { return };
-            let id = net.request("vcs.pull", json!({"cwd": cwd}));
-            start(s, id, cwd, true);
+            let id = net.request("vcs.pull", json!({"cwd": scope.cwd}));
+            start(s, id, scope, true);
         }
         Kind::Hint => palette::toast(s, &q.label, q.hint.as_deref()),
         Kind::Run(action) => run(s, action, None, None, false, false),
@@ -443,25 +457,25 @@ fn open_publish(s: &mut App) {
 pub fn poll(s: &mut App) -> bool {
     let mut changed = false;
     let now = data::now_ms();
-    if s.ui.chat.details.git.success.as_ref().is_some_and(|v| now >= v.until) {
-        s.ui.chat.details.git.success = None;
-        changed = true;
-    }
-    if let Some(id) = s.ui.chat.details.git.running.as_ref().map(|r| r.id)
-        && let Some(net) = s.src.net()
-    {
-        let chunks = net.take_chunks(id);
-        let reply = net.take_reply(id);
-        if let Some(r) = s.ui.chat.details.git.running.as_mut() {
-            for event in &chunks {
-                apply(r, event, now);
+    let git = &mut s.ui.chat.details.git;
+    let successes = git.success.len();
+    git.success.retain(|_, value| now < value.until);
+    changed |= git.success.len() != successes;
+    let mut finished = Vec::new();
+    if let Some(net) = s.src.net() {
+        for (scope, running) in &mut git.running {
+            for event in net.take_chunks(running.id) {
+                apply(running, &event, now);
                 changed = true;
             }
+            if let Some(reply) = net.take_reply(running.id) {
+                finished.push((scope.clone(), reply));
+            }
         }
-        if let Some(reply) = reply {
-            finish(s, reply);
-            changed = true;
-        }
+    }
+    for (scope, reply) in finished {
+        finish(s, scope, reply);
+        changed = true;
     }
     if let Some(id) = s.ui.chat.details.git.init
         && let Some(reply) = s.src.net().and_then(|net| net.take_reply(id))
@@ -505,8 +519,8 @@ pub fn poll(s: &mut App) -> bool {
     changed
 }
 
-fn finish(s: &mut App, reply: s5_net::Reply) {
-    let Some(r) = s.ui.chat.details.git.running.take() else { return };
+fn finish(s: &mut App, scope: Scope, reply: s5_net::Reply) {
+    let Some(r) = s.ui.chat.details.git.running.remove(&scope) else { return };
     let until = data::now_ms() + SUCCESS_MS;
     if r.pull {
         match reply {
@@ -517,7 +531,7 @@ fn finish(s: &mut App, reply: s5_net::Reply) {
                 } else {
                     ("Already up to date", format!("{refname} is already synchronized."))
                 };
-                s.ui.chat.details.git.success = Some(Success { cwd: r.cwd, title: title.into(), description: Some(description), until });
+                s.ui.chat.details.git.success.insert(scope, Success { title: title.into(), description: Some(description), until });
             }
             Err(e) => palette::toast_error(s, "Pull failed", Some(&palette::error_message(&e, "An error occurred."))),
         }
@@ -531,28 +545,29 @@ fn finish(s: &mut App, reply: s5_net::Reply) {
             return palette::toast_error(s, "Action failed", Some(&message));
         }
     };
-    sync_branch(s, &result);
+    sync_branch(s, r.target.as_ref(), &result);
     let created = result["pr"]["status"] == "created";
-    let title = if created { format!("Created {}", terms(status(s).as_ref()).short) } else { data::s(&result["toast"], "title").to_string() };
+    let title = if created { format!("Created {}", r.change_request) } else { data::s(&result["toast"], "title").to_string() };
     let description = if created { None } else { result["toast"]["description"].as_str().map(str::to_string) };
-    s.ui.chat.details.git.success = Some(Success { cwd: r.cwd, title, description, until });
+    s.ui.chat.details.git.success.insert(scope, Success { title, description, until });
 }
 
 /// `syncThreadBranchAfterGitAction`: a feature branch the action made becomes the thread's, or
 /// the draft's, so a new worktree then starts from the commit.
-pub(super) fn sync_branch(s: &mut App, result: &Value) {
+pub(super) fn sync_branch(s: &mut App, target: Option<&BranchTarget>, result: &Value) {
     let Some(branch) = result["branch"]["name"].as_str().filter(|_| result["branch"]["status"] == "created") else { return };
-    let Some(thread) = composer::ctx(s).thread else {
-        let run = super::draft_run_mut(s);
-        (run.base, run.from_origin) = (Some(branch.to_string()), false);
-        return;
-    };
-    if thread["branch"] == branch {
-        return;
-    }
-    let (id, worktree) = (data::s(thread, "id").to_string(), thread["worktreePath"].clone());
-    if let Some(net) = s.src.net() {
-        net.dispatch(json!({"type": "thread.metadata.update", "threadId": id, "branch": branch, "worktreePath": worktree}));
+    match target {
+        Some(target @ BranchTarget::Thread { id, worktree, .. }) => {
+            if s.state().threads.iter().any(|thread| thread["id"] == id.as_str() && thread["branch"] != branch) {
+                target.set(s, branch, worktree.clone());
+            }
+        }
+        Some(BranchTarget::Draft { project, run }) => {
+            let key = composer::home_key(project);
+            let draft = s.ui.chat.details.drafts.entry(key).or_insert_with(|| run.clone());
+            (draft.base, draft.from_origin) = (Some(branch.to_string()), false);
+        }
+        None => {}
     }
 }
 
@@ -596,18 +611,18 @@ pub fn view(s: &App, t: &T, local: &Value, draft: bool) -> Option<El> {
         let busy = s.ui.chat.details.git.init.is_some();
         let label = if busy { "Initializing..." } else { "Initialize Git" };
         let row = super::action(t, "details-git-init", icon(&icons::GIT_BRANCH_PLUS, 14.0).color(fg), label, fg).w_full().gap(12.0);
-        return Some(if busy { row.opacity(0.64) } else { row.on_press(init) });
+        return Some(if busy || !writable(s) { row.opacity(0.64).disabled(true) } else { row.on_press(init) });
     }
     let status = status(s);
     let q = quick_action(s, status.as_ref());
     let git = &s.ui.chat.details.git;
-    let here = cwd(s);
-    let running = git.running.as_ref().filter(|r| Some(&r.cwd) == here.as_ref());
-    let success = git.success.as_ref().filter(|v| Some(&v.cwd) == here.as_ref());
+    let scope = Scope::current(s);
+    let running = scope.as_ref().and_then(|scope| git.running.get(scope));
+    let success = scope.as_ref().and_then(|scope| git.success.get(scope));
     if quiet(s, draft) && running.is_none() && q.disabled && changes_totals(local) == (0, 0) && status_error(s).is_none() {
         return None;
     }
-    let group = row().key("details-git").w_full().radius(theme::layout::CONTROL_RADIUS);
+    let group = row().key("details-git").w_full().radius(theme::layout::CONTROL_RADIUS).role("group").label("Git actions");
     if let Some(r) = running {
         let status = r.label.as_deref().filter(|l| *l != "Running source control action").unwrap_or(if r.pull { "Pulling latest changes..." } else { "Starting source control action..." });
         let output = if r.pull { None } else { r.output.as_deref() };
@@ -637,7 +652,7 @@ pub fn view(s: &App, t: &T, local: &Value, draft: bool) -> Option<El> {
             }
         }
     };
-    Some(super::split(t, "details-git-menu", main.grow(1.0).shrink().min_w(0.0), "Git action options", super::Menu::Git))
+    Some(super::split(t, "details-git-menu", main.grow(1.0).shrink().min_w(0.0), "Git action options", super::Menu::Git).role("group").label("Git actions"))
 }
 
 fn quiet(s: &App, draft: bool) -> bool {
@@ -660,7 +675,7 @@ pub fn menu_rows(s: &App, t: &T) -> Vec<El> {
         let id = item.id;
         rows.push(super::menu_row(t, Some(glyph), &item.label, (!item.disabled && writable(s)).then_some(move |s: &mut App| pick(s, id)), reason));
     }
-    if status.as_ref().is_some_and(|v| v["isRepo"] == true && v["hasPrimaryRemote"] != true) {
+    if writable(s) && status.as_ref().is_some_and(|v| v["isRepo"] == true && v["hasPrimaryRemote"] != true) {
         let glyph = icon(&icons::CLOUD_UPLOAD, 16.0).color(t.c.muted_foreground);
         rows.push(super::menu_row(t, Some(glyph), "Publish repository...", (!busy).then_some(|s: &mut App| pick(s, "publish")), None));
     }
@@ -705,10 +720,14 @@ fn close_commit(s: &mut App) {
 }
 
 fn submit_commit(s: &mut App, feature_branch: bool) {
-    let Some(commit) = s.ui.chat.details.git.commit.take() else { return };
+    let Some(commit) = &s.ui.chat.details.git.commit else { return };
     let files = status(s).map(|v| files(&v)).unwrap_or_default();
     let selected: Vec<String> = files.iter().filter(|f| !commit.excluded.contains(&f.0)).map(|f| f.0.clone()).collect();
+    if selected.is_empty() || !writable(s) || (feature_branch && !super::can_change_branch(s)) {
+        return;
+    }
     let message = Some(commit.message.text.trim().to_string()).filter(|m| !m.is_empty());
+    close_commit(s);
     let paths = (selected.len() != files.len()).then_some(selected);
     run(s, "commit", message, paths, feature_branch, feature_branch);
 }
@@ -878,7 +897,9 @@ fn confirm_dialog(s: &App, t: &T, out: &mut Vec<El>) {
     });
     let resume = |feature: bool| {
         move |s: &mut App| {
-            if let Some(c) = s.ui.chat.details.git.confirm.take() {
+            if let Some(c) = s.ui.chat.details.git.confirm.take()
+                && Scope::current(s).as_ref() == Some(&c.scope)
+            {
                 run(s, c.action, c.message, c.files, feature, true);
             }
         }
@@ -1332,13 +1353,28 @@ mod tests {
     }
 
     #[test]
+    fn checkout_actions_keep_separate_progress_and_results() {
+        let mut s = App::new();
+        let local = Scope { environment: "local".into(), cwd: "/repo".into() };
+        let remote = Scope { environment: "remote".into(), cwd: "/repo".into() };
+        start(&mut s, 1, local.clone(), true);
+        start(&mut s, 2, remote.clone(), true);
+        finish(&mut s, remote.clone(), Ok(json!({"status": "pulled", "refName": "main", "upstreamRef": "origin/main"})));
+        let git = &s.ui.chat.details.git;
+        assert_eq!(git.running.get(&local).unwrap().id, 1);
+        assert!(git.running.get(&remote).is_none());
+        assert_eq!(git.success.get(&remote).unwrap().title, "Pulled");
+        assert!(git.success.get(&local).is_none());
+    }
+
+    #[test]
     fn default_branch_copy_and_progress() {
         let t = terms(None);
         assert_eq!(default_branch_copy("commit_push", "main", true, &t).2, "Commit & push to main");
         assert_eq!(default_branch_copy("create_pr", "main", false, &t).0, "Push & create PR from default ref?");
         assert_eq!(elapsed(0, 59_900), "59s");
         assert_eq!(elapsed(0, 61_000), "1m 1s");
-        let mut r = Running { id: 1, cwd: String::new(), pull: false, label: None, phase_label: None, output: None, phase_at: 0, hook_at: None, result: None, failure: None };
+        let mut r = Running { id: 1, change_request: "PR", pull: false, target: None, label: None, phase_label: None, output: None, phase_at: 0, hook_at: None, result: None, failure: None };
         apply(&mut r, &json!({"kind": "phase_started", "label": "Committing..."}), 10);
         apply(&mut r, &json!({"kind": "hook_started", "hookName": "pre-commit"}), 20);
         apply(&mut r, &json!({"kind": "hook_output", "text": "lint ok"}), 30);

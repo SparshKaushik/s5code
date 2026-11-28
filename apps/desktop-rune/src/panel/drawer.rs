@@ -15,7 +15,6 @@ use serde_json::{Map, Value, json};
 pub const DEFAULT_HEIGHT: f32 = 280.;
 const MIN_HEIGHT: f32 = 180.;
 pub const MAX_PER_GROUP: usize = 4;
-const DEFAULT_ID: &str = "term-1";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -300,7 +299,7 @@ impl Ui {
             Owner::Panel => self.panel.entry(thread.into()).or_default(),
         }
     }
-    fn owner_of(&self, thread: &str, id: &str) -> Option<Owner> {
+    pub(super) fn owner_of(&self, thread: &str, id: &str) -> Option<Owner> {
         [Owner::Drawer, Owner::Panel]
             .into_iter()
             .find(|&o| self.groups(o, thread).is_some_and(|g| g.ids().any(|v| v == id)))
@@ -354,6 +353,16 @@ fn current_thread(app: &App) -> Option<String> {
     }
 }
 
+pub(super) fn composer_key(app: &App, thread: &str) -> String {
+    app.ui.panel.drawer.drafts.iter()
+        .find(|(_, id)| id.as_str() == thread)
+        .map_or_else(|| thread.to_owned(), |(key, _)| key.clone())
+}
+
+pub(super) fn can_operate(app: &App) -> bool {
+    crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:operate")
+}
+
 /// The current thread; a draft gets the thread id it will be created with (web's draft terminals).
 fn current_or_draft(app: &mut App) -> Option<String> {
     if let Some(thread) = current_thread(app) {
@@ -385,6 +394,7 @@ fn allocate(app: &App, thread: &str) -> String {
         .into_iter()
         .filter_map(|o| ui.groups(o, thread))
         .flat_map(|g| g.ids().cloned())
+        .chain(terminal::known(app, thread).into_iter().map(|(id, _, _)| id))
         .collect();
     terminal::next_id(&ids)
 }
@@ -398,21 +408,32 @@ fn start(app: &mut App, thread: &str, id: &str, focus: bool) {
     }
 }
 
-/// `terminal.toggle`: opening a drawer with no terminals starts `term-1`.
+/// `terminal.toggle`: opening an empty drawer prefers an existing server terminal.
 pub fn toggle(app: &mut App) {
     let Some(thread) = current_or_draft(app) else {
         return;
     };
-    let state = app.ui.panel.drawer.threads.entry(thread.clone()).or_default();
-    if state.open {
-        state.open = false;
+    if !app.ui.panel.drawer.is_open(&thread)
+        && !crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:read")
+        && !can_operate(app)
+    {
+        return;
+    }
+    if app.ui.panel.drawer.is_open(&thread) {
+        app.ui.panel.drawer.threads.get_mut(&thread).unwrap().open = false;
     } else {
+        reconcile(app);
+        let operate = can_operate(app);
+        let default = allocate(app, &thread);
+        let state = app.ui.panel.drawer.threads.entry(thread.clone()).or_default();
         state.open = true;
-        if state.groups.is_empty() {
-            state.groups.add(DEFAULT_ID);
+        if state.groups.is_empty() && operate {
+            state.groups.add(&default);
         }
         let active = state.groups.active.clone();
-        start(app, &thread, &active, true);
+        if !active.is_empty() {
+            start(app, &thread, &active, true);
+        }
     }
     sync_topbar(app);
 }
@@ -440,6 +461,9 @@ pub(crate) fn show_for(app: &mut App, thread: &str, id: &str) {
 }
 
 pub fn new_terminal(app: &mut App, owner: Owner) {
+    if !can_operate(app) {
+        return;
+    }
     let Some(thread) = current_or_draft(app) else {
         return;
     };
@@ -471,6 +495,9 @@ fn reusable_script_terminal(drawer: &[String], active: &str, panel: &[String], r
 }
 
 pub fn run(app: &mut App, cwd: &str, worktree: Option<&str>, input: String) {
+    if !can_operate(app) {
+        return;
+    }
     let Some(thread) = current_or_draft(app) else {
         return;
     };
@@ -487,7 +514,7 @@ pub fn run(app: &mut App, cwd: &str, worktree: Option<&str>, input: String) {
     let running: Vec<String> = known.iter().filter(|k| k.2).map(|k| k.0.clone()).chain(drawer.iter().filter(|id| ui.terminal.get(&thread, id).is_some_and(|s| s.running)).cloned()).collect();
     let active = ui.drawer.threads.get(&thread).map(|t| t.groups.active.clone()).unwrap_or_default();
     // Reading back a reused terminal's scrollback needs terminal:read.
-    let reusable = crate::chat::details::grants(app, "terminal:read").then(|| reusable_script_terminal(&drawer, &active, &panel, &running)).flatten();
+    let reusable = crate::settings::permissions::can_on(app, &app.ui.env.active, "terminal:read").then(|| reusable_script_terminal(&drawer, &active, &panel, &running)).flatten();
     let size = reusable.is_none().then_some(SCRIPT_TERMINAL_SIZE);
     let id = reusable.unwrap_or_else(|| allocate(app, &thread));
     let state = app.ui.panel.drawer.threads.entry(thread.clone()).or_default();
@@ -503,6 +530,9 @@ pub fn run(app: &mut App, cwd: &str, worktree: Option<&str>, input: String) {
 }
 
 pub fn split(app: &mut App, owner: Owner, vertical: bool) {
+    if !can_operate(app) {
+        return;
+    }
     let Some(thread) = current_or_draft(app) else {
         return;
     };
@@ -535,6 +565,9 @@ pub fn open_panel(app: &mut App) {
         .groups(Owner::Panel, &thread)
         .is_none_or(Groups::is_empty);
     if empty {
+        if !can_operate(app) {
+            return;
+        }
         let id = allocate(app, &thread);
         app.ui.panel.drawer.groups_mut(Owner::Panel, &thread).add(&id);
     }
@@ -566,6 +599,9 @@ pub(super) fn activate_group(app: &mut App, group: &str) {
 }
 
 pub(super) fn request_close_groups(app: &mut App, groups: Vec<String>) {
+    if !can_operate(app) {
+        return;
+    }
     if !groups.is_empty() && let Some(thread) = current_thread(app) {
         app.ui.panel.drawer.confirm = Some(Confirm::Groups { thread, groups });
     }
@@ -594,6 +630,9 @@ pub fn focus_panel(app: &mut App) {
 
 /// Closing the panel's Terminal surface asks first, as it stops every terminal in it.
 pub fn request_close_panel(app: &mut App) {
+    if !can_operate(app) {
+        return;
+    }
     match current_thread(app).filter(|t| app.ui.panel.drawer.panel.get(t).is_some_and(|g| !g.is_empty())) {
         Some(thread) => app.ui.panel.drawer.confirm = Some(Confirm::Panel(thread)),
         None => {
@@ -630,6 +669,9 @@ fn select(app: &mut App, owner: Owner, id: &str) {
 }
 
 pub fn request_close(app: &mut App, owner: Owner, id: &str) {
+    if !can_operate(app) {
+        return;
+    }
     if let Some(thread) = current_thread(app) {
         app.ui.panel.drawer.confirm = Some(Confirm::One(owner, thread, id.into()));
     }
@@ -684,6 +726,11 @@ pub fn shortcut(app: &mut App, thread: &str, id: &str, e: &KeyEvent) -> bool {
     ]
     .into_iter()
     .find(|c| super::shortcut(app, e, c));
+    if !can_operate(app)
+        && matches!(command, Some("terminal.split" | "terminal.splitVertical" | "terminal.new" | "terminal.close"))
+    {
+        return false;
+    }
     match command {
         Some("terminal.toggle") => toggle(app),
         Some("terminal.split") => split(app, owner, false),
@@ -785,7 +832,7 @@ fn with_shortcut(app: &App, label: &str, command: &str) -> String {
 
 fn actions(app: &App, t: &T, owner: Owner, full: bool, sidebar: bool) -> El {
     // Every action needs terminal:operate, as web's `canOperateTerminal`.
-    let operate = crate::chat::details::grants(app, "terminal:operate");
+    let operate = can_operate(app);
     let split_label = |base: &str, command: &str| {
         if full {
             format!("{base} (max {MAX_PER_GROUP} per group)")
@@ -932,24 +979,26 @@ fn sidebar(app: &App, t: &T, owner: Owner, thread: &str, groups: &Groups) -> El 
             };
             let (close_id, select_id) = (id.clone(), id.clone());
             let close_label = if active { with_shortcut(app, &format!("Close {label}"), "terminal.close") } else { format!("Close {label}") };
-            let operable = crate::chat::details::grants(app, "terminal:operate");
-            let mut close = row()
-                .size(16., 16.)
-                .center()
-                .role("button")
-                .label(close_label.clone())
-                .help(close_label)
-                .focusable(true)
-                .children(close_layers(operable).into_iter().map(|layer| match layer {
-                    CloseLayer::Backdrop => el().size(16., 16.).pin(Some(0.), Some(0.), None, None).radius(2.).hover(t.c.muted),
-                    CloseLayer::Glyph { glyph, rest, hovered } => {
-                        let color = if std::ptr::eq(glyph, &icons::X) { t.c.foreground } else { fg };
-                        icon(glyph, 12.).size(12., 12.).color(color).group_opacity(rest, hovered).pin(Some(2.), Some(2.), None, None)
-                    }
-                }));
-            if operable {
-                close = close.on_press(move |s: &mut App| request_close(s, owner, &close_id));
-            }
+            let operable = can_operate(app);
+            let close = if operable {
+                row()
+                    .size(16., 16.)
+                    .center()
+                    .role("button")
+                    .label(close_label.clone())
+                    .help(close_label)
+                    .focusable(true)
+                    .children(close_layers().into_iter().map(|layer| match layer {
+                        CloseLayer::Backdrop => el().size(16., 16.).pin(Some(0.), Some(0.), None, None).radius(2.).hover(t.c.muted),
+                        CloseLayer::Glyph { glyph, rest, hovered } => {
+                            let color = if std::ptr::eq(glyph, &icons::X) { t.c.foreground } else { fg };
+                            icon(glyph, 12.).size(12., 12.).color(color).group_opacity(rest, hovered).pin(Some(2.), Some(2.), None, None)
+                        }
+                    }))
+                    .on_press(move |s: &mut App| request_close(s, owner, &close_id))
+            } else {
+                icon(&icons::SQUARE_TERMINAL, 12.).size(12., 12.).color(fg)
+            };
             let mut entry = row()
                 .w_full()
                 .h(24.)
@@ -1014,15 +1063,12 @@ enum CloseLayer {
     Glyph { glyph: &'static rune::Icon, rest: f32, hovered: f32 },
 }
 
-fn close_layers(operable: bool) -> Vec<CloseLayer> {
-    let backdrop = operable.then_some(CloseLayer::Backdrop);
-    backdrop
-        .into_iter()
-        .chain([
-            CloseLayer::Glyph { glyph: &icons::SQUARE_TERMINAL, rest: 1., hovered: 0. },
-            CloseLayer::Glyph { glyph: &icons::X, rest: 0., hovered: 1. },
-        ])
-        .collect()
+fn close_layers() -> [CloseLayer; 3] {
+    [
+        CloseLayer::Backdrop,
+        CloseLayer::Glyph { glyph: &icons::SQUARE_TERMINAL, rest: 1., hovered: 0. },
+        CloseLayer::Glyph { glyph: &icons::X, rest: 0., hovered: 1. },
+    ]
 }
 
 /// The drawer or panel body for one owner's terminals.
@@ -1053,7 +1099,7 @@ pub fn surface(app: &App, t: &T, owner: Owner, width: f32) -> El {
                 kit::Button::new(with_shortcut(app, "New Terminal", "terminal.new"))
                     .variant("outline")
                     .size("xs")
-                    .disabled(!crate::chat::details::grants(app, "terminal:operate"))
+                    .disabled(!can_operate(app))
                     .on_press(move |s: &mut App| new_terminal(s, owner))
                     .build(t),
             );
@@ -1088,13 +1134,26 @@ pub fn surface(app: &App, t: &T, owner: Owner, width: f32) -> El {
     out
 }
 
+fn max_height(column: f32, header: f32, composer: f32) -> f32 {
+    let window_cap = (column * 0.75).floor().max(MIN_HEIGHT);
+    window_cap.min((column - header - composer).max(0.0))
+}
+
+fn clamp_height(height: f32, max: f32) -> f32 {
+    let height = if height.is_finite() { height } else { DEFAULT_HEIGHT };
+    height.round().max(MIN_HEIGHT).min(max)
+}
+
 /// The drawer, docked under the chat body when open for the thread on screen.
 pub fn view(app: &App, cx: &mut Cx<App>, t: &T) -> Option<El> {
     let thread = current_thread(app)?;
     let state = app.ui.panel.drawer.threads.get(&thread).filter(|s| s.open)?;
     let column = cx.layout_with("main", |r| r[3]).unwrap_or(900.);
-    let max = (column * 0.75).floor().max(MIN_HEIGHT);
-    let height = state.height.clamp(MIN_HEIGHT, max);
+    let header = cx.layout_with("topbar", |r| r[3]).unwrap_or(theme::layout::TOPBAR_H);
+    let composer = cx.layout_with("composer-lane", |r| r[3]).unwrap_or(112.);
+    let reserved = composer + crate::chat::composer::BOTTOM;
+    let max = max_height(column, header, reserved);
+    let height = clamp_height(state.height, max);
     let width = cx.layout_with("terminal-drawer", |r| r[2]).unwrap_or(1000.);
     Some(
         col()
@@ -1121,7 +1180,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T) -> Option<El> {
                             d.data = height;
                         }
                         if !d.cancelled() {
-                            state.height = (d.data - d.dy).clamp(MIN_HEIGHT, max);
+                            state.height = clamp_height(d.data - d.dy, max);
                         }
                         s.ui.panel.drawer.resizing = d.phase != Phase::Up && !d.cancelled();
                     }),
@@ -1149,7 +1208,8 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
         .build(t);
     let confirm = kit::Button::new("Confirm")
         .variant("destructive")
-        .on_press(|s: &mut App| match s.ui.panel.drawer.confirm.take() {
+        .disabled(!can_operate(app))
+        .on_press(|s: &mut App| match s.ui.panel.drawer.confirm.take().filter(|_| can_operate(s)) {
             Some(Confirm::One(owner, thread, id)) => close_now(s, owner, &thread, &id),
             Some(Confirm::Groups { thread, groups }) if current_thread(s).as_deref() == Some(thread.as_str()) => {
                 let ids = group_ids(&s.ui.panel.drawer, &thread, &groups);
@@ -1235,13 +1295,10 @@ mod tests {
                 })
                 .collect()
         };
-        for operable in [true, false] {
-            let layers = close_layers(operable);
-            assert_eq!(shown(&layers, false), [icons::SQUARE_TERMINAL.name]);
-            assert_eq!(shown(&layers, true), [icons::X.name], "the row's hover reaches the glyphs");
-            let backdrops: Vec<usize> = layers.iter().enumerate().filter(|(_, l)| matches!(l, CloseLayer::Backdrop)).map(|(i, _)| i).collect();
-            assert_eq!(backdrops, if operable { vec![0] } else { vec![] }, "only a closable tab gets the fill, under the glyphs and not around them");
-        }
+        let layers = close_layers();
+        assert_eq!(shown(&layers, false), [icons::SQUARE_TERMINAL.name]);
+        assert_eq!(shown(&layers, true), [icons::X.name], "the row's hover reaches the glyphs");
+        assert!(matches!(layers[0], CloseLayer::Backdrop));
     }
 
     #[test]
@@ -1376,12 +1433,44 @@ mod tests {
         app.navigate(Route::Home { project_id: Some(project.clone()) });
         assert_eq!(current_thread(&app), None, "no id until a terminal needs one");
         let thread = current_or_draft(&mut app).unwrap();
+        assert_eq!(composer_key(&app, &thread), crate::chat::composer::home_key(&project));
+        assert_eq!(composer_key(&app, "other-thread"), "other-thread");
         assert!(thread.starts_with(&format!("thread:project:{project}:")), "{thread}");
         assert_eq!(launch_context(&app), Some((thread.clone(), root.clone(), None, Some(root.clone()))));
         app.ui.chat.home.workspace = Some((project.clone(), json!({"type": "existing_worktree", "worktreePath": "/w/b", "branch": "feat/b"})));
         assert_eq!(launch_context(&app), Some((thread.clone(), "/w/b".into(), Some("/w/b".into()), Some(root))), "the picked worktree");
         assert_eq!(take_draft_thread(&mut app, &project), Some(thread), "the thread is created with the terminals' id");
         assert_eq!(current_thread(&app), None);
+    }
+
+    #[test]
+    fn read_only_connections_cannot_change_the_drawer_layout() {
+        let mut app = App::new();
+        app.navigate(Route::Thread("t".into()));
+        let environment = app.ui.env.active.clone();
+        crate::settings::permissions::set_session(&mut app, &environment, json!({"authenticated": true, "permissions": ["terminal:read"]}));
+        toggle(&mut app);
+        assert!(app.ui.panel.drawer.groups(Owner::Drawer, "t").unwrap().is_empty());
+        terminal::known_fixture(&mut app, "t", &["term-1", "term-2"]);
+        reconcile(&mut app);
+        new_terminal(&mut app, Owner::Drawer);
+        split(&mut app, Owner::Drawer, false);
+        request_close(&mut app, Owner::Drawer, "term-1");
+        let drawer = &app.ui.panel.drawer;
+        assert!(drawer.is_open("t"));
+        assert_eq!(drawer.groups(Owner::Drawer, "t").unwrap().ids().count(), 2);
+        assert!(drawer.confirm.is_none());
+        terminal::known_fixture(&mut app, "t", &["term-3"]);
+        assert_eq!(allocate(&app, "t"), "term-4");
+    }
+
+    #[test]
+    fn drawer_height_reserves_the_composer_when_space_is_tight() {
+        assert_eq!(max_height(900., 52., 112.), 675.);
+        assert_eq!(max_height(500., 52., 160.), 288.);
+        assert_eq!(clamp_height(280., max_height(270., 52., 120.)), 98.);
+        assert_eq!(clamp_height(249.6, 300.), 250.);
+        assert_eq!(clamp_height(f32::NAN, 300.), DEFAULT_HEIGHT);
     }
 
     #[test]
