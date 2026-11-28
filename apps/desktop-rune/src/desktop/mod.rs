@@ -30,6 +30,8 @@ pub mod single;
 pub mod updates;
 #[cfg(target_os = "linux")]
 mod url_handler;
+#[cfg(windows)]
+mod url_handler_windows;
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -242,6 +244,8 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     });
     #[cfg(target_os = "linux")]
     url_handler::register();
+    #[cfg(windows)]
+    url_handler_windows::register();
     #[cfg(target_os = "macos")]
     let app = mac_menu(app)
         // As Electron on macOS: closing the window keeps the app; the Dock icon reopens it.

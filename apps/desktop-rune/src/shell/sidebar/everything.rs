@@ -79,7 +79,7 @@ struct Machine {
     /// Provider failures on a machine whose server updates after them (`providerFailure`).
     provider_failures: Vec<String>,
     /// A server still restarting when this app restarted, followed to this version (`handedOffVersion`).
-    handed_off: Option<String>,
+    handed_off: Option<ServerStatus>,
 }
 
 struct Request {
@@ -107,7 +107,7 @@ fn downloading(s: &App) -> bool {
 fn servers(s: &App) -> (Vec<Target>, Vec<(String, String, String)>) {
     let (mut targets, mut skipped) = (Vec::new(), Vec::new());
     for (key, label, verdict) in machines::assessed(s, true) {
-        let busy = || machines::row_updating(s, &key) || following(s, &key) || (s.ui.env.active == key && matches!(server_update::status(s), ServerStatus::Running { .. }));
+        let busy = || machines::row_updating(s, &key);
         let maintains = || env::outdated(s, &key).is_some() || crate::settings::permissions::can_on(s, &key, "environment:maintain");
         // `unavailableReason` comes before the server's own reasons.
         let reason = match verdict {
@@ -259,6 +259,10 @@ fn start_servers(s: &mut App, run: &mut Run, now: i64) {
             continue;
         }
         m.provider_failures = failures;
+        if machines::row_updating(s, &m.key) {
+            m.result = Some(vec![format!("{}: Already updating", m.label)]);
+            continue;
+        }
         m.started_at = now;
         let environment = match env::outdated(s, &m.key) {
             Some(descriptor) => descriptor.clone(),
@@ -348,7 +352,7 @@ fn handed_off(m: &Machine) -> bool {
 /// The version a handed-off server comes back on: only a desktop-managed server's update knows
 /// its own feed version.
 fn handed_off_to(m: &Machine) -> Option<HandedOff> {
-    let target = m.handed_off.clone().or_else(|| {
+    let target = followed_target(m).map(str::to_owned).or_else(|| {
         let (target, update) = m.server.as_ref()?;
         Some(match update.as_ref().map(|u| u.status()) {
             Some(ServerStatus::Running { target, .. }) => target.clone(),
@@ -358,9 +362,19 @@ fn handed_off_to(m: &Machine) -> Option<HandedOff> {
     Some(HandedOff { key: m.key.clone(), label: m.label.clone(), target, started_at: m.started_at })
 }
 
-/// A server the relaunched app follows back from its restart, so nothing offers its update again.
-fn following(s: &App, key: &str) -> bool {
-    s.ui.shell.sidebar.everything.run.as_ref().is_some_and(|run| run.machines.iter().any(|m| m.key == key && m.result.is_none() && m.handed_off.is_some()))
+fn followed_target(m: &Machine) -> Option<&str> {
+    match m.handed_off.as_ref()? {
+        ServerStatus::Running { target, .. } => Some(target),
+        _ => None,
+    }
+}
+
+/// The server phase of Update everything, including a restart followed after relaunch.
+pub(crate) fn server_status<'a>(s: &'a App, key: &str) -> Option<&'a ServerStatus> {
+    let run = s.ui.shell.sidebar.everything.run.as_ref()?;
+    let machine = run.machines.iter().find(|m| m.key == key && m.result.is_none())?;
+    let status = machine.handed_off.as_ref().or_else(|| machine.server.as_ref()?.1.as_ref().map(server_update::State::status))?;
+    matches!(status, ServerStatus::Running { .. }).then_some(status)
 }
 
 /// `followHandedOffServers`: done once the server reports the version it restarted into, failed
@@ -368,7 +382,7 @@ fn following(s: &App, key: &str) -> bool {
 fn follow_servers(s: &mut App, run: &mut Run, now: i64) -> (bool, Option<i64>) {
     let (mut changed, mut next) = (false, None::<i64>);
     for m in run.machines.iter_mut().filter(|m| m.result.is_none()) {
-        let Some(target) = m.handed_off.as_deref() else { continue };
+        let Some(target) = followed_target(m) else { continue };
         let config = env::source(s, &m.key).and_then(|src| src.state().config.as_ref()).map(|c| &c["environment"]);
         let version = config.or_else(|| env::outdated(s, &m.key)).and_then(|e| e["serverVersion"].as_str());
         let deadline = m.started_at + HANDOFF_TIMEOUT_MS;
@@ -649,7 +663,11 @@ fn follow(s: &mut App, servers: &[HandedOff]) {
             updates_providers: false,
             server: None,
             provider_failures: vec![],
-            handed_off: Some(h.target.clone()),
+            handed_off: Some(ServerStatus::Running {
+                stage: Stage::Resuming,
+                from: machines::version_gap(s, &h.key).map(|(from, _)| from).unwrap_or_else(|| h.target.clone()),
+                target: h.target.clone(),
+            }),
         })
         .collect();
     s.ui.shell.sidebar.everything.run = Some(Run { local: None, phase: Phase::Servers, machines, requests: vec![], local_failures: vec![], servers_updated: 0, quiet: false });
@@ -1245,10 +1263,12 @@ mod tests {
         poll(&mut s, tx);
         let r = s.ui.shell.sidebar.everything.run.as_ref().expect("FAILED: the relaunched app drops the restarting server");
         assert_eq!((r.phase, machine_status(r, &r.machines[0])), (Phase::Servers, "restarting"));
-        assert!(following(&s, "box"), "FAILED: its update would be offered again");
+        assert!(machines::row_updating(&s, "box"));
+        assert!(matches!(server_update::status_on(&s, "box"), ServerStatus::Running { stage: Stage::Resuming, target, .. } if target == "0.1.7"));
         env::net_of(&mut s, "box").unwrap().state_mut().config = Some(json!({"environment": {"serverVersion": "0.1.7"}}));
         poll(&mut s, tx);
         assert!(s.ui.shell.sidebar.everything.run.is_none(), "FAILED: the server came back on 0.1.7, so the run closes");
+        assert!(!machines::row_updating(&s, "box"));
         assert_eq!(crate::shell::palette::toast_title(&s), Some("Updated 1 server"));
 
         follow(&mut s, &[mini]);
@@ -1278,6 +1298,8 @@ mod tests {
         let ui = &s.ui.shell.sidebar.everything;
         let r = ui.run.as_ref().expect("running");
         assert_eq!((r.phase, machine_status(r, &r.machines[0])), (Phase::Servers, "downloading"), "FAILED: the server starts once the providers are done");
+        assert!(matches!(server_update::status_on(&s, "box"), ServerStatus::Running { stage: Stage::Downloading, target, .. } if target == "0.1.7"));
+        assert!(machines::row_updating(&s, "box"));
         let failed = sent(&mut s, "box", "server.updateServer");
         env::net_of(&mut s, "box").expect("live").put_reply(failed, Err(json!([{"_tag": "Fail", "error": {"_tag": "ServerSelfUpdateError", "reason": "npm is offline"}}])));
         poll(&mut s, tx);
@@ -1298,6 +1320,7 @@ mod tests {
         crate::shell::lifecycle::poll(&mut s);
         poll(&mut s, tx);
         assert!(s.ui.shell.sidebar.everything.run.is_none(), "FAILED: the server came back on 0.1.7, so the run closes");
+        assert!(!machines::row_updating(&s, "box"));
 
         // A retry without environment:maintain any more can't start.
         let mut lost = run(Phase::Settled, vec![Machine { key: "box".into(), server: Some((Target { key: "box".into(), label: "Box".into(), self_update: "respawn".into(), target_version: "0.1.7".into() }, None)), ..machine("Box", 0, Some(vec!["Box: denied".into()])) }]);

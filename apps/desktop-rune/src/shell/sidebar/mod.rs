@@ -77,6 +77,13 @@ pub struct Inflight {
     pub quiet: bool,
 }
 
+struct SnoozeBatch {
+    remaining: usize,
+    succeeded: usize,
+    failed: usize,
+    first_error: Option<(u64, String)>,
+}
+
 #[derive(Default)]
 pub struct Ui {
     pub collapsed: bool,
@@ -108,6 +115,7 @@ pub struct Ui {
     /// The bulk action dispatching now, and the toast its failure shows.
     batch: Option<(u64, &'static str)>,
     batches: u64,
+    snooze_batches: HashMap<u64, SnoozeBatch>,
     /// The threads a drop is changing, while it dispatches: a failure rolls back all of them.
     drop_group: Option<Vec<String>>,
     pub back: Vec<Route>,
@@ -709,9 +717,12 @@ fn poll_inflight(s: &mut App) -> bool {
     let mut i = 0;
     while i < s.ui.shell.sidebar.inflight.len() {
         let (request, thread) = (s.ui.shell.sidebar.inflight[i].request, s.ui.shell.sidebar.inflight[i].thread.clone());
+        let snoozing = s.ui.shell.sidebar.inflight[i].batch
+            .is_some_and(|batch| s.ui.shell.sidebar.snooze_batches.contains_key(&batch));
         let reply = match crate::env::net_for(s, &thread) {
             Some(net) => net.take_reply(request),
             // The thread's client is gone, and its reply with it.
+            None if snoozing => Some(Err(json!({"message": "Not connected"}))),
             None => Some(Ok(Value::Null)),
         };
         let Some(reply) = reply else {
@@ -719,12 +730,44 @@ fn poll_inflight(s: &mut App) -> bool {
             continue;
         };
         let done = s.ui.shell.sidebar.inflight.remove(i);
-        if let Err(error) = reply {
+        if snoozing {
+            changed |= finish_snooze(s, &done, reply.err().as_ref());
+        } else if let Err(error) = reply {
             failed(s, &done, &error);
             changed = true;
         }
     }
     changed
+}
+
+fn finish_snooze(s: &mut App, done: &Inflight, error: Option<&Value>) -> bool {
+    let ui = &mut s.ui.shell.sidebar;
+    let Some(id) = done.batch else { return false };
+    let Some(batch) = ui.snooze_batches.get_mut(&id) else { return false };
+    batch.remaining -= 1;
+    if let Some(error) = error {
+        for id in &done.rollback {
+            ui.patches.remove(id);
+        }
+        batch.failed += 1;
+        if batch.first_error.as_ref().is_none_or(|(first, _)| done.request < *first) {
+            batch.first_error = Some((done.request, crate::shell::palette::error_message(error, "An error occurred.")));
+        }
+    } else {
+        batch.succeeded += 1;
+    }
+    if batch.remaining != 0 {
+        return error.is_some();
+    }
+    let Some(batch) = ui.snooze_batches.remove(&id) else { return false };
+    let Some((_, message)) = batch.first_error else { return false };
+    let title = match (batch.succeeded, batch.failed) {
+        (0, _) => "Failed to snooze threads".to_owned(),
+        (_, 1) => "Failed to snooze 1 thread".to_owned(),
+        (_, failed) => format!("Failed to snooze {failed} threads"),
+    };
+    crate::shell::palette::toast_error_brief(s, &title, Some(&message));
+    true
 }
 
 fn failed(s: &mut App, done: &Inflight, error: &Value) {
@@ -918,7 +961,14 @@ pub fn snooze_picked(s: &mut App, ids: &[String], until: i64) {
 pub fn snooze_many(s: &mut App, ids: &[String], until: i64) {
     // Several threads share one failure toast, as web's bulk snooze.
     if ids.len() > 1 {
-        return batched(s, "Failed to snooze threads", |s| snooze_each(s, ids, until));
+        let before = s.ui.shell.sidebar.inflight.len();
+        batched(s, "Failed to snooze threads", |s| snooze_each(s, ids, until));
+        let ui = &mut s.ui.shell.sidebar;
+        let remaining = ui.inflight.len() - before;
+        if remaining > 0 {
+            ui.snooze_batches.insert(ui.batches, SnoozeBatch { remaining, succeeded: 0, failed: 0, first_error: None });
+        }
+        return;
     }
     snooze_each(s, ids, until);
 }
@@ -2095,6 +2145,32 @@ mod tests {
         assert_eq!(crate::shell::palette::toast_description(&s), Some("denied"));
         let flags: Vec<bool> = s.ui.shell.sidebar.inflight.iter().map(|f| f.quiet).collect();
         assert_eq!(flags, [false, true], "FAILED: the rest of the bulk action stays quiet, a lone delete does not");
+    }
+
+    #[test]
+    fn bulk_snooze_counts_partial_failures_after_all_replies() {
+        for (third_ok, expected) in [(true, "Failed to snooze 2 threads"), (false, "Failed to snooze threads")] {
+            let mut s = App::new();
+            s.src = crate::data::Source::Live(s5_net::Net::in_memory("http://local.test"));
+            let ids = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+            snooze_many(&mut s, &ids, crate::data::now_ms() + 60_000);
+            let requests: Vec<_> = s.ui.shell.sidebar.inflight.iter().map(|request| request.request).collect();
+            assert_eq!(requests.len(), 3);
+            for (index, reply) in [
+                (1, Err(json!({"message": "second"}))),
+                (0, Err(json!({"message": "first"}))),
+            ] {
+                s.src.net().unwrap().put_reply(requests[index], reply);
+                poll_inflight(&mut s);
+                assert!(crate::shell::palette::toast_title(&s).is_none());
+            }
+            let last = if third_ok { Ok(Value::Null) } else { Err(json!({"message": "third"})) };
+            s.src.net().unwrap().put_reply(requests[2], last);
+            poll_inflight(&mut s);
+            assert_eq!(crate::shell::palette::toast_title(&s), Some(expected));
+            assert_eq!(crate::shell::palette::toast_description(&s), Some("first"));
+            assert!(s.ui.shell.sidebar.snooze_batches.is_empty());
+        }
     }
 
     #[test]

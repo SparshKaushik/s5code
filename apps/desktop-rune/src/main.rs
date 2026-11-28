@@ -287,7 +287,7 @@ pub fn scene_clock(s: &mut App) {
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--check-server") {
+    if std::env::args().nth(1).as_deref() == Some("--check-server") {
         std::process::exit(host::check());
     }
     if let [_, flag, manifest, archive] = std::env::args().collect::<Vec<_>>().as_slice()

@@ -3124,6 +3124,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tungstenite",
+ "uds_windows",
  "unicode-normalization",
  "ureq",
  "wgpu",

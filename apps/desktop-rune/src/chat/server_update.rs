@@ -75,7 +75,8 @@ pub fn status(app: &App) -> &Status {
 }
 
 pub fn status_on<'a>(app: &'a App, key: &str) -> &'a Status {
-    app.ui.chat.server_update.0.get(key).map_or(&Status::Idle, State::status)
+    crate::shell::sidebar::everything::server_status(app, key)
+        .unwrap_or_else(|| app.ui.chat.server_update.0.get(key).map_or(&Status::Idle, State::status))
 }
 
 pub fn dismissed(app: &App, key: &str) -> bool {
