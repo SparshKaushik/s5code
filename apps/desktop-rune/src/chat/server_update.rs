@@ -80,7 +80,15 @@ pub fn status_on<'a>(app: &'a App, key: &str) -> &'a Status {
 }
 
 pub fn dismissed(app: &App, key: &str) -> bool {
-    app.ui.chat.server_update.0.get(key).is_some_and(|update| update.dismissed)
+    matches!(status_on(app, key), Status::Failed { .. })
+        && app.ui.chat.server_update.0.get(key).is_some_and(|update| update.dismissed)
+}
+
+pub(crate) fn clear_failure(app: &mut App, key: &str) {
+    let updates = &mut app.ui.chat.server_update.0;
+    if updates.get(key).is_some_and(|update| matches!(update.status, Status::Failed { .. })) {
+        updates.remove(key);
+    }
 }
 
 /// Sets the status as-is, for scenes.

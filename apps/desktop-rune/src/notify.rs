@@ -394,13 +394,11 @@ mod os {
         }
 
         pub fn record(&mut self, thread: &str, attempt: u64, id: u32) -> bool {
-            if let Some((current, shown)) = self.by_thread.get_mut(thread)
-                && *current == attempt
-            {
+            let Some((current, shown)) = self.by_thread.get_mut(thread) else { return false };
+            if *current == attempt {
                 *shown = Some(id);
-                return true;
             }
-            false
+            *shown == Some(id)
         }
 
         pub fn finish(&mut self, thread: &str, attempt: u64) -> bool {
@@ -896,6 +894,7 @@ mod tests {
         assert!(args.contains(&"--replace-id=7".to_owned()) && args.contains(&"--print-id".to_owned()), "{args:?}");
         assert_eq!(args[args.len() - 3..], ["--", "Input needed", "Fix tests"]);
         assert!(shown.record("t1", replacement, 7));
+        assert!(shown.record("t1", first, 7), "the replacement also uses this ID");
         assert!(!shown.finish("t1", first), "the old helper cannot click or clear the replacement");
         assert_eq!(shown.take(&["t1".to_owned()]), vec![7]);
         assert!(shown.finish("t2", other));

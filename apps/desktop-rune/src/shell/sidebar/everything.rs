@@ -271,7 +271,10 @@ fn start_servers(s: &mut App, run: &mut Run, now: i64) {
         // A retry that can no longer reach or maintain the server can't start (web's "skipped").
         let maintains = env::outdated(s, &m.key).is_some() || crate::settings::permissions::can_on(s, &m.key, "environment:maintain");
         match env::net_of(s, &m.key).filter(|_| maintains || !run.quiet) {
-            Some(net) => *update = Some(server_update::begin(&environment, net, &target.target_version)),
+            Some(net) => {
+                *update = Some(server_update::begin(&environment, net, &target.target_version));
+                server_update::clear_failure(s, &m.key);
+            }
             None if run.quiet => m.result = Some(vec![format!("{}: Could not start the update", m.label)]),
             None => m.result = Some(vec![format!("{}: Not connected", m.label)]),
         }
@@ -653,6 +656,9 @@ fn follow(s: &mut App, servers: &[HandedOff]) {
     if servers.is_empty() {
         return;
     }
+    for server in servers {
+        server_update::clear_failure(s, &server.key);
+    }
     let machines = servers
         .iter()
         .map(|h| Machine {
@@ -665,7 +671,11 @@ fn follow(s: &mut App, servers: &[HandedOff]) {
             provider_failures: vec![],
             handed_off: Some(ServerStatus::Running {
                 stage: Stage::Resuming,
-                from: machines::version_gap(s, &h.key).map(|(from, _)| from).unwrap_or_else(|| h.target.clone()),
+                from: env::outdated(s, &h.key)
+                    .or_else(|| env::source(s, &h.key)?.state().config.as_ref().map(|c| &c["environment"]))
+                    .and_then(|environment| environment["serverVersion"].as_str())
+                    .unwrap_or(&h.target)
+                    .to_owned(),
                 target: h.target.clone(),
             }),
         })
@@ -1264,7 +1274,7 @@ mod tests {
         let r = s.ui.shell.sidebar.everything.run.as_ref().expect("FAILED: the relaunched app drops the restarting server");
         assert_eq!((r.phase, machine_status(r, &r.machines[0])), (Phase::Servers, "restarting"));
         assert!(machines::row_updating(&s, "box"));
-        assert!(matches!(server_update::status_on(&s, "box"), ServerStatus::Running { stage: Stage::Resuming, target, .. } if target == "0.1.7"));
+        assert!(matches!(server_update::status_on(&s, "box"), ServerStatus::Running { stage: Stage::Resuming, from, target } if from == "0.1.5" && target == "0.1.7"));
         env::net_of(&mut s, "box").unwrap().state_mut().config = Some(json!({"environment": {"serverVersion": "0.1.7"}}));
         poll(&mut s, tx);
         assert!(s.ui.shell.sidebar.everything.run.is_none(), "FAILED: the server came back on 0.1.7, so the run closes");
