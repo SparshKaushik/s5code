@@ -169,7 +169,7 @@ pub(super) fn full_text(app: &App) -> Option<&str> {
 /// Scrolls the open file to its marked line, in the full-text viewer when one is showing.
 pub(super) fn reveal(app: &App, tx: &mut Tx) {
     match active(app) {
-        Some(Content::Large(file)) => file.reveal(app.ui.panel.files.line, tx),
+        Some(Content::Large(file)) => file.reveal(app.ui.panel.files.line, super::files::rendered_on(&app.ui.panel.files), tx),
         _ => tx.scroll_center("file-line"),
     }
 }
@@ -196,6 +196,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if let Some((_, viewer)) = app.ui.panel.attachment.as_mut() {
         changed |= viewer.settle() | viewer.poll_content();
     }
+    let rendered = super::files::rendered_on(&app.ui.panel.files);
     let Some(viewer) = app.ui.panel.files.viewer.as_mut() else { return changed };
     if let Some(id) = viewer.pending
         && let Some(reply) = app.src.net().and_then(|net| net.take_reply(id))
@@ -220,7 +221,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     if viewer.settle() {
         if let Some(Ok(Content::Large(file))) = &viewer.content {
-            file.reveal(app.ui.panel.files.line, tx);
+            file.reveal(app.ui.panel.files.line, rendered, tx);
         }
         changed = true;
     }

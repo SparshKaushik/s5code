@@ -24,7 +24,7 @@
     [hidden]{display:none!important}
   </style>
   <script>{pdfjs}</script>
-  <script {worker_attributes} id="worker">{worker}</script>
+  <script type="text/plain" id="worker">{worker}</script>
   <script type="text/plain" id="fixture">{bytes}</script>
 </head>
 <body>
@@ -117,7 +117,10 @@
         }
         finally { if (live.get(index) === render) live.delete(index); }
       } catch (error) {
-        if (version === row.version && error?.name !== "RenderingCancelledException") row.element.textContent = "Could not render this page.";
+        if (version === row.version && error?.name !== "RenderingCancelledException") {
+          row.element.textContent = "Could not render this page.";
+          window.__s5Frame?.(JSON.stringify({pdfError: String(error)}));
+        }
       } finally { if (version === row.version) row.drawing = false; }
     }
     function resized(index = current) {

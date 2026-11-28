@@ -431,7 +431,7 @@ fn fixture_stream(key: String, transport: Transport, android: bool, kind: String
         transport,
         android,
         kind,
-        pixels: fixture_screen(),
+        pixels: fixture_screen(393, 852),
         shared: Arc::new(Mutex::new(shared)),
         stop: Arc::default(),
         ticket: None,
@@ -458,8 +458,7 @@ fn fixture_stream(key: String, transport: Transport, android: bool, kind: String
     }
 }
 
-fn fixture_screen() -> Pixels {
-    let (w, h) = (393u32, 852u32);
+fn fixture_screen(w: u32, h: u32) -> Pixels {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for _ in 0..w {
@@ -808,8 +807,16 @@ fn scene_3d(app: &App) -> Option<viewport::Scene> {
     // A foldable turns with its hinge, not its orientation; the Duo's pose presents its rotation.
     let turn = if model.faces.is_empty() && model.hinge.is_none() { layout.rotation } else { 0. };
     let parts = model.parts(stream.duo.angle);
-    let panel = if model.hinge.is_some() { screen_state(stream).and_then(|s| s.screen_id).map_or(0, |id| id as u8) } else { 0 };
-    Some(viewport::Scene { model: model.clone(), world: model::world(stream.motion.rotation, turn), layout, pixels: stream.pixels.clone(), parts, bounds: model.posed_bounds(&parts), panel })
+    let screen = screen_state(stream).filter(|_| model.hinge.is_some());
+    let panel = screen.as_ref().map_or(0, duo::panel);
+    let world = if panel == 0 { model::world(stream.motion.rotation, turn) } else { model::world_at(stream.motion.rotation, stream.duo.pivot) };
+    let bounds = model.posed_bounds(&parts);
+    let eye = stream.duo.aspect.get().filter(|_| panel != 0)
+        .map(|aspect| stream.duo.framing.eye(model::bounds_in(bounds, &world), aspect));
+    Some(viewport::Scene {
+        model: model.clone(), world, layout, pixels: stream.pixels.clone(), parts, bounds, panel,
+        eye, started: stream.started, screen_size: screen.map(|screen| (screen.width, screen.height)),
+    })
 }
 
 /// Milliseconds on one clock, as web's `performance.now()` for the 3D view's motion.
@@ -823,9 +830,10 @@ fn now_ms() -> f64 {
 /// when let go.
 fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
     let Some(scene) = scene_3d(s) else { return };
-    let camera = model::camera_in(scene.bounds, &scene.world, size.0 / size.1);
+    let camera = scene.camera(size.0 / size.1);
     let (x, y) = (d.x / size.0, d.y / size.1);
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return };
+    if stream.duo.pinch_until().is_some() { return; }
     let ended = d.cancelled() || matches!(d.phase, Phase::Up);
     let now = now_ms();
     let duo = scene.model.hinge.is_some();
@@ -887,7 +895,7 @@ fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
 fn wheel_3d(s: &mut App, e: rune::WheelEvent, size: (f32, f32), tx: &mut Tx) -> bool {
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
     // Turning during a touch would move the point it holds on the screen.
-    if stream.grab.is_some() || e.mods.ctrl || e.mods.cmd {
+    if stream.grab.is_some() || stream.duo.pinch_until().is_some() || e.mods.ctrl || e.mods.cmd {
         return true;
     }
     if e.momentum || matches!(e.phase, rune::GesturePhase::Ended) {
@@ -907,10 +915,49 @@ fn wheel_3d(s: &mut App, e: rune::WheelEvent, size: (f32, f32), tx: &mut Tx) -> 
     true
 }
 
+fn pinch_3d(s: &mut App, e: rune::MagnifyEvent, size: (f32, f32), tx: &mut Tx) -> bool {
+    let Some(scene) = scene_3d(s).filter(|scene| scene.panel != 0) else { return false };
+    let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
+    let now = now_ms();
+    if e.phase == rune::GesturePhase::Ended {
+        if stream.duo.pinch_until().is_none() { return false; }
+        stream.duo.end_pinch();
+        tx.wake_after(Duration::ZERO);
+        return true;
+    }
+    if stream.duo.pinch_until().is_none() {
+        let camera = scene.camera(size.0 / size.1);
+        if !model::on_hinge_leaf(&scene.model, &scene.parts, &scene.world, &camera, e.x / size.0, e.y / size.1) {
+            return true;
+        }
+        let Some(screen) = screen_state(stream) else { return true };
+        if let Some(Grab::Touch(u, v)) = stream.grab.take() && let Some(input) = &stream.input {
+            input.touch_raw("end", u, v);
+        }
+        stream.wheel_until = None;
+        stream.motion.set_pose(stream.motion.rotation, now, true);
+        stream.duo.begin_pinch(&screen, now);
+    }
+    if e.delta.is_finite() && e.delta > -1.
+        && let Some((angle, correction)) = stream.duo.pinch(e.delta.ln_1p(), now)
+    {
+        let rotation = motion::mul(stream.motion.rotation, correction);
+        stream.motion.set_pose(rotation, now, true);
+        if let Some(input) = &stream.input { input.duo(json!({"control":"angle", "value":angle})); }
+    }
+    tx.wake_after(Duration::ZERO);
+    true
+}
+
 /// Steps the phone's motion and the fold's turn, and lets go of an idle wheel turn, asking for
 /// frames only while something moves.
 fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
     let now = Instant::now();
+    let frame_time = now_ms();
+    if let Some(until) = stream.duo.pinch_until() {
+        if frame_time >= until { stream.duo.end_pinch(); }
+        else { tx.wake_after(Duration::from_secs_f64((until - frame_time) / 1000.)); }
+    }
     match stream.wheel_until {
         Some(until) if now >= until => {
             stream.wheel_until = None;
@@ -938,7 +985,14 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
         moved |= stream.duo.ease(now_ms());
     }
     moved |= stream.motion.advance(now_ms());
-    if stream.motion.needs_frame() || stream.fold_turn.moving() || stream.duo.moving() {
+    let mut framing = false;
+    if let Some((_, model)) = &stream.phone && model.hinge.is_some() {
+        let touched = matches!(stream.grab, Some(Grab::Touch(..)));
+        let (framed, moving) = stream.duo.frame(model, stream.motion.rotation, touched, frame_time);
+        moved |= framed;
+        framing = moving;
+    }
+    if stream.motion.needs_frame() || stream.fold_turn.moving() || stream.duo.moving() || framing {
         tx.wake_after(Duration::ZERO);
     }
     moved
@@ -1367,6 +1421,8 @@ fn ax_overlay(elements: &[inspect::AxElement], (w, h): (f32, f32), t: &T) -> Vec
 /// The screen at its fitted size once the stage is laid out.
 fn screen(stream: &Stream, three: bool, stage: Option<(f32, f32)>, name: &str, t: &T) -> El {
     if three && let Some((w, h)) = stage.map(|(w, h)| (w - 32., h - 32.)).filter(|(w, h)| *w >= 1. && *h >= 1.) {
+        let duo = stream.phone.as_ref().is_some_and(|(_, model)| model.hinge.is_some());
+        if duo { stream.duo.aspect.set(Some(w / h)); }
         let phone = el()
             .size(w, h)
             .effect(viewport::MARK)
@@ -1381,6 +1437,7 @@ fn screen(stream: &Stream, three: bool, stage: Option<(f32, f32)>, name: &str, t
                 }
                 !e.mods.cmd && !e.mods.ctrl && input(s).is_some_and(|i| i.key(&e.key))
             });
+        let phone = if duo { phone.on_magnify(move |s: &mut App, e, tx| pinch_3d(s, e, (w, h), tx)) } else { phone };
         return col().key("device-stage").grow(1.).min_h(0.).min_w(0.).padding(16.).center().role("img").label(format!("{name} screen")).child(phone);
     }
     let (iw, ih) = stream.pixels.size();
@@ -2222,6 +2279,7 @@ pub fn keyboard_fixture(app: &mut App) {
 /// An iPhone Duo held open in a laptop stand, for scenes.
 pub fn duo_fixture(app: &mut App) {
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
+    stream.pixels = fixture_screen(852, 392);
     let (input, _) = input::Input::channel(false);
     let mut state = input.state.lock().unwrap_or_else(|e| e.into_inner());
     state.admitted = true;

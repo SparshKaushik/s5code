@@ -1060,6 +1060,14 @@ pub fn world(rotation: super::motion::Quat, turn: f32) -> Mat4 {
     mul(&super::motion::matrix(rotation), &turn)
 }
 
+/// Rotate around the display the Duo is facing.
+pub fn world_at(rotation: super::motion::Quat, pivot: [f32; 3]) -> Mat4 {
+    let mut world = world(rotation, 0.);
+    let shift = point(&world, pivot);
+    world[12..15].copy_from_slice(&shift.map(|p| -p));
+    world
+}
+
 /// The camera `deviceFraming.ts` settles on: looking down -z at the posed bounds' centre from far
 /// enough that they fit `aspect` (width over height).
 pub struct Camera {
@@ -1074,6 +1082,12 @@ pub fn camera(model: &Model, world: &Mat4, aspect: f32) -> Camera {
 
 /// `camera` for a model posed within `bounds` (a folding one's).
 pub fn camera_in((lo, hi): ([f32; 3], [f32; 3]), world: &Mat4, aspect: f32) -> Camera {
+    let (min, max) = bounds_in((lo, hi), world);
+    let eye = super::duo::Framing::fit((min, max), aspect);
+    camera_at(eye, aspect)
+}
+
+pub fn bounds_in((lo, hi): ([f32; 3], [f32; 3]), world: &Mat4) -> ([f32; 3], [f32; 3]) {
     let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
     for i in 0..8 {
         let corner = [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
@@ -1083,16 +1097,12 @@ pub fn camera_in((lo, hi): ([f32; 3], [f32; 3]), world: &Mat4, aspect: f32) -> C
             max[k] = max[k].max(p[k]);
         }
     }
-    let tan_y = (FOV_Y / 2.).tan();
-    let tan_x = tan_y * aspect;
-    let center = [(min[0] + max[0]) / 2., (min[1] + max[1]) / 2.];
-    let size = [max[0] - min[0], max[1] - min[1]];
-    let distance = (size[0] / tan_x).max(size[1] / tan_y) * 0.565 + max[2];
-    let clearance = (size[0] / 2. / tan_x).max(size[1] / 2. / tan_y);
-    let distance = distance.max(clearance * 1.02 + max[2]).max(1.);
-    let eye = [center[0], center[1], distance];
+    (min, max)
+}
+
+pub fn camera_at(eye: [f32; 3], aspect: f32) -> Camera {
     let (near, far) = (0.1f32, 30f32);
-    let f = 1. / tan_y;
+    let f = 1. / (FOV_Y / 2.).tan();
     // wgpu's clip space: z from 0 (near) to 1 (far).
     let proj: Mat4 = [f / aspect, 0., 0., 0., 0., f, 0., 0., 0., 0., far / (near - far), -1., 0., 0., near * far / (near - far), 0.];
     let view: Mat4 = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., -eye[0], -eye[1], -eye[2], 1.];
@@ -1114,7 +1124,8 @@ fn ray(world: &Mat4, camera: &Camera, x: f32, y: f32) -> ([f32; 3], [f32; 3]) {
     let eye = camera.eye;
     // `world` is a rotation, so its transpose takes the ray into the model's space.
     let back = |v: [f32; 3]| [0, 1, 2].map(|c| world[c * 4] * v[0] + world[c * 4 + 1] * v[1] + world[c * 4 + 2] * v[2]);
-    (back(eye), back([far[0] - eye[0], far[1] - eye[1], far[2] - eye[2]]))
+    let shift = [world[12], world[13], world[14]];
+    (back(sub(eye, shift)), back(sub(far, eye)))
 }
 
 pub fn screen_point(model: &Model, world: &Mat4, camera: &Camera, layout: &Layout, x: f32, y: f32, captured: bool) -> Option<(f32, f32)> {
@@ -1196,7 +1207,29 @@ pub fn duo_point(model: &Model, parts: &[Mat4; 3], world: &Mat4, camera: &Camera
         let p = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
         return barycentric(&touch.tri, p).map(|w| raw((touch.uv, w)));
     }
-    let mut best: Option<(f32, usize, [usize; 3], [[f32; 3]; 3])> = None;
+    let Some((t, index, i, tri)) = duo_hit(model, parts, origin, dir) else {
+        *held = None;
+        return None;
+    };
+    let mesh = &model.meshes[index];
+    if mesh.panel == 0 || mesh.panel != panel || mesh.uvs.len() != mesh.positions.len() {
+        return None;
+    }
+    let p = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
+    let touch = DuoTouch { panel, tri, uv: i.map(|i| mesh.uvs[i]) };
+    *held = Some(touch);
+    barycentric(&tri, p).map(|w| raw((touch.uv, w)))
+}
+
+pub fn on_hinge_leaf(model: &Model, parts: &[Mat4; 3], world: &Mat4, camera: &Camera, x: f32, y: f32) -> bool {
+    let (origin, dir) = ray(world, camera, x, y);
+    duo_hit(model, parts, origin, dir).is_some_and(|(_, index, _, _)| model.meshes[index].part != 0)
+}
+
+type DuoHit = (f32, usize, [usize; 3], [[f32; 3]; 3]);
+
+fn duo_hit(model: &Model, parts: &[Mat4; 3], origin: [f32; 3], dir: [f32; 3]) -> Option<DuoHit> {
+    let mut best: Option<DuoHit> = None;
     for (index, mesh) in model.meshes.iter().enumerate() {
         let part = &parts[usize::from(mesh.part.min(2))];
         for tri in mesh.indices.chunks_exact(3) {
@@ -1222,18 +1255,7 @@ pub fn duo_point(model: &Model, parts: &[Mat4; 3], world: &Mat4, camera: &Camera
             }
         }
     }
-    let Some((t, index, i, tri)) = best else {
-        *held = None;
-        return None;
-    };
-    let mesh = &model.meshes[index];
-    if mesh.panel == 0 || mesh.panel != panel || mesh.uvs.len() != mesh.positions.len() {
-        return None;
-    }
-    let p = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
-    let touch = DuoTouch { panel, tri, uv: i.map(|i| mesh.uvs[i]) };
-    *held = Some(touch);
-    barycentric(&tri, p).map(|w| raw((touch.uv, w)))
+    best
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
