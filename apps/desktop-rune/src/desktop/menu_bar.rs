@@ -379,6 +379,47 @@ mod tests {
     }
 
     #[test]
+    fn the_visible_bar_handles_pointer_dismissal_and_invokes_its_commands() {
+        fn draw(s: &App, cx: &mut rune::Cx<App>) -> El {
+            let theme = theme::theme(true);
+            super::super::frame(s, cx, el().key("menu-test-content").w_full().h_full(), &theme)
+        }
+
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let mut runtime = rune::Runtime::new(App::new(), draw, (600., 400.), rune::Env::new(true, 1.));
+        runtime.set_modifier_keys(true);
+        runtime.on_key = Some(key);
+        runtime.frame(0.0);
+        let tap_alt = |rt: &mut rune::Runtime<App>| {
+            for pressed in [true, false] {
+                rt.key(KeyEvent::from(Key::Modifier { modifier: Modifier::AltLeft, pressed }));
+                rt.frame(0.0);
+            }
+            assert!(rt.state.ui.desktop.menu_bar.visible);
+        };
+        let click = |rt: &mut rune::Runtime<App>, x, y| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+        };
+
+        tap_alt(&mut runtime);
+        click(&mut runtime, 580., 150.);
+        assert!(!runtime.state.ui.desktop.menu_bar.visible);
+
+        tap_alt(&mut runtime);
+        let (x, y) = runtime.find("app-menu-File-trigger").expect("File menu trigger");
+        click(&mut runtime, x, y);
+        runtime.frame(0.35);
+        let (x, y) = runtime.find("app-menu-File-item0").expect("Settings command");
+        click(&mut runtime, x, y);
+        assert_eq!(runtime.state.route, crate::Route::Settings("general".into()));
+        assert!(!runtime.state.ui.desktop.menu_bar.visible);
+    }
+
+    #[test]
     fn arrow_keys_skip_disabled_items_and_separators() {
         let mut s = App::new();
         let mut tx = Tx::default();

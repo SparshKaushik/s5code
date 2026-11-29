@@ -603,12 +603,18 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
         app = rune::col().w_full().h_full().children(bar)
             .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
     }
-    let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays);
+    let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays)
+        .on_window_focus(|s: &mut App, focused, tx| {
+            crate::notify::window_focus(s, focused);
+            if !cfg!(target_os = "macos") {
+                menu_bar::focus(s, focused, tx);
+            }
+        });
     if cfg!(target_os = "macos") {
         return frame;
     }
     // Electron's `zoom-changed`: Ctrl + wheel zooms the app off macOS (Chromium skips it there).
-    let frame = frame.on_key_up(menu_bar::key_up).on_window_focus(menu_bar::focus).on_magnify(|s: &mut App, e, tx: &mut Tx| {
+    let frame = frame.on_key_up(menu_bar::key_up).on_magnify(|s: &mut App, e, tx: &mut Tx| {
         if let Some(step) = wheel_zoom_step(&mut s.ui.desktop.wheel_zoom, e.delta) {
             zoom(s, tx, Some(step));
         }
