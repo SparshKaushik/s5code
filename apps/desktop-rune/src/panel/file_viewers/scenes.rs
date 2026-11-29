@@ -87,7 +87,12 @@ fn shot(app: &mut App, mode: Mode, url: String, ready: bool) {
 pub(crate) fn local(app: &mut App, path: &str) {
     let Some(mode) = super::local_mode(super::fp::file_name(path), true) else { return };
     let content = match super::read_local(mode, path) {
-        Ok(Content::Browser(frame)) => capture(app, mode, frame.url, true),
+        Ok(Content::Browser(frame)) => {
+            // `frame` holds the loopback server a large file streams from, so it outlives the capture.
+            let result = capture(app, mode, frame.url.clone(), true);
+            drop(frame);
+            result
+        }
         other => other,
     };
     app.ui.panel.local = Some((path.to_owned(), Viewer::ready(mode, content)));
@@ -96,14 +101,18 @@ pub(crate) fn local(app: &mut App, path: &str) {
 fn capture(app: &mut App, mode: Mode, url: String, ready: bool) -> Result<Content, String> {
     html_frame::scene_waker(app);
     let result = (|| {
-        let pdf_script = matches!(mode, Mode::Pdf).then(browser::file_pdf_fixture_script);
+        // A served PDF gets its viewer page the way the live frame does, by interception.
+        let served_pdf = matches!(mode, Mode::Pdf) && url.starts_with("http");
+        let pdf_script = (matches!(mode, Mode::Pdf) && !served_pdf).then(browser::file_pdf_fixture_script);
         let script = match mode {
             Mode::Pdf => pdf_script.as_deref(),
             Mode::Font => Some("addEventListener('DOMContentLoaded', () => { document.fonts.load('24px preview').then(() => window.__s5Frame?.('file-preview-ready')); });"),
             Mode::Audio => Some("addEventListener('loadedmetadata', event => { if (event.target instanceof HTMLAudioElement) window.__s5Frame?.('file-preview-ready'); }, true);"),
             _ => None,
         };
-        let live = preview::live(app, url, 768, 686, true, script).ok_or("Chrome is unavailable.")?;
+        let mut live = browser::Live::new(url, 768, 686, true);
+        (live.script, live.file_pdf) = (script.map(str::to_owned), served_pdf);
+        let live = preview::inline_frame_cmd(app, browser::Cmd::LiveOpen(live.clone())).then_some(live).ok_or("Chrome is unavailable.")?;
         let deadline = Instant::now() + Duration::from_secs(12);
         let mut painted = None;
         let mut finished = !ready;
@@ -140,7 +149,8 @@ fn html(app: &mut App) {
     shot(app, Mode::Html, html_url(&html_frame::data_url(html_frame::SCENE_PAGE), "Metrics"), false);
 }
 
-pub(crate) fn fixture_pdf() -> Vec<u8> {
+/// Two short pages, after `pad` bytes of comment so a large file can be stood up.
+pub(crate) fn fixture_pdf(pad: usize) -> Vec<u8> {
     let first = b"BT /F1 28 Tf 72 690 Td (Build report) Tj 0 -46 Td /F1 16 Tf (All pipeline checks passed.) Tj ET";
     let second = b"BT /F1 28 Tf 72 690 Td (Build results) Tj 0 -46 Td /F1 16 Tf (Linux test suite: passed.) Tj ET";
     let stream = |body: &[u8]| format!("<< /Length {} >>\nstream\n{}\nendstream", body.len(), String::from_utf8_lossy(body));
@@ -154,6 +164,11 @@ pub(crate) fn fixture_pdf() -> Vec<u8> {
         stream(second),
     ];
     let mut pdf = b"%PDF-1.4\n".to_vec();
+    if pad > 0 {
+        pdf.push(b'%');
+        pdf.resize(pdf.len() + pad, b'0');
+        pdf.push(b'\n');
+    }
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
         offsets.push(pdf.len());
@@ -170,7 +185,7 @@ pub(crate) fn fixture_pdf() -> Vec<u8> {
 
 fn pdf(app: &mut App) {
     scene(app, "reports/build.pdf", true);
-    let html = browser::file_pdf_viewer("build.pdf", Some(&fixture_pdf()));
+    let html = browser::file_pdf_viewer("build.pdf", Some(&fixture_pdf(0)));
     shot(app, Mode::Pdf, html_frame::data_url(&html), true);
 }
 
