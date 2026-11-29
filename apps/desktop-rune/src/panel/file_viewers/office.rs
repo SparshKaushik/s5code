@@ -384,7 +384,7 @@ fn sheet_view(sheet: &Sheet, current: usize) -> El {
     let rows = col().w_full().growth(GrowthSpec::default()).virtual_rows(
         sheet.rows.len(),
         28.0,
-        |_, index| Cow::Owned(format!("office-row-{current}-{index}")),
+        move |_, index| Cow::Owned(format!("office-row-{current}-{index}")),
         move |app: &App, index| {
             let Some(super::Content::Office(office)) = super::active(app) else { return el().h(28.0) };
             let DocumentView::Sheet(sheets) = &office.document else { return el().h(28.0) };
