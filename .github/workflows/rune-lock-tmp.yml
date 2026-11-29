@@ -60,4 +60,5 @@ jobs:
       - name: Spelling tests
         shell: bash
         working-directory: fork
-        run: cargo test -p rune --lib spell:: -- --nocapture
+        run: |
+          cargo test -p rune --lib spell:: -- --nocapture
