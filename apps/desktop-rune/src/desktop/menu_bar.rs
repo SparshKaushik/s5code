@@ -235,6 +235,7 @@ pub(super) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
                 ui.alt = if ui.alt.is_none() && !event.mods.ctrl && !event.mods.logo && !event.mods.shift { Some(key) } else { None };
             } else if ui.alt.take() == Some(key) {
                 ui.toggle(tx);
+                tx.instant();
                 return true;
             }
             return false;
@@ -313,12 +314,14 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
     for group in Group::ALL {
         let selected = ui.group == group;
         let active = selected && ui.open;
-        let button = row().h(22.).px(8.).center_y().radius(4.).transition(rune::Transition::none())
+        let button = row().key(format!("app-menu-{}-button", group.label()))
+            .h(22.).px(8.).center_y().radius(4.).transition(rune::Transition::none())
             .role("menuitem").label(group.label())
             .preserve_focus_on_press(true).keeps_text_selection()
             .fill(if selected { t.c.accent } else { rune::Color::TRANSPARENT })
             .hover(t.c.accent)
-            .on_press(move |s: &mut App| {
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
                 let ui = &mut s.ui.desktop.menu_bar;
                 if ui.open && ui.group == group {
                     ui.open = false;
@@ -349,7 +352,7 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
             .min_width(250.).gutter(2.).build(&k, &mut popups));
     }
     overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT).transition(rune::Transition::none())
-        .child(bar).child(el().w_full().h(1.).fill(t.c.border)));
+        .instant_changes().child(bar).child(el().w_full().h(1.).fill(t.c.border)));
     overlays.extend(popups);
 }
 
@@ -414,8 +417,9 @@ mod tests {
         assert!(!runtime.state.ui.desktop.menu_bar.visible, "clicking outside must immediately hide the revealed bar");
 
         tap_alt(&mut runtime);
-        let (x, y) = runtime.find("app-menu-File-trigger").expect("File menu trigger");
+        let (x, y) = runtime.find("app-menu-File-button").expect("File menu button");
         click(&mut runtime, x, y);
+        assert!(runtime.state.ui.desktop.menu_bar.open, "clicking the File button must open its menu immediately");
         runtime.frame(0.35);
         let (x, y) = runtime.find("app-menu-File-item0").expect("Settings command");
         click(&mut runtime, x, y);
