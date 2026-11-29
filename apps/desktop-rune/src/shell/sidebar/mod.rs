@@ -2,7 +2,7 @@
 //! Working / Snoozed / Settled shelves, and the footer. Rows drag between sections and open a
 //! context menu; the rules live in `logic`, the drawing in `chrome`, `row` and `menu`.
 
-mod brand;
+pub(crate) mod brand;
 mod chrome;
 mod drafts;
 pub mod everything;

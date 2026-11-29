@@ -1528,6 +1528,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
     } else {
         composer.uploads.push(attachments::start(net, &thread_id, &message_id, uploads, payload, launch, outgoing));
     }
+    crate::shell::star::prompt_sent(s);
     sent(s);
     if let Some(message) = optimistic {
         crate::chat::timeline::pending::show(s, &thread_id, message);

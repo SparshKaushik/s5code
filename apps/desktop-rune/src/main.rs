@@ -7,6 +7,7 @@
 mod add_to_machine;
 mod chat;
 mod cloud;
+mod crash;
 mod data;
 mod desktop;
 mod env;
@@ -266,6 +267,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= shell::slow_requests::poll(s, tx);
     changed |= shell::notices::poll(s);
     changed |= shell::announcer::poll(s);
+    changed |= shell::star::poll(s, tx);
     changed |= shell::sidebar::everything::poll(s, tx);
     changed |= shell::toast::poll(s, tx);
     changed |= onboarding::poll(s, tx);
@@ -320,14 +322,14 @@ pub fn is_dark(s: &App, cx: &Cx<App>) -> bool {
 
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t: T = settings::apply_theme(s, theme::theme(is_dark(s, cx)));
-    let app = shell::view(s, cx, &t);
+    let app = crash::guard(s, cx, &t, |cx| shell::view(s, cx, &t));
     desktop::frame(s, cx, app, &t)
 }
 
 /// Every module's scenes, gathered once.
 fn scenes() -> &'static [(&'static str, fn(&mut App))] {
     let all: Vec<(&'static str, fn(&mut App))> =
-        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::composer::SCENES, panel::SCENES, panel::FILE_VIEWER_SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::SCENES, desktop::updates::SCENES].concat();
+        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::composer::SCENES, panel::SCENES, panel::FILE_VIEWER_SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::SCENES, desktop::updates::SCENES, crash::SCENES].concat();
     Box::leak(all.into_boxed_slice())
 }
 
@@ -349,6 +351,7 @@ fn main() {
     }
     // A second launch focuses the running window and exits.
     let Some(instance) = desktop::single::claim() else { return };
+    crash::install();
     let (fonts, families) = settings::fonts::launch();
     let spec = AppSpec {
         min_size: Some(desktop::MIN_SIZE),
