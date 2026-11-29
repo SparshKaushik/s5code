@@ -122,6 +122,9 @@ pub struct Ui {
     launches: Vec<(u64, String)>,
     /// Messages waiting on their attachments to be stored.
     uploads: Vec<attachments::Upload>,
+    /// Question answers waiting on their files: thread, request, answers, and the question each
+    /// stored record belongs to, in the order the records come back.
+    answer_uploads: Vec<(String, String, Value, Vec<String>, attachments::Upload)>,
     /// Commands whose failure shows in the route's error banner (setThreadError).
     sends: Vec<(u64, Outgoing)>,
     pub context: context::Hover,
@@ -1038,6 +1041,8 @@ const READ_ONLY: &str = "This connection cannot change threads.";
 fn send_block(s: &App) -> Option<String> {
     let reason = if !crate::chat::can_operate(s) {
         Some(READ_ONLY)
+    } else if crate::chat::details::run_on::preparing(s) {
+        Some("Preparing machine")
     } else if rewinding(s) {
         Some("Rewinding conversation")
     } else if feedback_uploading(s) {
@@ -1295,6 +1300,13 @@ fn send(s: &mut App, alternate: bool) {
 
 /// Files gone from disk hold Send until they are attached again or removed.
 fn attachment_block(s: &App) -> Option<&'static str> {
+    if let Some(key) = question::files_key(s) {
+        let files = s.ui.chat.composer.drafts.get(&key).map(|d| d.attachments.as_slice()).unwrap_or_default();
+        if !files.is_empty() && s.state().config.is_none() {
+            return Some("Update this server to send files with question answers");
+        }
+        return attachments::block_reason(files);
+    }
     draft(s).and_then(|d| attachments::block_reason(&d.attachments))
 }
 
@@ -1645,10 +1657,6 @@ pub(crate) fn linked_environment_ids(s: &App) -> Vec<String> {
 /// Queues files in the open route's draft; the route's banner says why one was refused. A folder
 /// becomes an @ mention instead, relative to the workspace it sits in.
 pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
-    // Answers carry no files here (useComposerAttachmentIntake without question attachments).
-    if question_editor(s).is_some() {
-        return crate::shell::palette::toast_error_brief(s, "This question cannot accept attachments.", None);
-    }
     let key = active_key(s);
     let root = menu::search_root(s);
     let (mut folders, files): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| std::path::Path::new(p).is_dir());
@@ -1656,7 +1664,23 @@ pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
         crate::shell::palette::toast_error_brief(s, "Folders can only be referenced on a server running on this computer", None);
         folders.clear();
     }
-    let d = draft_mut(s);
+    // While a question is open, folders become links in its answer and files go with it
+    // (addComposerFolders, useComposerAttachmentIntake).
+    let answer = question::files_key(s);
+    if answer.is_some() {
+        for folder in folders.drain(..) {
+            if !insert_answer_text(s, &format!("{} ", chips::file_link(&folder)), "Unable to add folder") {
+                break;
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        if !question::takes_files(s) {
+            return crate::shell::palette::toast_error_brief(s, "This question cannot accept attachments.", None);
+        }
+    }
+    let d = s.ui.chat.composer.drafts.entry(answer.unwrap_or_else(|| key.clone())).or_default();
     for folder in folders {
         let path = std::path::Path::new(&folder);
         let relative = root.as_deref().and_then(|r| path.strip_prefix(r).ok()).map(|p| p.display().to_string()).filter(|p| !p.is_empty());
@@ -1766,6 +1790,97 @@ pub fn add_context(s: &mut App, record: Value) {
     d.contexts.push(record);
 }
 
+/// Text added from elsewhere at the end of the open question's answer (insertComposerTextAtEnd),
+/// after a space when it doesn't end in one; refused with `title`'s toast while the answer is
+/// sending or takes no typing.
+pub(crate) fn insert_answer_text(s: &mut App, text: &str, title: &str) -> bool {
+    let Some(editor) = question::editor(s).filter(|_| question::takes_text(s)) else {
+        crate::shell::palette::toast_error(s, title, Some("The composer is busy; try again once it is ready."));
+        return false;
+    };
+    let edit = question::editor_edit(s, &editor.key);
+    edit.set_caret(edit.text.len());
+    if !edit.text.is_empty() && !edit.text.ends_with(char::is_whitespace) {
+        edit.insert(" ");
+    }
+    edit.insert(text);
+    edit.focused = true;
+    true
+}
+
+/// Answers whose questions hold files: every file uploads, then the answers go with
+/// `attachmentsByQuestionId` (onRespondToUserInput's getUploadedAttachments).
+pub(crate) fn answer_with_files(s: &mut App, thread: &str, request: &str, answers: Value, files: Vec<(String, Vec<String>)>) {
+    if answering_with_files(s, request) {
+        return;
+    }
+    let mut staged = Vec::new();
+    let (mut images, mut others) = (Vec::new(), Vec::new());
+    for (qid, path) in files.iter().flat_map(|(qid, paths)| paths.iter().map(move |p| (qid, p))) {
+        match attachments::stage_upload(path) {
+            Ok(file) => {
+                if matches!(file, attachments::Staged::Image(_)) { &mut images } else { &mut others }.push(qid.clone());
+                staged.push(file);
+            }
+            Err(e) => return crate::chat::timeline::error_banner::set_local(s, thread, Some(&e)),
+        }
+    }
+    // The stored records list images first, then files (attachments::advance).
+    let split = images.into_iter().chain(others).collect();
+    let Some(net) = s.src.net() else { return };
+    let outgoing = Outgoing { key: thread.to_owned(), draft: Value::Null, fallback: ANSWER_FAILED };
+    let upload = attachments::start(net, thread, "", staged, Value::Null, None, outgoing);
+    s.ui.chat.composer.answer_uploads.push((thread.to_owned(), request.to_owned(), answers, split, upload));
+}
+
+const ANSWER_FAILED: &str = "Failed to submit user input.";
+
+pub(crate) fn answering_with_files(s: &App, request: &str) -> bool {
+    s.ui.chat.composer.answer_uploads.iter().any(|(_, r, ..)| r == request)
+}
+
+/// The stored records as `attachmentsByQuestionId`, `owners[i]` being record i's question.
+fn by_question(owners: &[String], records: Vec<Value>) -> Value {
+    let mut out = serde_json::Map::new();
+    for (qid, record) in owners.iter().zip(records) {
+        if let Value::Array(list) = out.entry(qid.clone()).or_insert_with(|| Value::Array(Vec::new())) {
+            list.push(record);
+        }
+    }
+    Value::Object(out)
+}
+
+/// Sends answers whose files are stored; a failed upload shows in the thread's banner.
+fn poll_answer_uploads(s: &mut App) -> bool {
+    let Some(net) = s.src.net() else { return false };
+    let uploads = &mut s.ui.chat.composer.answer_uploads;
+    let mut done = Vec::new();
+    let mut i = 0;
+    while i < uploads.len() {
+        match attachments::advance(net, &mut uploads[i].4) {
+            Ok(None) => i += 1,
+            result => done.push((uploads.remove(i), result)),
+        }
+    }
+    let changed = !done.is_empty();
+    for ((thread, request, answers, split, _), result) in done {
+        match result {
+            Ok(records) => {
+                let records = records.and_then(|r| r.as_array().cloned()).unwrap_or_default();
+                let prefix = format!("question:{request}/");
+                s.ui.chat.composer.drafts.retain(|key, _| !key.starts_with(&prefix));
+                let fields = json!({"answers": answers, "attachmentsByQuestionId": by_question(&split, records)});
+                crate::chat::timeline::respond(s, &thread, &request, fields);
+            }
+            Err(e) => {
+                let message = crate::shell::palette::error_message(&e, ANSWER_FAILED);
+                crate::chat::timeline::error_banner::set_local(s, &thread, Some(&message));
+            }
+        }
+    }
+    changed
+}
+
 /// Dropped threads join the draft, not a question's answer (which takes text only here).
 pub(crate) fn takes_threads(s: &mut App) -> bool {
     if asking(s) {
@@ -1841,7 +1956,7 @@ pub fn poll(s: &mut App) -> bool {
     if s.src.net().is_none() {
         return local;
     }
-    let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s) | watch_queued_edit(s);
+    let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s) | watch_queued_edit(s) | poll_answer_uploads(s);
     let Some(net) = s.src.net() else { return false };
     let composer = &mut s.ui.chat.composer;
     let mut queued_results = Vec::new();
@@ -1950,7 +2065,7 @@ fn stored(drafts: &HashMap<String, Draft>) -> Value {
     let mut out = serde_json::Map::new();
     for (key, d) in drafts {
         let blank = d.edit.text.trim().is_empty() && d.attachments.is_empty();
-        if key.starts_with("queued-edit:") || (blank && d.model.is_none() && d.runtime_mode.is_none() && d.interaction_mode.is_none() && d.effort.is_none() && d.options.is_empty()) {
+        if key.starts_with("queued-edit:") || key.starts_with("question:") || (blank && d.model.is_none() && d.runtime_mode.is_none() && d.interaction_mode.is_none() && d.effort.is_none() && d.options.is_empty()) {
             continue;
         }
         out.insert(key.clone(), stored_draft(d));
@@ -2464,8 +2579,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
         }
         body = body.child(chips);
     }
-    if !d.attachments.is_empty() {
-        body = body.child(attachment_chips(s, t, &d.attachments));
+    // While a question is open, its answer's files show instead of the draft's.
+    let files_key = question::files_key(s).unwrap_or_else(|| active_key(s));
+    if let Some(files) = s.ui.chat.composer.drafts.get(&files_key).map(|d| &d.attachments).filter(|f| !f.is_empty()) {
+        body = body.child(attachment_chips(s, t, &files_key, files));
     }
     let folded = controls_folded(s, cx);
     let body = body.children(code).child(editor).child(footer(s, t, folded));
@@ -2832,8 +2949,8 @@ fn footer(s: &App, t: &T, folded: bool) -> El {
         controls = controls.child(control(t, glyph, label, t.c.foreground.alpha_mul(0.8)).key("composer-interaction-mode").help(help).on_press(act(s, toggle_plan)));
     }
     let right = row().key(keyed(s, "composer-footer-right")).h(28.0).gap(8.0).center_y().children(context::meter(s, t)).child(primary_action(s, t));
-    // A pending question's answer carries no files here, so Attach steps aside while it waits.
-    let attach = (!asking(s)).then(|| {
+    // A question's answer takes files only while it takes a typed answer.
+    let attach = (!asking(s) || question::takes_files(s)).then(|| {
         let at = drawing(s);
         icon_button(t, &icons::PAPERCLIP, "Attach files", false, t.c.muted_foreground).key("composer-attach").on_press_tx(move |_: &mut App, tx| attach(tx, at.clone()))
     });
@@ -2970,15 +3087,17 @@ fn send_button(s: &App, t: &T, sendable: bool, resume: bool, compacting: Option<
 /// A chip per queued file (ComposerAttachmentStrip): its name and size, "Attach again" once it
 /// is gone from disk (a picked file of that name takes its place), or "Remove to send" when it
 /// can no longer be sent.
-fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
+fn attachment_chips(s: &App, t: &T, key: &str, paths: &[String]) -> El {
     let mut chips = row().flex_wrap().gap(6.0).px(12.0).pt(12.0);
     let remove = |i: usize| {
-        act(s, move |s: &mut App| {
-            let d = draft_mut(s);
-            if i < d.attachments.len() {
+        let key = key.to_owned();
+        move |s: &mut App| {
+            if let Some(d) = s.ui.chat.composer.drafts.get_mut(&key)
+                && i < d.attachments.len()
+            {
                 d.attachments.remove(i);
             }
-        })
+        }
     };
     // Images first, as tiles (ComposerAttachmentMediaRow), then the file chips.
     let mut tiles = Vec::new();
@@ -3011,7 +3130,8 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
             attachments::Status::Reattach => (t.c.destructive, path.clone()),
             attachments::Status::Remove(why) => (t.c.destructive, why.clone()),
         };
-        // Web's "Preview video" chip opens a player; Rune has none for local files, so every chip is a file.
+        // A video that can still be read opens in the lightbox (expandVideo).
+        let video = attachments::mime_type(&name).starts_with("video/") && matches!(status, attachments::Status::Ready(_));
         let size = match status {
             attachments::Status::Ready(bytes) => format!(", {}", attachments::format_size(bytes)),
             _ => String::new(),
@@ -3021,8 +3141,7 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
             let at = drawing(s);
             detail = detail.cursor(Cursor::Pointer).role("button").on_press_tx(move |_: &mut App, tx| attach(tx, at.clone()));
         }
-        chips = chips.child(
-            row()
+        let chip = row()
                 .key(format!("composer-attachment-{i}"))
                 .h(28.0)
                 .pl(8.0)
@@ -3032,8 +3151,8 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
                 .radius(theme::layout::CONTROL_RADIUS)
                 .fill(t.c.foreground.alpha_mul(0.06))
                 .help(help)
-                .label(format!("File attachment, {name}{size}"))
-                .child(icon(&icons::FILE, 14.0).color(ink))
+                .label(format!("{} attachment, {name}{size}", if video { "Preview video" } else { "File" }))
+                .child(icon(if video { &icons::FILM } else { &icons::FILE }, 14.0).color(ink))
                 .child(text(name.clone()).font(theme::XS_MEDIUM).color(t.c.foreground.alpha_mul(0.8)).truncate().max_w(180.0))
                 .child(detail)
                 .child(
@@ -3045,8 +3164,13 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
                         .label(format!("Remove {name}"))
                         .child(icon(&icons::X, 12.0).color(t.c.muted_foreground))
                         .on_press(remove(i)),
-                ),
-        );
+                );
+        chips = chips.child(if video {
+            let path = path.clone();
+            chip.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::chat::timeline::media::preview_local_video(s, &path))
+        } else {
+            chip
+        });
     }
     chips
 }
@@ -3856,6 +3980,46 @@ mod tests {
         let linked = vec!["peer".to_string()];
         assert_eq!(stranded(vec![thread("here"), thread("peer")], "here", &linked), None);
         assert_eq!(stranded(vec![thread("here"), thread("box")], "here", &linked), Some(thread("box")));
+    }
+
+    #[test]
+    fn stored_answer_files_go_back_to_their_questions_and_stay_out_of_drafts() {
+        let owners = ["q2".to_string(), "q1".to_string(), "q2".to_string()];
+        let records = vec![json!({"id": "img"}), json!({"id": "a"}), json!({"id": "b"})];
+        assert_eq!(by_question(&owners, records), json!({"q1": [{"id": "a"}], "q2": [{"id": "img"}, {"id": "b"}]}));
+        let mut drafts = HashMap::new();
+        drafts.insert("question:r1/q1".to_string(), Draft { attachments: vec!["/tmp/a.txt".into()], ..Draft::default() });
+        assert_eq!(stored(&drafts), json!({}));
+    }
+
+    #[test]
+    fn an_open_questions_answer_takes_files_and_text_until_the_server_cant() {
+        let mut s = App::new();
+        let thread = s.state().thread_views.iter().find(|(_, v)| data::s(&v.projection["thread"], "title") == "Timeline question fixture").map(|(id, _)| id.clone()).unwrap();
+        s.navigate(Route::Thread(thread));
+        let set_config = |s: &mut App, config: Option<Value>| {
+            if let data::Source::Fixture(state) = &mut s.src {
+                state.config = config;
+            }
+        };
+        set_config(&mut s, Some(json!({})));
+        let file = |name: &str| {
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, "notes").unwrap();
+            path.display().to_string()
+        };
+        let (first, second) = (file("s5-question-answer-1.txt"), file("s5-question-answer-2.txt"));
+        add_files(&mut s, [first.clone()]);
+        let key = question::files_key(&s).unwrap();
+        assert_eq!(s.ui.chat.composer.drafts[&key].attachments, vec![first], "FAILED: the file goes with the answer");
+        assert!(draft(&s).is_none_or(|d| d.attachments.is_empty()), "FAILED: not with the thread's draft");
+        assert!(insert_answer_text(&mut s, "[docs](/docs)", "Unable to add folder"));
+        assert_eq!(question::editor(&s).unwrap().edit.text, "[docs](/docs)");
+        assert_eq!(attachment_block(&s), None);
+        set_config(&mut s, None);
+        assert_eq!(attachment_block(&s), Some("Update this server to send files with question answers"));
+        add_files(&mut s, [second]);
+        assert_eq!(s.ui.chat.composer.drafts[&key].attachments.len(), 1, "FAILED: an unknown server takes no more files");
     }
 
     #[test]

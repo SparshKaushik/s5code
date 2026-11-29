@@ -143,9 +143,9 @@ fn typeset(app: &App, source: &str, key: &str, t: &T, ink: rune::Color) -> El {
     flush(out, &mut pending)
 }
 
-/// A display formula's picture, centred as `.katex-display` is.
+/// A display formula's picture, centred as `.katex-display` is, and named as MarkdownMath names it.
 fn display_math(app: &App, tex: &str, ink: rune::Color) -> Option<El> {
-    super::katex::picture(app, tex, true, theme::TEXT_SM.size, ink).map(|picture| row().w_full().center().child(picture))
+    super::katex::picture(app, tex, true, theme::TEXT_SM.size, ink).map(|picture| row().w_full().center().role("group").label("Display equation").child(picture))
 }
 
 /// The key a prose block's `index`th block anchors its table's copy menu to.
@@ -792,7 +792,12 @@ fn use_template(app: &mut App, template: &Template) {
     let draft = app.ui.chat.composer.drafts.get(&key).map(|d| d.edit.text.clone()).unwrap_or_default();
     let trimmed = draft.trim_end();
     let ends_with_prompt = trimmed.strip_suffix(prompt.as_str()).is_some_and(|before| before.is_empty() || before.ends_with(char::is_whitespace));
-    if !ends_with_prompt {
+    // An open question's answer takes the prompt instead, unless it is being sent.
+    if crate::chat::timeline::question::active(app).is_some() {
+        if !crate::chat::composer::insert_answer_text(app, &prompt, "Unable to add to chat") {
+            return;
+        }
+    } else if !ends_with_prompt {
         let gap = if draft.is_empty() || draft.ends_with(char::is_whitespace) { "" } else { " " };
         crate::chat::composer::append_with_chips(app, &prompt, &[], gap);
     }
