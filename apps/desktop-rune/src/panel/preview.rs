@@ -1261,6 +1261,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             browser::Event::DevTools(Err(e)) => crate::shell::palette::toast(app, "Unable to open DevTools", Some(&e)),
             browser::Event::Recorded(Ok(path)) => recording_saved(app, path),
             browser::Event::Recorded(Err(e)) => crate::shell::palette::toast(app, "Unable to stop recording", Some(&e)),
+            browser::Event::RecordFailed(e) => crate::shell::palette::toast(app, "Unable to start recording", Some(&e)),
             browser::Event::Dialog { tab, kind, message, default } => {
                 let mut input = TextEdit::new(default.as_str());
                 input.focused = kind == "prompt";
@@ -1938,9 +1939,19 @@ fn profile_badge(app: &App, t: &T, tab: TabId) -> Option<El> {
 
 /// A headless scene's tab on a painted page, without Chrome or a server: `annotation`, `rails`,
 /// `stream-dialog`, `host-setup`, `more` (a Work-profile server tab's More menu), `chooser`, the
-/// permission prompts, or a server page that failed or downloaded.
+/// permission prompts, a server page that failed or downloaded, or a page here that failed on a
+/// remote environment's thread (`local-unreachable`).
 pub fn scene(app: &mut App, kind: &str) -> TabId {
     app.client_settings.values.insert("browserProfiles".into(), json!([{ "id": "work", "name": "Work", "kind": "persistent" }]));
+    if kind == "local-unreachable"
+        && let Route::Thread(thread) = app.frame_route().clone()
+    {
+        let mut state = crate::data::empty_state();
+        state.config = Some(json!({ "environment": { "label": "Build box", "capabilities": { "serverBrowser": true } } }));
+        app.ui.env.saved.push(crate::env::Saved { id: "box".into(), label: "Build box".into(), base: "https://box.example.com".into(), bearer: String::new() });
+        crate::env::park(app, "box", crate::data::Source::Fixture(state));
+        crate::env::adopt(app, &thread, "box");
+    }
     let url = "http://localhost:5173/login";
     let ui = &mut app.ui.panel.browser;
     ui.next += 1;
@@ -1967,6 +1978,10 @@ pub fn scene(app: &mut App, kind: &str) -> TabId {
         }
         "host-setup" => {
             fresh.stream = streamed(Some(("The server's machine is missing the libraries Chrome needs.".into(), Some("npx playwright install-deps chromium".into()))));
+        }
+        "local-unreachable" => {
+            status = Status { url: url.into(), failure: Some(browser::Failure { url: url.into(), description: "ERR_CONNECTION_REFUSED".into() }), ..Default::default() };
+            ui.details = true;
         }
         "clipboard-prompt" => ui.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { request: ClipboardRequest { id: 1, context: String::new(), image: false }, origin: "http://localhost:5173".into() } }),
         "external-prompt" => ui.prompt = Some(Prompt { tab, ask: Ask::External { url: "mailto:support@example.com?subject=Login%20help".into() } }),
@@ -2465,6 +2480,10 @@ fn annotated(app: &mut App, tab: TabId, image: Option<Vec<u8>>) {
     let Some(a) = ui.annotation.take() else { return };
     let comment = ui.comment.text.trim().to_string();
     let status = ui.browser.status(tab);
+    // Web sends the annotation even when its crop fails, without claiming an attachment.
+    if image.is_none() {
+        crate::shell::palette::toast_error(app, "Could not capture the picked element", Some("The annotation was kept without the screenshot."));
+    }
     send(app, Cmd::Mark(tab, "clear()".into()));
     attach(app, (&status.url, &status.title), &a.targets, image, &comment, send_now);
     if send_now {
@@ -3004,7 +3023,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
             } else if annotating {
                 "Cancel annotation (Esc)"
             } else {
-                "Annotate an element"
+                "Annotate elements, regions, and drawings"
             };
             toggle(t, if annotating { "Cancel annotation" } else { "Annotate preview" }, &icons::MOUSE_POINTER_CLICK, annotating, !status.painted || !live, move |s: &mut App| toggle_annotation(s, tab)).help(help)
         }))
@@ -3035,7 +3054,9 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
         notice_empty(t, "The browser could not start", &error)
             .child(kit::Button::new("Try again").variant("outline").size("sm").on_press(restart).build(t).mt(16.))
     } else if let Some(failure) = &status.failure {
-        unreachable(t, tab, failure, ui.details)
+        // Web offers the move only toward the environment's browser, which reaches its network.
+        let move_to = ui.tabs.get(&tab).is_some_and(|t| t.remote.is_none()).then(|| move_label(app, tab)).flatten();
+        unreachable(t, tab, failure, ui.details, move_to)
     } else if let Some(view) = stream_view(app, t, tab, &state.pixels) {
         view
     } else if idle(&status) {
@@ -3901,7 +3922,7 @@ fn paste(tx: &mut Tx) {
 }
 
 /// `PreviewUnreachable`.
-fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool) -> El {
+fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool, move_to: Option<String>) -> El {
     let host = host(&failure.url).unwrap_or(&failure.url).to_string();
     let message = format!("{host}: {}.", friendly(&failure.description));
     let mut body = col()
@@ -3925,7 +3946,12 @@ fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool) -> 
         );
     if details {
         let mut tips = col().gap(4.).pl(20.);
-        for tip in ["Checking your connection", "Confirming the dev server is running", "Checking the proxy and the firewall"] {
+        let mut list = vec!["Checking your connection", "Confirming the dev server is running"];
+        if move_to.is_some() {
+            list.push("Opening it in the environment\u{2019}s browser, which reaches its network");
+        }
+        list.push("Checking the proxy and the firewall");
+        for tip in list {
             tips = tips.child(text(format!("•  {tip}")).font(theme::TEXT_SM).color(t.c.muted_foreground));
         }
         body = body.child(
@@ -3959,6 +3985,7 @@ fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool) -> 
                         .build(t),
                 )
                 .child(el().grow(1.))
+                .children(move_to.map(|label| kit::Button::new(label).variant("outline").size("sm").on_press(move |s: &mut App| move_tab(s, tab)).build(t)))
                 .child(
                     kit::Button::new("Reload")
                         .size("sm")

@@ -1491,6 +1491,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("browser-external-prompt", |s| browser_scene(s, "external-prompt")),
     ("browser-file-not-shown", |s| browser_scene(s, "file-not-shown")),
     ("browser-server-unreachable", |s| browser_scene(s, "server-unreachable")),
+    ("browser-unreachable-move", |s| browser_scene(s, "local-unreachable")),
     ("browser-pdf-chrome", |s| browser_page_scene(s, "/reports/q3", "q3")),
     ("browser-auth-chrome", |s| browser_page_scene(s, "/staging", "401 Unauthorized")),
     ("browser-permissions-chrome", |s| browser_page_scene(s, "/permissions", "Permissions ready")),
