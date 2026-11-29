@@ -2708,7 +2708,7 @@ fn skill_at_caret(d: &Draft) -> Option<&str> {
 }
 
 /// ComposerFilePreviewDialog over a queued file `name` holding `contents`.
-fn file_preview_scene(s: &mut App, name: &str, contents: String) {
+fn file_preview_scene(s: &mut App, name: &str, contents: impl AsRef<[u8]>) {
     on_replay_showcase(s);
     let dir = std::env::temp_dir().join("s5-scene-attachments");
     let path = dir.join(name);
@@ -2717,7 +2717,7 @@ fn file_preview_scene(s: &mut App, name: &str, contents: String) {
     }
     let path = path.display().to_string();
     draft_mut(s).attachments = vec![path.clone()];
-    file_preview::open(s, active_key(s), path);
+    file_preview::scene(s, active_key(s), path);
 }
 
 /// The record of the chip the caret touches, for the kinds whose details have a body.
@@ -3797,11 +3797,12 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         set_text(s, "Summarize the review notes");
         draft_mut(s).attachments = vec![pdf.display().to_string(), "/nonexistent/moved-away.csv".into()];
     }),
-    ("composer-file-preview", |s| file_preview_scene(s, "migration-plan.md", "# Migration plan\n\nMove billing to the new schema in three steps:\n\n1. Add the `invoices_v2` table.\n2. Backfill from `invoices`, newest first.\n3. Switch reads, then drop the old table.\n\n| Step | Owner | Risk |\n| --- | --- | --- |\n| Add table | Ada | Low |\n| Backfill | Bob | Medium |\n".into())),
+    ("composer-file-preview", |s| file_preview_scene(s, "migration-plan.md", "# Migration plan\n\nMove billing to the new schema in three steps:\n\n1. Add the `invoices_v2` table.\n2. Backfill from `invoices`, newest first.\n3. Switch reads, then drop the old table.\n\n| Step | Owner | Risk |\n| --- | --- | --- |\n| Add table | Ada | Low |\n| Backfill | Bob | Medium |\n")),
     ("composer-file-preview-large", |s| {
         let line = "2026-03-10T12:00:00Z INFO server: request handled in 4ms path=/api/threads status=200\n";
         file_preview_scene(s, "server.log", line.repeat(1024 * 1024 / line.len() + 2));
     }),
+    ("composer-file-preview-pdf", |s| file_preview_scene(s, "build-report.pdf", crate::panel::file_viewers::fixture_pdf())),
     ("composer-skill-popover", |s| {
         menu::skill_pill_scene(s);
         let d = draft_mut(s);

@@ -78,6 +78,22 @@ fn image_zoom(app: &mut App) {
 }
 
 fn shot(app: &mut App, mode: Mode, url: String, ready: bool) {
+    let result = capture(app, mode, url, ready);
+    show(app, mode, result);
+}
+
+/// The composer file preview dialog's viewer for local `path`, ready now; a browser format
+/// captured through Chrome as the panel's own scenes are.
+pub(crate) fn local(app: &mut App, path: &str) {
+    let Some(mode) = super::local_mode(super::fp::file_name(path), true) else { return };
+    let content = match super::read_local(mode, path) {
+        Ok(Content::Browser(frame)) => capture(app, mode, frame.url, true),
+        other => other,
+    };
+    app.ui.panel.local = Some((path.to_owned(), Viewer::ready(mode, content)));
+}
+
+fn capture(app: &mut App, mode: Mode, url: String, ready: bool) -> Result<Content, String> {
     html_frame::scene_waker(app);
     let result = (|| {
         let pdf_script = matches!(mode, Mode::Pdf).then(browser::file_pdf_fixture_script);
@@ -116,7 +132,7 @@ fn shot(app: &mut App, mode: Mode, url: String, ready: bool) {
         Ok(Content::Browser(frame))
     })();
     browser::shutdown();
-    show(app, mode, result);
+    result
 }
 
 fn html(app: &mut App) {
@@ -124,7 +140,7 @@ fn html(app: &mut App) {
     shot(app, Mode::Html, html_url(&html_frame::data_url(html_frame::SCENE_PAGE), "Metrics"), false);
 }
 
-fn fixture_pdf() -> Vec<u8> {
+pub(crate) fn fixture_pdf() -> Vec<u8> {
     let first = b"BT /F1 28 Tf 72 690 Td (Build report) Tj 0 -46 Td /F1 16 Tf (All pipeline checks passed.) Tj ET";
     let second = b"BT /F1 28 Tf 72 690 Td (Build results) Tj 0 -46 Td /F1 16 Tf (Linux test suite: passed.) Tj ET";
     let stream = |body: &[u8]| format!("<< /Length {} >>\nstream\n{}\nendstream", body.len(), String::from_utf8_lossy(body));
