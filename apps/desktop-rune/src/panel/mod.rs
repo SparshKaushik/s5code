@@ -33,7 +33,7 @@ use crate::{
 use rune::{Cx, El, Key, KeyEvent, Phase, Tx, Waker, col, el, icon, row, text};
 use serde_json::{Map, Value, json};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Surface {
     Browser(browser::TabId),
     Terminal,
@@ -93,6 +93,8 @@ pub struct Ui {
     /// alive while their thread is in the background.
     stash: std::collections::HashMap<String, Stash>,
     stash_key: String,
+    /// `folderTrail` of each thread's Files surface and folder tabs, by thread key and surface.
+    trails: std::collections::HashMap<(String, Surface), String>,
     /// What `right-panel.json` holds; `None` until the first poll reads it.
     saved: Option<Value>,
     pub waker: Option<Waker>,
@@ -133,6 +135,7 @@ impl Default for Ui {
             closed: Default::default(),
             stash: Default::default(),
             stash_key: String::new(),
+            trails: Default::default(),
             saved: None,
             waker: None,
             html_frames: Default::default(),
@@ -300,7 +303,7 @@ fn activate(app: &mut App, surface: Surface) {
     app.ui.shell.panel_open = true;
     if !app.ui.panel.surfaces.contains(&surface) {
         if surface == Surface::Files {
-            files::forget_trail(app, "");
+            files::forget_trail(app, Surface::Files);
         }
         app.ui.panel.surfaces.push(surface);
     }
@@ -680,7 +683,9 @@ pub fn open_file_at(app: &mut App, path: String, line: Option<usize>) {
         activate(app, Surface::Files);
         return;
     }
-    files::forget_trail(app, &path);
+    let scope = app.ui.panel.stash_key.clone();
+    let tab = app.ui.panel.tabs.intern(&scope, tabs::Target::File(path.clone()));
+    files::forget_trail(app, Surface::Tab(tab));
     let id = tabs::open(app, tabs::Target::File(path.clone()));
     app.ui.panel.surfaces.retain(|&surface| surface != Surface::Files);
     if let Some(line) = line {
@@ -733,17 +738,17 @@ impl Surface {
 impl Ui {
     /// Web's `t3code:right-panel-state`: each thread's open flag, surfaces and active surface.
     fn to_json(&self, open: bool) -> Value {
-        let entry = |surfaces: &[Surface], active: Option<Surface>, open: bool| {
-            let ids: Vec<Value> = surfaces.iter().filter_map(|&s| self.saved_surface(s)).collect();
-            (!ids.is_empty()).then(|| json!({"isOpen": open, "activeSurfaceId": active.and_then(|s| self.saved_surface(s)), "surfaces": ids}))
+        let entry = |scope: &str, surfaces: &[Surface], active: Option<Surface>, open: bool| {
+            let ids: Vec<Value> = surfaces.iter().filter_map(|&s| self.saved_surface(scope, s)).collect();
+            (!ids.is_empty()).then(|| json!({"isOpen": open, "activeSurfaceId": active.and_then(|s| self.saved_surface(scope, s)), "surfaces": ids}))
         };
         let mut threads = Map::new();
         for (key, stash) in &self.stash {
-            if let Some(v) = entry(&stash.surfaces, stash.active, stash.open).filter(|_| !key.is_empty()) {
+            if let Some(v) = entry(key, &stash.surfaces, stash.active, stash.open).filter(|_| !key.is_empty()) {
                 threads.insert(key.clone(), v);
             }
         }
-        if let Some(v) = entry(&self.surfaces, self.active, open).filter(|_| !self.stash_key.is_empty()) {
+        if let Some(v) = entry(&self.stash_key, &self.surfaces, self.active, open).filter(|_| !self.stash_key.is_empty()) {
             threads.insert(self.stash_key.clone(), v);
         }
         let mut saved = json!({"version": 1, "byThreadKey": threads});
@@ -754,17 +759,32 @@ impl Ui {
         saved
     }
 
-    fn saved_surface(&self, surface: Surface) -> Option<Value> {
-        match surface {
+    /// A surface with a `folderTrail` saves it beside its id, as web's surface does; the Files
+    /// surface then saves as `{"kind": "files", "folderTrail": …}` instead of `"files"`.
+    fn saved_surface(&self, scope: &str, surface: Surface) -> Option<Value> {
+        let mut saved = match surface {
             Surface::Tab(id) => self.tabs.get(id).map(tabs::Target::encode),
             _ => surface.saved_id().map(|id| json!(id)),
+        }?;
+        if let Some(trail) = self.trails.get(&(scope.to_owned(), surface)) {
+            if saved.is_string() {
+                saved = json!({"kind": saved, "folderTrail": trail});
+            } else {
+                saved["folderTrail"] = json!(trail);
+            }
         }
+        Some(saved)
     }
     fn restore_surface(&mut self, scope: &str, value: &Value) -> Option<Surface> {
-        if let Some(id) = value.as_str() {
-            return Surface::from_saved_id(id);
+        let surface = match value.as_str() {
+            Some(id) => Surface::from_saved_id(id)?,
+            None if value["kind"] == "files" => Surface::Files,
+            None => Surface::Tab(self.tabs.intern(scope, tabs::Target::decode(value)?)),
+        };
+        if let Some(trail) = value["folderTrail"].as_str().filter(|t| !t.is_empty()) {
+            self.trails.insert((scope.to_owned(), surface), trail.to_owned());
         }
-        tabs::Target::decode(value).map(|target| Surface::Tab(self.tabs.intern(scope, target)))
+        Some(surface)
     }
     /// Fills the stash, so the first switch to a thread brings its saved panel back.
     fn restore(&mut self, v: &Value) {
@@ -1756,6 +1776,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene(s, Some(Surface::Files));
         files::crumbs_fixture(s, "menu-partial");
     }),
+    ("panel-files-crumb-menu-long", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu-long");
+    }),
+    ("panel-files-host-folder", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "host");
+    }),
     ("panel-files-no-read", |s| {
         scene(s, Some(Surface::Files));
         files::fixture(s);
@@ -2254,6 +2282,25 @@ mod tests {
         let targets: Vec<_> = saved_tabs.ui.panel.surfaces.iter().filter_map(|&surface| saved_tabs.ui.panel.tabs.target(surface)).cloned().collect();
         assert_eq!(targets, vec![tabs::Target::File("src/second.rs".into()), tabs::Target::File("src/first.rs".into())]);
         assert!(matches!(active_target(&saved_tabs), Some(tabs::Target::File(path)) if path == "src/first.rs"));
+
+        // Folder trails ride on their surfaces; a save from before them loads without one.
+        let mut trails = Ui::default();
+        let files_trail = json!({"kind": "files", "folderTrail": "src/panel/a.rs"});
+        let folder = json!({"kind": "file", "path": "src", "folderTrail": "src/panel"});
+        trails.restore(&json!({"byThreadKey": {
+            "old": {"surfaces": ["files", {"kind": "file", "path": "src/a.rs"}], "activeSurfaceId": "files"},
+            "new": {"isOpen": true, "surfaces": [files_trail.clone(), folder.clone()], "activeSurfaceId": files_trail.clone()}
+        }}));
+        assert!(trails.stash["old"].surfaces.len() == 2 && trails.stash["old"].active == Some(Surface::Files));
+        assert!(!trails.trails.keys().any(|(scope, _)| scope == "old"));
+        let new = trails.stash["new"].surfaces.clone();
+        assert!(new[0] == Surface::Files && trails.stash["new"].active == Some(Surface::Files));
+        assert_eq!(trails.trails[&("new".to_owned(), Surface::Files)], "src/panel/a.rs");
+        assert_eq!(trails.trails[&("new".to_owned(), new[1])], "src/panel");
+        let resaved = trails.to_json(false);
+        assert_eq!(resaved["byThreadKey"]["new"]["surfaces"], json!([files_trail.clone(), folder]));
+        assert_eq!(resaved["byThreadKey"]["new"]["activeSurfaceId"], files_trail);
+        assert_eq!(resaved["byThreadKey"]["old"]["surfaces"], json!(["files", {"kind": "file", "path": "src/a.rs"}]), "no trail, no change");
 
         app.navigate(Route::Home { project_id: None });
         assert!(switch_thread(&mut app));
