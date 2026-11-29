@@ -154,6 +154,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         decorate_threads(s);
         crate::shell::sidebar::scene_child_approval(s);
         open(s);
+        set_query(s, "navigation");
     }),
     ("palette-thread-pr", |s| {
         open_thread(s);
