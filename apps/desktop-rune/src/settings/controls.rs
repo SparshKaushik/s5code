@@ -427,7 +427,7 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             )
         })
     });
-    let ctrl = super::permissions::gate(key, ctrl, lock);
+    let ctrl = row().key(super::focus_key(search_title)).center_y().child(super::permissions::gate(key, ctrl, lock));
     let line = row().w_full().gap(32.0).center_y().child(copy).child(ctrl);
     // `SettingsRow` children sit under the copy and control: `pt-3 pb-1` instead of `py-3`.
     let row = match children {

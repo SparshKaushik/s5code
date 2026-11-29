@@ -168,6 +168,8 @@ fn poll_host(s: &mut App) -> bool {
                 s.navigate(s.route.clone());
             }
         }
+        #[cfg(windows)]
+        host::Event::WslReady { distro, url, token } => env::register_wsl(s, &distro, &url, &token),
         // Electron keeps the first failure's details while later attempts retry.
         host::Event::Failing(failure) => {
             s.ui.desktop.startup_failure.get_or_insert(failure);

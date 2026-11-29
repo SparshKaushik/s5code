@@ -27,6 +27,8 @@ pub mod activation;
 pub mod signals;
 pub mod single;
 pub mod updates;
+#[cfg(any(windows, test))]
+pub mod wsl;
 #[cfg(target_os = "linux")]
 mod url_handler;
 #[cfg(windows)]
@@ -67,7 +69,6 @@ pub const NO_UPDATE_FEED: &str = "Automatic updates are not available because no
 const ZOOM_STEP: f32 = 0.5;
 const ZOOM_LEVELS: (f32, f32) = (-7.5, 8.5);
 const SAVE_DEBOUNCE_MS: i64 = 500;
-#[cfg(target_os = "macos")]
 const DEVELOPER_TOOLS: &str = "Toggle Developer Tools";
 
 #[derive(Default)]

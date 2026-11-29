@@ -104,8 +104,16 @@ fn rest_pivot(model: &Model, angle: f32, face: RestFace) -> Vec3 {
 /// Critically damped center and distance, with clearance from the current bounds throughout.
 #[derive(Default)]
 pub struct Framing {
-    spring: Option<(Vec3, Vec3, f64)>,
+    spring: Option<FramingSpring>,
     moving: bool,
+}
+
+struct FramingSpring {
+    position: Vec3,
+    velocity: Vec3,
+    target: Vec3,
+    at: f64,
+    held: bool,
 }
 
 impl Framing {
@@ -117,32 +125,40 @@ impl Framing {
     }
 
     pub fn step(&mut self, target: Vec3, now: f64, hold: bool) -> bool {
-        let (position, velocity, at) = self.spring.get_or_insert((target, [0.; 3], now));
-        let dt = ((now - *at) / 1000.).max(0.) as f32;
-        *at = now;
-        let before = *position;
+        let spring = self.spring.get_or_insert(FramingSpring {
+            position: target,
+            velocity: [0.; 3],
+            target,
+            at: now,
+            held: hold,
+        });
+        let dt = if spring.held { 0. } else { ((now - spring.at) / 1000.).max(0.) as f32 };
+        spring.at = now;
+        spring.held = hold;
+        let before = spring.position;
         if hold {
             self.moving = false;
         } else if dt > 0.5 {
-            (*position, *velocity, self.moving) = (target, [0.; 3], false);
+            (spring.position, spring.velocity, self.moving) = (target, [0.; 3], false);
         } else {
             const OMEGA: f32 = 14.;
             let decay = (-OMEGA * dt).exp();
-            self.moving = false;
             for i in 0..3 {
-                let error = position[i] - target[i];
-                let coefficient = velocity[i] + OMEGA * error;
-                position[i] = target[i] + (error + coefficient * dt) * decay;
-                velocity[i] = (velocity[i] - OMEGA * coefficient * dt) * decay;
-                self.moving |= (position[i] - target[i]).abs() > 0.0005 || velocity[i].abs() > 0.005;
+                let error = spring.position[i] - spring.target[i];
+                let coefficient = spring.velocity[i] + OMEGA * error;
+                spring.position[i] = spring.target[i] + (error + coefficient * dt) * decay;
+                spring.velocity[i] = (spring.velocity[i] - OMEGA * coefficient * dt) * decay;
             }
-            if !self.moving { (*position, *velocity) = (target, [0.; 3]); }
+            self.moving = distance(spring.position, target) > 0.0005
+                || distance(spring.velocity, [0.; 3]) > 0.005;
+            if !self.moving { (spring.position, spring.velocity) = (target, [0.; 3]); }
         }
-        *position != before
+        spring.target = target;
+        spring.position != before
     }
 
     pub fn eye(&self, bounds: (Vec3, Vec3), aspect: f32) -> Vec3 {
-        let mut eye = self.spring.map_or_else(|| Self::fit(bounds, aspect), |(eye, _, _)| eye);
+        let mut eye = self.spring.as_ref().map_or_else(|| Self::fit(bounds, aspect), |spring| spring.position);
         let (min, max) = bounds;
         let tan_y = (super::model::FOV_Y / 2.).tan();
         let horizontal = (min[0] - eye[0]).abs().max((max[0] - eye[0]).abs()) / (tan_y * aspect);
@@ -552,10 +568,17 @@ mod tests {
         let base = ([-1., -1., -0.5], [1., 1., 0.5]);
         let wider = ([-2., -1., -0.5], [4., 1., 0.5]);
         framing.step(Framing::fit(base, 1.), 0., false);
-        framing.step(Framing::fit(wider, 1.), 16., false);
+        let target = Framing::fit(wider, 1.);
+        assert!(!framing.step(target, 16., false), "a new target only affects subsequent frames");
+        assert!(framing.moving);
+        assert!(framing.step(target, 32., false));
         let eye = framing.eye(wider, 1.);
         assert!(eye[0] > 0. && eye[0] < 1.);
-        assert!(eye[2] > Framing::fit(wider, 1.)[2], "the eye clears the right edge as it catches up");
+        assert!(eye[2] > target[2], "the eye clears the right edge as it catches up");
+        assert!(!framing.step(target, 48., true));
+        assert!(!framing.moving);
+        assert!(!framing.step(target, 2_000., false), "time spent touching does not advance the spring");
+        assert!(framing.step(target, 2_016., false));
     }
 
     #[test]

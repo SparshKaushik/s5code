@@ -804,7 +804,7 @@ pub fn about_row(t: &T, title: &str, description: &str, control: El) -> El {
                 .child(text(title.to_owned()).key(super::title_key(title)).font(theme::SM_MEDIUM).color(t.c.foreground))
                 .child(text(description.to_owned()).font(theme::TEXT_XS.lh(18.0)).color(t.c.muted_foreground).wrap()),
         )
-        .child(control)
+        .child(row().key(super::focus_key(title)).center_y().child(control))
 }
 pub fn update_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
     let Some(version) = &s.ui.settings.update_version else {

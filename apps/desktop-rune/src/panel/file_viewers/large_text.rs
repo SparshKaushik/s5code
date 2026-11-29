@@ -4,7 +4,7 @@ use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
 
 use super::{bar, note};
 use crate::panel::file_preview::{parse_delimited, table_number};
-use crate::theme::{self, AlphaMul, T};
+use crate::theme::{self, T};
 use crate::{App, icons, kit};
 
 pub(super) const BYTE_LIMIT: usize = 256 * 1024 * 1024;

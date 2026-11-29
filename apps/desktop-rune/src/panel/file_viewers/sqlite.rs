@@ -36,7 +36,8 @@ fn identifier(name: &str) -> String {
 
 fn query(file: &TempAsset, sql: &str) -> Result<Vec<Value>, String> {
     let sql = format!("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; {sql}");
-    let out = run("sqlite3", &["-batch", "-safe", "-readonly", "-json", "-init", "/dev/null"],
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = run("sqlite3", &["-batch", "-safe", "-readonly", "-json", "-init", null],
         file.path(), &[&sql], 8 * 1024 * 1024)?;
     if out.is_empty() { return Ok(Vec::new()) }
     serde_json::from_slice(&out).map_err(|_| "Could not read the database preview.".to_owned())

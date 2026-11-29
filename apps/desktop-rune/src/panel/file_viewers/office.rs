@@ -1,12 +1,15 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use roxmltree::{Document, Node, ParsingOptions};
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::panel::file_preview::table_number;
 use crate::theme::{self, T};
 use crate::{App, icons, kit};
+
+mod odf;
 
 const MAX_PART: u64 = 8 * 1024 * 1024;
 const MAX_TOTAL: u64 = 50 * 1024 * 1024;
@@ -20,6 +23,9 @@ pub(in crate::panel) enum Format {
     Word,
     Sheet,
     Slides,
+    OpenDocumentText,
+    OpenDocumentSheet,
+    OpenDocumentSlides,
 }
 
 impl Format {
@@ -28,6 +34,9 @@ impl Format {
             "docx" => Some(Self::Word),
             "xlsx" => Some(Self::Sheet),
             "pptx" => Some(Self::Slides),
+            "odt" => Some(Self::OpenDocumentText),
+            "ods" => Some(Self::OpenDocumentSheet),
+            "odp" => Some(Self::OpenDocumentSlides),
             _ => None,
         }
     }
@@ -253,6 +262,9 @@ impl Office {
         }
         let mut file = Package { zip, read: 0, limited: false };
         let document = match format {
+            Format::OpenDocumentText | Format::OpenDocumentSheet | Format::OpenDocumentSlides => {
+                odf::open(format, &file.part("content.xml")?, &mut file.limited)?
+            }
             Format::Word => DocumentView::Word(word(&file.part("word/document.xml")?, &mut file.limited)?),
             Format::Slides => {
                 let source = file.part("ppt/presentation.xml")?;
@@ -366,20 +378,33 @@ fn column_label(column: usize) -> String {
 }
 
 fn sheet_view(sheet: &Sheet, current: usize) -> El {
-    let t = &theme::theme(false);
-    let cell = |value: &str, heading| {
-        row().w(112.0).h(28.0).px(6.0).center_y().fill(if heading { t.c.muted } else { t.c.background }).border(1.0, t.c.border)
-            .child(text(value.to_owned()).font(if heading { theme::XS_MEDIUM } else { theme::TEXT_XS })
-                .color(t.c.foreground).truncate().selectable(!heading))
-    };
-    let heading = row().fill(t.c.background).sticky_top(0.0).child(table_number(None, t))
-        .children((0..sheet.columns).map(|column| cell(&column_label(column), true)));
-    let grid = col().child(heading).children(sheet.rows.iter().enumerate().map(|(i, values)| {
-        row().child(table_number(Some(i + 1), t))
-            .children((0..sheet.columns).map(|column| cell(values.get(column).map_or("", String::as_str), false)))
-    }));
+    let t = theme::theme(false);
+    let heading = row().fill(t.c.background).child(table_number(None, &t))
+        .children((0..sheet.columns).map(|column| sheet_cell(&column_label(column), true, &t)));
+    let rows = col().w_full().growth(GrowthSpec::default()).virtual_rows(
+        sheet.rows.len(),
+        28.0,
+        move |_, index| Cow::Owned(format!("office-row-{current}-{index}")),
+        move |app: &App, index| {
+            let Some(super::Content::Office(office)) = super::active(app) else { return el().h(28.0) };
+            let DocumentView::Sheet(sheets) = &office.document else { return el().h(28.0) };
+            let Some(sheet) = sheets.get(current) else { return el().h(28.0) };
+            let Some(values) = sheet.rows.get(index) else { return el().h(28.0) };
+            row().child(table_number(Some(index + 1), &t))
+                .children((0..sheet.columns).map(|column| sheet_cell(values.get(column).map_or("", String::as_str), false, &t)))
+        },
+    );
     el().key(format!("office-worksheet-{current}")).label(sheet.name.clone()).grow(1.0)
-        .min_h(0.0).min_w(0.0).fill(t.c.background).scroll_xy().child(grid)
+        .min_h(0.0).min_w(0.0).fill(t.c.background).scroll_x()
+        .child(col().h_full().min_w(56.0 + sheet.columns as f32 * 112.0).child(heading)
+            .child(el().key(format!("office-rows-{current}")).w_full().grow(1.0).min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false }).child(rows)))
+}
+
+fn sheet_cell(value: &str, heading: bool, t: &T) -> El {
+    row().w(112.0).h(28.0).px(6.0).center_y().fill(if heading { t.c.muted } else { t.c.background }).border(1.0, t.c.border)
+        .child(text(value.to_owned()).font(if heading { theme::XS_MEDIUM } else { theme::TEXT_XS })
+            .color(t.c.foreground).truncate().selectable(!heading))
 }
 
 pub(super) fn fixture(format: Format) -> Result<Office, String> {
@@ -409,10 +434,37 @@ pub(super) fn fixture(format: Format) -> Result<Office, String> {
         <a:tbl><a:tr><a:tc><a:p><a:r><a:t>Linux</a:t></a:r></a:p></a:tc><a:tc><a:p><a:r><a:t>Ready</a:t></a:r></a:p></a:tc></a:tr></a:tbl>
         </p:sld>"#),
     ];
+    let odf_text = [("content.xml", r#"<o:document-content
+        xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+        <o:body><o:text><t:h>Release checklist</t:h><t:p>All<t:s t:c="2"/><t:span>clear</t:span><t:line-break/>Ready<o:annotation><t:p>Private note</t:p></o:annotation></t:p></o:text></o:body>
+    </o:document-content>"#)];
+    let odf_sheet = [("content.xml", r#"<o:document-content
+        xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+        xmlns:s="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+        <o:body><o:spreadsheet><s:table s:name="Results">
+        <s:table-header-rows><s:table-row><s:table-cell><t:p>Machine</t:p></s:table-cell></s:table-row></s:table-header-rows>
+        <s:table-row s:number-rows-repeated="2"><s:table-cell s:number-columns-repeated="16384"/></s:table-row>
+        <s:table-row s:number-rows-repeated="1048576"><s:table-cell o:value="30" s:number-columns-repeated="2"/></s:table-row>
+        </s:table><s:table s:name="Archive"/></o:spreadsheet></o:body>
+    </o:document-content>"#)];
+    let odf_slides = [("content.xml", r#"<o:document-content
+        xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+        xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">
+        <o:body><o:presentation>
+        <d:page><d:frame><d:text-box><t:h>Release overview</t:h></d:text-box></d:frame></d:page>
+        <d:page><d:frame><d:text-box><t:p>Next steps</t:p></d:text-box></d:frame></d:page>
+        </o:presentation></o:body>
+    </o:document-content>"#)];
     let parts: &[(&str, &str)] = match format {
         Format::Word => &word,
         Format::Sheet => &sheets,
         Format::Slides => &slides,
+        Format::OpenDocumentText => &odf_text,
+        Format::OpenDocumentSheet => &odf_sheet,
+        Format::OpenDocumentSlides => &odf_slides,
     };
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, xml) in parts {
@@ -444,5 +496,29 @@ mod tests {
         assert!(sheets[0].rows[2].is_empty(), "a sparse row stays in its original position");
         assert_eq!(sheets[0].rows[3], ["Studio", "30", "TRUE"]);
         assert!(relation_path("xl", "../outside.xml").is_none());
+    }
+
+    #[test]
+    fn previews_open_document_blocks_and_caps_repeated_spreadsheet_rows() {
+        let DocumentView::Word(page) = fixture(Format::from_path("checklist.ODT").unwrap()).unwrap().document
+            else { panic!("text document") };
+        assert_eq!(page.blocks.len(), 2);
+        assert!(matches!(&page.blocks[0], Block::Paragraph { text, heading: true } if text == "Release checklist"));
+        assert!(matches!(&page.blocks[1], Block::Paragraph { text, heading: false } if text == "All  clear\nReady"));
+
+        let workbook = fixture(Format::from_path("results.ods").unwrap()).unwrap();
+        assert!(workbook.limited);
+        let DocumentView::Sheet(sheets) = workbook.document else { panic!("workbook") };
+        assert_eq!(sheets.iter().map(|sheet| sheet.name.as_str()).collect::<Vec<_>>(), ["Results", "Archive"]);
+        assert_eq!(sheets[0].rows.len(), 500);
+        assert_eq!(sheets[0].rows[0], ["Machine"]);
+        assert!(sheets[0].rows[1..3].iter().all(Vec::is_empty));
+        assert_eq!(sheets[0].rows[499], ["30", "30"]);
+
+        let DocumentView::Slides(slides) = fixture(Format::from_path("overview.odp").unwrap()).unwrap().document
+            else { panic!("presentation") };
+        assert_eq!(slides.len(), 2);
+        assert!(matches!(&slides[0].blocks[0], Block::Paragraph { text, heading: true } if text == "Release overview"));
+        assert!(matches!(&slides[1].blocks[0], Block::Paragraph { text, heading: false } if text == "Next steps"));
     }
 }

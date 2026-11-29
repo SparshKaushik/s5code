@@ -109,7 +109,7 @@ impl Item {
             Self::Paste => tx.request_paste(),
             Self::Copy if menu.selection => {
                 if let Some(selected) = tx.text_selection() {
-                    tx.copy(selected.text());
+                    tx.copy(selected.text().to_owned());
                 }
             }
             Self::PasteText => {
