@@ -66,6 +66,8 @@ pub(crate) struct Toast {
     pub notification_key: Option<String>,
     /// `hideCopyButton`: an error toast copies its description unless this is set.
     pub hide_copy: bool,
+    /// `onClose`: runs when the user closes it with its dismiss button.
+    pub on_close: Option<Rc<dyn Fn(&mut App)>>,
 }
 
 impl Toast {
@@ -86,6 +88,7 @@ impl Toast {
             thread: None,
             notification_key: None,
             hide_copy: false,
+            on_close: None,
         }
     }
 }
@@ -322,7 +325,13 @@ fn card(toast: &Toast, t: &T) -> El {
         .border(1.0, t.c.border.alpha_mul(0.6))
         .cursor(Cursor::Pointer)
         .child(icon(&icons::X, 12.0).color(t.c.muted_foreground))
-        .on_press(move |s: &mut App| close(s, id));
+        .on_press(move |s: &mut App| {
+            let on_close = s.ui.shell.toasts.toasts.iter().find(|t| t.id == id).and_then(|t| t.on_close.clone());
+            close(s, id);
+            if let Some(f) = on_close {
+                f(s);
+            }
+        });
     kit::motion::popup(kit::menu::glass(col().key(format!("toast-{id}")).role("status").w_full().child(content).child(dismiss), &k, false))
 }
 
