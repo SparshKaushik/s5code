@@ -54,7 +54,12 @@ static ERROR_ICON: rune::Icon = rune::Icon {
 
 struct Tab {
     pixels: Pixels,
-    /// The address bar draft; it follows the page's URL while unfocused.
+    fn page_input_available(app: &App, tab: TabId) -> bool {
+    app.ui.panel.browser.tabs.get(&tab).and_then(|t| t.stream.as_ref())
+        .is_none_or(|stream| stream.state().controller.as_deref() == Some("you"))
+}
+
+/// The address bar draft; it follows the page's URL while unfocused.
     bar: TextEdit,
     focused: bool,
     device: Device,
@@ -714,6 +719,7 @@ pub(super) fn bar_focused(app: &App, tab: TabId) -> bool {
     app.ui.panel.browser.tabs.get(&tab).is_some_and(|t| t.bar.focused)
 }
 pub(super) fn focus_bar(app: &mut App, tab: Option<TabId>) {
+    let tab = tab.filter(|&tab| page_input_available(app, tab));
     for (id, t) in &mut app.ui.panel.browser.tabs {
         t.bar.focused = Some(*id) == tab;
     }
@@ -2566,9 +2572,13 @@ pub fn on_key(app: &mut App, e: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     let Some(tab) = panel_tab(app).filter(|_| app.ui.panel.browser.focused) else { return false };
     if super::shortcut(app, e, "preview.refresh") {
-        send(app, Cmd::Reload { tab, hard: false });
+        if page_input_available(app, tab) {
+            send(app, Cmd::Reload { tab, hard: false });
+        }
     } else if super::shortcut(app, e, "preview.focusUrl") {
-        bar(app, tab).focused = true;
+        if page_input_available(app, tab) {
+            focus_bar(app, Some(tab));
+        }
     } else if super::shortcut(app, e, "preview.zoomIn") {
         zoom(app, tab, 1);
     } else if super::shortcut(app, e, "preview.zoomOut") {
@@ -2886,7 +2896,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
     let focused = state.bar.focused;
     let live = !idle(&status) && status.failure.is_none();
     let annotating = ui.annotation.as_ref().is_some_and(|a| a.tab == tab);
-    let address = text_input(&state.bar, theme::TEXT_SM)
+    let mut address = text_input(&state.bar, theme::TEXT_SM)
         .key(format!("browser-url-{tab}"))
         .single_line()
         .role("textbox")
@@ -2906,7 +2916,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
         .on_edit(move |s: &mut App| bar(s, tab))
         .on_submit(move |s: &mut App, tx: &mut Tx| {
             let input = bar(s, tab).text.clone();
-            if !input.trim().is_empty() {
+            if page_input_available(s, tab) && !input.trim().is_empty() {
                 navigate(s, tab, &input);
             }
             tx.blur();
@@ -2920,6 +2930,9 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
             tx.blur();
             true
         });
+    if input_off {
+        address = address.disabled(true).inert();
+    }
     // Web's address addon: "Open in system browser" shows while the bar is hovered.
     let external = (!focused && !idle(&status)).then(|| {
         let url = status.url.clone();
@@ -4245,11 +4258,14 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
         .item(kit::MenuItem::new("Hard reload").disabled(blank).on_select(move |s: &mut App| {
             close(s);
             send(s, Cmd::Reload { tab, hard: true });
-        }))
-        .item(kit::MenuItem::new("Open DevTools").disabled(blank).on_select(move |s: &mut App| {
+        }));
+    if ui.tabs.get(&tab).is_some_and(|state| state.stream.is_none()) {
+        menu = menu.item(kit::MenuItem::new("Open DevTools").disabled(blank).on_select(move |s: &mut App| {
             close(s);
             send(s, Cmd::DevTools(tab));
-        }))
+        }));
+    }
+    menu = menu
         .item(
             kit::MenuItem::new(if status.device.is_some() { "Hide device toolbar" } else { "Show device toolbar" })
                 .disabled(blank)
@@ -4382,6 +4398,23 @@ mod tests {
 
     fn session_tab(app: &App, thread: &str, session: &str) -> Option<TabId> {
         app.ui.panel.browser.tabs.iter().find(|(_, t)| t.session == Some((thread.to_owned(), session.to_owned()))).map(|(id, _)| *id)
+    }
+
+    #[test]
+    fn a_read_only_stream_cannot_focus_its_address_bar() {
+        let mut app = App::new();
+        let tab = scene(&mut app, "more");
+        let stream = |controller: &str| super::super::stream::Stream::fixture(super::super::stream::State {
+            controller: Some(controller.into()),
+            ..Default::default()
+        });
+        app.ui.panel.browser.tabs.get_mut(&tab).unwrap().stream = Some(stream("another-viewer"));
+        focus_bar(&mut app, Some(tab));
+        assert!(!bar_focused(&app, tab));
+
+        app.ui.panel.browser.tabs.get_mut(&tab).unwrap().stream = Some(stream("you"));
+        focus_bar(&mut app, Some(tab));
+        assert!(bar_focused(&app, tab));
     }
 
     #[test]

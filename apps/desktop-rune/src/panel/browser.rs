@@ -2324,13 +2324,21 @@ fn downloads_staging() -> String {
 }
 
 pub(super) fn downloads_dir() -> PathBuf {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let home = download_home().unwrap_or_else(std::env::temp_dir);
+    if !cfg!(target_os = "linux") {
+        return home.join("Downloads");
+    }
     let configured = std::fs::read_to_string(home.join(".config/user-dirs.dirs")).ok().and_then(|text| {
         let line = text.lines().find(|l| l.starts_with("XDG_DOWNLOAD_DIR="))?;
         let value = line.split_once('=')?.1.trim().trim_matches('"').replace("$HOME", &home.display().to_string());
         Some(PathBuf::from(value))
     });
     configured.unwrap_or_else(|| home.join("Downloads"))
+}
+
+fn download_home() -> Option<PathBuf> {
+    let primary = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(primary).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// The first free name in `dir`: `name`, then `name (1).ext` up to 99, as Electron's copy.
