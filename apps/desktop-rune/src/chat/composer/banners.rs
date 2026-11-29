@@ -446,6 +446,7 @@ fn card(cx: &Cx<App>, t: &T, item: Item, first: bool) -> El {
         _ => (neutral, base),
     };
     let title = item.title;
+    let titled = item.title_control.is_none();
     let mut words = row().grow(1.0).shrink().min_w(0.0).gap(4.0).center_y();
     let at = format!("composer-banner:{}", item.id);
     match item.title_control {
@@ -464,7 +465,9 @@ fn card(cx: &Cx<App>, t: &T, item: Item, first: bool) -> El {
         let line = text(description.clone()).key(key.clone()).font(theme::TEXT_XS).color(t.c.muted_foreground).single_line().truncate().grow(1.0).shrink().min_w(0.0);
         words = words.child(line);
         if cut(cx, &key, &description, theme::TEXT_XS) {
-            words = words.child(details_button(t, format!("{key}:details"), format!("Show details: {title}"), description));
+            // A title drawn as a control has no words to name the details by.
+            let label = if titled { format!("Show details: {title}") } else { "Show notice details".to_owned() };
+            words = words.child(details_button(t, format!("{key}:details"), label, description));
         }
     }
     let icon_color = if item.environment && std::ptr::eq(item.icon, &icons::CIRCLE_ALERT) { t.c.error } else { t.c.muted_foreground };

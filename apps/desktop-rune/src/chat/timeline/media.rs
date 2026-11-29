@@ -739,17 +739,19 @@ fn resolve(alt: &str, src: &str, root: Option<&str>, thread: Option<&str>) -> Op
     })
 }
 
-/// A linked host file that "Preview media" can open: a picture, in a thread.
+/// A linked host file that "Preview media" can open: a picture or a video, in a thread
+/// (mediaMimeTypeFromExtension).
 pub fn previewable_file(app: &App, path: &str) -> bool {
-    matches!(app.frame_route(), Route::Thread(_)) && kind(path) == Some("image")
+    matches!(app.frame_route(), Route::Thread(_)) && matches!(kind(path), Some("image" | "video"))
 }
 
-/// "Preview media" on a file link (openMarkdownMedia): the picture in the lightbox, which says
-/// so when the file can't be read.
+/// "Preview media" on a file link (openMarkdownMedia): the picture, or the video playing, in the
+/// lightbox, which says so when the file can't be read.
 pub fn preview_file(app: &mut App, path: &str) {
     let Route::Thread(thread) = app.frame_route().clone() else { return };
     let root = super::workspace_root(app);
-    let Some((key, media, access)) = resolve("", path, root.as_deref(), Some(thread.as_str())).filter(|(_, m, _)| m.kind == Kind::Image) else { return };
+    let Some((key, mut media, access)) = resolve("", path, root.as_deref(), Some(thread.as_str())) else { return };
+    media.name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
     if !app.ui.chat.timeline.assets.media.entries.contains_key(&key) {
         want(app, &key, &media, access);
     }
@@ -931,6 +933,36 @@ pub fn video(key: &str, label: &str, loaded: Option<&Loaded>, failed: bool, orig
     let size = player.natural_size().unwrap_or((16, 9));
     let surface = el().fill(Color::BLACK).video(&player, SurfaceFit::Fit);
     player_frame(surface, size, player.is_playing(), label).on_press(move |_: &mut App| if player.is_playing() { player.pause() } else { player.play() })
+}
+
+/// MediaVideoPlayer with `onOpen`: the video as a still that `open`s the lightbox, where it plays.
+pub fn video_opener(key: &str, label: &str, loaded: Option<&Loaded>, failed: bool, t: &T, open: impl Fn(&mut App) + 'static) -> El {
+    let badge = || el().size(32.0, 32.0).center().radius(theme::radius::FULL).fill(Color::BLACK.alpha(0.5)).child(icon(&icons::PLAY, 16.0).color(Color::WHITE));
+    let shown = if failed || loaded.is_some_and(Loaded::failed) {
+        el().w_full().aspect_ratio(16.0 / 9.0).radius(8.0).fill(Color::BLACK).center().role("status").label("Video preview unavailable").child(badge())
+    } else {
+        video(key, label, loaded, false, None, t)
+    };
+    let name = if label.trim().is_empty() { "Play video".to_owned() } else { format!("Play {label}") };
+    let cover = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(8.0).focusable(true).role("button").label(name).cursor(rune::Cursor::Pointer).on_press(open);
+    el().w_full().child(shown).child(cover)
+}
+
+/// A tool's output image (ToolOutputImages): read through the server, opening in the lightbox
+/// among the item's other images.
+pub fn tool_image(app: &App, key: &str, resource: &Value, gallery: &[String], t: &T) -> El {
+    let media = Media { kind: Kind::Image, name: "Tool output image".into(), reference: None, open_file: None };
+    let entry = app.ui.chat.timeline.assets.media.entries.get(key);
+    if entry.is_none() {
+        want(app, key, &media, Access::Asset { resource: resource.clone(), env: None, fallback: None });
+    }
+    let shown = picture(key, &media, entry.and_then(|e| e.loaded.as_ref()), entry.is_some_and(|e| e.failed), false, gallery, t);
+    col().max_w(MAX_SIDE).max_h(256.0).child(shown)
+}
+
+/// Whether the media under `key` has finished loading, either way.
+pub fn settled(app: &App, key: &str) -> bool {
+    app.ui.chat.timeline.assets.media.entries.get(key).is_some_and(|e| e.loaded.is_some() || e.failed)
 }
 
 /// The video's frame at its aspect ratio, pressed to play or pause, with a play badge while paused.

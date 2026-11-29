@@ -24,13 +24,34 @@ pub fn links(shown: &[chips::Shown], records: &[Value]) -> Vec<Link> {
         .map(|c| {
             let record = records.iter().find(|r| s(r, "contextId") == c.id);
             let accent = chips::look(&c.kind, record).map(|(a, _)| a).unwrap_or(Color::TRANSPARENT);
-            let link = Link::new(c.range.clone(), format!("{}/{}", c.kind, c.id)).role("button").hover(LinkPaint::new().underline(accent));
+            let mut link = Link::new(c.range.clone(), format!("{}/{}", c.kind, c.id)).role("button").hover(LinkPaint::new().underline(accent));
+            if let Some(name) = accessible(&c.kind, record) {
+                link = link.label(name);
+            }
             match tooltip(&c.kind, &c.id, record) {
                 Some(help) => link.help(help),
                 None => link,
             }
         })
         .collect()
+}
+
+/// The chip's accessible name where UserMessageContextChips gives one.
+fn accessible(kind: &str, record: Option<&Value>) -> Option<String> {
+    let r = record?;
+    let label = s(r, "label");
+    Some(match kind {
+        "file" => {
+            let name = Some(s(r, "name")).filter(|n| !n.is_empty()).unwrap_or(label);
+            let video = super::media::attachment_kind(s(r, "mimeType"), name) == Some(super::media::Kind::Video);
+            let size = crate::chat::composer::attachments::format_size(r["sizeBytes"].as_u64().unwrap_or(0));
+            format!("{} attachment, {name}, {size}", if video { "Video" } else { "File" })
+        }
+        "element" => format!("Browser element, {label}"),
+        "review-comment" if !r["pullRequest"].is_object() => format!("Review comment, {label}"),
+        "preview-annotation" => format!("Preview annotation, {label}"),
+        _ => return None,
+    })
 }
 
 fn tooltip(kind: &str, id: &str, record: Option<&Value>) -> Option<String> {
@@ -79,6 +100,7 @@ pub fn pressed(app: &mut App, item: &str, link: &str, records: &[Value], tx: &mu
             }
         }
         "thread" if !s(record, "threadId").is_empty() => app.navigate(Route::Thread(s(record, "threadId").to_owned())),
+        "image" | "file" if !s(record, "attachmentId").is_empty() => super::attachments::open(app, s(record, "attachmentId")),
         "terminal" | "element" | "preview-annotation" | "review-comment" => {
             app.ui.chat.timeline.chip = Some((item.to_owned(), id.to_owned()));
         }
@@ -247,4 +269,21 @@ fn selector(t: &T, element: &Value) -> Option<El> {
             .child(text(selector.to_owned()).font(theme::MONO_XS).color(t.c.foreground).truncate().shrink())
             .child(text(place).font(theme::TEXT_XS).color(t.c.muted_foreground).truncate().shrink()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn message_chips_name_themselves_as_web_does() {
+        let video = json!({"kind": "file", "name": "demo.mp4", "mimeType": "", "sizeBytes": 2048});
+        assert_eq!(accessible("file", Some(&video)).unwrap(), format!("Video attachment, demo.mp4, {}", crate::chat::composer::attachments::format_size(2048)));
+        let file = json!({"kind": "file", "name": "notes.pdf", "mimeType": "application/pdf", "sizeBytes": 10});
+        assert!(accessible("file", Some(&file)).unwrap().starts_with("File attachment, notes.pdf, "));
+        assert_eq!(accessible("review-comment", Some(&json!({"label": "a.rs:3"}))).as_deref(), Some("Review comment, a.rs:3"));
+        assert_eq!(accessible("review-comment", Some(&json!({"label": "x", "pullRequest": {}}))), None, "a PR chip names itself elsewhere");
+        assert_eq!(accessible("thread", Some(&json!({"label": "t"}))), None);
+    }
 }

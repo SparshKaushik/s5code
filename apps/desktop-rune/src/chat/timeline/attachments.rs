@@ -207,7 +207,9 @@ pub fn view(app: &App, attachment: &Value, t: &T) -> El {
         // UserVideoAttachment: the video in the bubble, with Save video on right-click.
         let failed = app.ui.chat.timeline.assets.failed.contains(id);
         let source = media::Media { kind: Kind::Video, name: name.to_owned(), reference: None, open_file: None };
-        let tile = el().w(240.0).child(media::video(id, name, asset, failed, None, t));
+        // Pressed, it opens in the lightbox to play there (UserVideoAttachment's `onOpen`).
+        let key = id.to_owned();
+        let tile = el().w(240.0).child(media::video_opener(id, name, asset, failed, t, move |app: &mut App| show(app, &key)));
         return media::with_actions(tile, id, &source, false);
     }
     if kind == Some(Kind::Audio) && attachment["downloadable"] != false {
@@ -244,6 +246,26 @@ pub fn view(app: &App, attachment: &Value, t: &T) -> El {
             });
     }
     content
+}
+
+/// One attachment alone in the lightbox.
+fn show(app: &mut App, id: &str) {
+    let assets = &mut app.ui.chat.timeline.assets;
+    assets.open = Some(id.to_owned());
+    assets.gallery = vec![id.to_owned()];
+}
+
+/// A message chip naming one of its attachments (UserMessageContextChips): a picture or video
+/// in the lightbox, any other file in the preview.
+pub(super) fn open(app: &mut App, id: &str) {
+    let Some(loaded) = app.ui.chat.timeline.assets.ready.get(id) else { return };
+    match loaded.kind {
+        Some(Kind::Image | Kind::Video) => show(app, id),
+        _ => {
+            let url = loaded.url.clone();
+            crate::panel::open_preview(app, &url);
+        }
+    }
 }
 
 /// "m:ss".
