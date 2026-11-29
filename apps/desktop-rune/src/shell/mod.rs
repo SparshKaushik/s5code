@@ -178,7 +178,6 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     overlays.extend(quit::overlay(s, t));
     rune_kit::root(body, overlays)
         .on_key_up(quit::on_key_up)
-        .on_window_focus(|s: &mut App, focused, _| crate::notify::window_focus(s, focused))
 }
 
 #[cfg(test)]

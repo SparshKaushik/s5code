@@ -580,6 +580,29 @@ fn measure(ui: &mut Ui) {
         .unwrap_or(0);
 }
 
+pub(crate) fn menu_editor(s: &App, search: bool) -> Option<&TextEdit> {
+    let ui = &s.ui.panel.files;
+    let editor = if search { &ui.query } else { &ui.editor };
+    editor.focused.then_some(editor)
+}
+
+pub(crate) fn menu_edit(s: &mut App, search: bool, tx: &mut Tx, apply: impl FnOnce(&mut TextEdit, &mut Tx)) {
+    if menu_editor(s, search).is_none() {
+        return;
+    }
+    let ui = &mut s.ui.panel.files;
+    let editor = if search { &mut ui.query } else { &mut ui.editor };
+    let previous = editor.text.clone();
+    apply(editor, tx);
+    if previous != editor.text {
+        if search {
+            search_changed(s, tx);
+        } else {
+            changed(s, tx);
+        }
+    }
+}
+
 fn changed(app: &mut App, tx: &mut Tx) {
     let ui = &mut app.ui.panel.files;
     measure(ui);

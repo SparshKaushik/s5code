@@ -167,6 +167,11 @@ impl MenuItem {
         self.acts.transform(f);
         self
     }
+    /// Menu bar commands still act on the field or selection below the bar.
+    pub(crate) fn preserve_editor_focus(self) -> Self {
+        self.transform(Box::new(|row| row.focusable(false).preserve_focus_on_press(true).keeps_text_selection()))
+    }
+
     pub fn on_select<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
         let f = Rc::new(f);
         let pick = f.clone();

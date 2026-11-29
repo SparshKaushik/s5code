@@ -11,6 +11,7 @@ mod file_preview;
 mod file_viewers;
 pub const FILE_VIEWER_SCENES: &[(&str, fn(&mut App))] = file_viewers::SCENES;
 mod files;
+pub(crate) use files::{menu_edit, menu_editor};
 mod history;
 pub(crate) mod html_frame;
 pub(crate) mod mcp_app;
