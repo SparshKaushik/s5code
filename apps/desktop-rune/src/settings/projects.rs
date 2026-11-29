@@ -752,9 +752,14 @@ const DELETE: &str = "thread action: delete";
 pub(super) fn failure_title(method: &str) -> Option<&'static str> {
     match method {
         UNARCHIVE => Some("Failed to unarchive thread"),
-        DELETE => Some("Failed to delete thread"),
+        m if deleted_thread(m).is_some() => Some("Failed to delete thread"),
         _ => None,
     }
+}
+
+/// The thread a delete's pending action names, as `DELETE` followed by its id.
+pub(super) fn deleted_thread(action: &str) -> Option<&str> {
+    action.strip_prefix(DELETE)?.strip_prefix(' ').filter(|id| !id.is_empty())
 }
 
 /// Web `useThreadActions.confirmAndDeleteThread`: asks first while `confirmThreadDelete` is on.
@@ -767,9 +772,9 @@ fn request_delete(s: &mut App, id: String, title: String) {
     let confirm = s.client_settings.values.get(key).or_else(|| super::client::defaults().get(key)).and_then(Value::as_bool).unwrap_or(false);
     if confirm {
         let question = format!("Delete thread \"{title}\"?\nThis permanently clears conversation history for this thread.");
-        crate::shell::confirm::request(s, question, true, move |s: &mut App| dispatch(s, json!({"type": "thread.delete", "threadId": id}), DELETE));
+        crate::shell::confirm::request(s, question, true, move |s: &mut App| dispatch(s, json!({"type": "thread.delete", "threadId": id}), &format!("{DELETE} {id}")));
     } else {
-        dispatch(s, json!({"type": "thread.delete", "threadId": id}), DELETE);
+        dispatch(s, json!({"type": "thread.delete", "threadId": id}), &format!("{DELETE} {id}"));
     }
 }
 
@@ -1017,7 +1022,9 @@ mod tests {
     #[test]
     fn archive_action_failures_toast_web_titles() {
         assert_eq!(super::failure_title(super::UNARCHIVE), Some("Failed to unarchive thread"));
-        assert_eq!(super::failure_title(super::DELETE), Some("Failed to delete thread"));
+        assert_eq!(super::failure_title("thread action: delete t1"), Some("Failed to delete thread"));
+        assert_eq!(super::deleted_thread("thread action: delete t1"), Some("t1"));
+        assert_eq!(super::deleted_thread(super::UNARCHIVE), None);
         assert_eq!(super::failure_title("server.updateSettings"), None);
     }
 }

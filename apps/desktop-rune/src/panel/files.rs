@@ -355,13 +355,22 @@ fn rows(dirs: &HashMap<String, Vec<Value>>, expanded: &dyn Fn(&str) -> bool) -> 
     out
 }
 
-/// A host folder's search: the listed entries whose name holds the query, as the tree filters
-/// what it has loaded.
+/// A host folder's search, as Pierre's tree filters what it has listed: no ranking, just each
+/// entry whose path (a folder's ending in `/`) holds the trimmed, lowercased query, with `\`
+/// read as `/`. The tree keeps its own order.
 fn listed_matches(dirs: &HashMap<String, Vec<Value>>, query: &str) -> Vec<Value> {
-    let query = query.to_lowercase();
-    let mut out: Vec<Value> = dirs.values().flatten().filter(|e| name(data::s(e, "path")).to_lowercase().contains(&query)).cloned().collect();
-    out.sort_by(|a, b| data::s(a, "path").cmp(data::s(b, "path")));
-    out
+    let query = query.trim().replace('\\', "/").to_lowercase();
+    if query.is_empty() {
+        return vec![];
+    }
+    dirs.values()
+        .flatten()
+        .filter(|e| {
+            let slash = if e["kind"] == "directory" { "/" } else { "" };
+            format!("{}{slash}", data::s(e, "path")).to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Search matches as a tree (`buildTreeEntries`): each match under its folders, all open.
@@ -1932,9 +1941,11 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
 }
 
 /// The widest row's label, the icon and indicator beside it and the menu's padding, at least 200.
-fn crumb_menu_width(labels: &[String]) -> f32 {
-    let widest = labels.iter().map(|label| rune::text::measure(label, &[], theme::TEXT_SM, None).0.ceil()).fold(0., f32::max);
-    (widest + 76.).clamp(200., 480.)
+/// Web's `MenuPopup`: as wide as its widest row, at least 10rem and at most the window less 2rem,
+/// where a note wraps. `rows` are each row's text and the room its padding and icons take.
+fn crumb_menu_width(rows: &[(f32, f32)], window: Option<f32>) -> f32 {
+    let widest = rows.iter().map(|(text, chrome)| text.ceil() + chrome).fold(160., f32::max);
+    window.map_or(widest, |w| widest.min((w - 32.).max(160.)))
 }
 
 /// `BreadcrumbMenuContent`: the crumb's folder, browsable down and back up to it.
@@ -1951,11 +1962,16 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
     };
     let item = |item: MenuItem| MenuEntry::item(item.on_key(go_back.clone()));
     let mut entries = vec![];
-    // Web's menu sizes to its rows; each label goes here as it is added.
-    let mut labels: Vec<String> = vec![];
+    // Web's menu sizes to its rows; each row's text and chrome go here as it is added: a note's
+    // padding, a row with an icon, a row with an icon and a trailing mark.
+    const NOTE: f32 = 28.;
+    const ICON: f32 = 50.;
+    const BOTH: f32 = 76.;
+    let mut rows: Vec<(f32, f32)> = vec![];
+    let mut size = |label: &str, chrome: f32| rows.push((rune::text::measure(label, &[], theme::TEXT_SM, None).0, chrome));
     if let Some(parent) = back {
         let label = if parent.is_empty() { project_name(app) } else { name(&parent).to_owned() };
-        labels.push(format!("Back to {label}"));
+        size(&format!("Back to {label}"), ICON);
         entries.push(item(MenuItem::new(format!("Back to {label}")).icon(&icons::ARROW_LEFT).on_select(move |s: &mut App| crumb_menu_dir(s, parent.clone()))));
         entries.push(MenuEntry::Separator);
     }
@@ -1967,26 +1983,30 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
         let dir = dir.clone();
         item(MenuItem::new(label).icon(&icons::REFRESH_CW).on_select(move |s: &mut App| load(s, dir.clone())))
     };
-    let note = |label: &str| item(MenuItem::new(label).disabled(true));
+    let note = |label: &str| item(MenuItem::new(label).disabled(true).wrap());
     let state = match data {
         None if loading => Some("Loading folder\u{2026}"),
         None if failed => Some("Retry loading folder"),
         None if !partial => Some("This folder is no longer available."),
         _ => None,
     };
-    labels.extend(state.map(str::to_owned));
+    if let Some(label) = state {
+        size(label, if loading || failed { ICON } else { NOTE });
+    }
     match data {
-        None if loading => entries.push(item(MenuItem::new("Loading folder\u{2026}").leading(kit::Spinner::new().size("sm").tone("muted").build(&kit::theme(t))).disabled(true))),
+        None if loading => entries.push(item(MenuItem::new("Loading folder\u{2026}").leading(kit::Spinner::new().size("sm").tone("muted").build(&kit::theme(t))).disabled(true).wrap())),
         None if failed => entries.push(retry("Retry loading folder")),
         None if !partial => entries.push(note("This folder is no longer available.")),
         _ => {
             let children = crumb_children(data.map_or(&[][..], Vec::as_slice), &dir);
             if children.is_empty() {
                 let label = if partial { "No entries from this folder are available in the partial workspace index." } else { "This folder is empty." };
-                labels.push(label.to_owned());
+                size(label, NOTE);
                 entries.push(note(label));
             }
-            labels.extend(children.iter().map(|c| c.label.clone()));
+            for child in &children {
+                size(&child.label, BOTH);
+            }
             for child in children {
                 let glyph = if child.dir { icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground) } else { crate::panel::diff::file_icon(&child.path, 14., t.dark) };
                 let path = child.path.clone();
@@ -2004,19 +2024,19 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
         }
     }
     if failed && data.is_some() {
-        labels.push("Refresh failed. Retry".to_owned());
+        size("Refresh failed. Retry", ICON);
         entries.push(MenuEntry::Separator);
         entries.push(retry("Refresh failed. Retry"));
     }
     if partial {
-        labels.push("Some workspace entries are not shown.".to_owned());
+        size("Some workspace entries are not shown.", NOTE);
         entries.push(MenuEntry::Separator);
         entries.push(note("Some workspace entries are not shown."));
     }
     kit::Menu::new("files-crumb")
         .anchor(format!("files-crumb-menu-{root}"))
         .placement(kit::Placement::BottomStart)
-        .min_width(crumb_menu_width(&labels))
+        .min_width(crumb_menu_width(&rows, app.ui.desktop.window_size().map(|[w, _]| w)))
         .entries(entries)
         .open(true)
         .on_close(|s: &mut App| s.ui.panel.files.crumb_menu = None)
@@ -2239,6 +2259,11 @@ mod tests {
         assert_eq!(crumb_back("src", "src/panel"), Some("src".to_owned()));
         assert_eq!(crumb_back("src", "src"), None, "a crumb's menu stops at its own folder");
         assert_eq!(crumb_back("", "src"), Some(String::new()));
+        assert_eq!(crumb_menu_width(&[(40., 28.)], Some(1440.)), 160., "at least 10rem");
+        assert_eq!(crumb_menu_width(&[(40., 28.), (470.4, 28.)], Some(1440.)), 499., "as wide as its widest row, past the old 480");
+        assert_eq!(crumb_menu_width(&[(900., 28.)], Some(600.)), 568., "at most the window less 2rem, where notes wrap");
+        assert_eq!(crumb_menu_width(&[(900., 28.)], None), 928.);
+        assert_eq!(crumb_menu_width(&[(900., 28.)], Some(100.)), 160.);
         let ignored = json!([{"path":"src/dist","kind":"directory","ignored":true},{"path":"src/a.rs","kind":"file"}]);
         let dimmed: Vec<(String, bool)> = crumb_children(ignored.as_array().unwrap(), "src").into_iter().map(|c| (c.label, c.ignored)).collect();
         assert_eq!(dimmed, [("dist".to_owned(), true), ("a.rs".to_owned(), false)]);
@@ -2258,10 +2283,16 @@ mod tests {
         let mut listed = HashMap::new();
         listed.insert(String::new(), json!([{"path":"Notes","kind":"directory"},{"path":"todo.md","kind":"file"}]).as_array().cloned().unwrap());
         listed.insert("Notes".to_owned(), json!([{"path":"Notes/plan.md","kind":"file"},{"path":"Notes/old","kind":"directory"}]).as_array().cloned().unwrap());
-        let found: Vec<String> = listed_matches(&listed, "NO").iter().map(|e| data::s(e, "path").to_owned()).collect();
-        assert_eq!(found, ["Notes"], "a host folder filters only what it has listed, by name");
-        let found: Vec<String> = listed_matches(&listed, ".md").iter().map(|e| data::s(e, "path").to_owned()).collect();
-        assert_eq!(found, ["Notes/plan.md", "todo.md"]);
+        let found = |query: &str| -> Vec<String> {
+            let mut paths: Vec<String> = listed_matches(&listed, query).iter().map(|e| data::s(e, "path").to_owned()).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(found("NO"), ["Notes", "Notes/old", "Notes/plan.md"], "the whole path holds the query, as Pierre's tree matches");
+        assert_eq!(found(" .MD "), ["Notes/plan.md", "todo.md"]);
+        assert_eq!(found("notes\\p"), ["Notes/plan.md"], "a backslash reads as a slash");
+        assert_eq!(found("old/"), ["Notes/old"], "a folder's path ends in a slash");
+        assert!(found("ld/p").is_empty(), "no fuzzy or subsequence matches");
     }
 
     #[test]

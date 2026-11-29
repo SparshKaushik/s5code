@@ -702,6 +702,9 @@ pub fn poll(s: &mut App) -> bool {
                     if projects::failure_title(&method).is_some() {
                         projects::request_archives(s);
                     }
+                    if let Some(thread) = projects::deleted_thread(&method) {
+                        crate::panel::forget_thread(s, thread);
+                    }
                     projects::archive_fetched(s, &method, &result);
                     s.ui.settings.results.insert(method, result);
                 }

@@ -75,6 +75,8 @@ pub struct Inflight {
     /// The bulk action it belongs to: only that action's first failure toasts.
     pub batch: Option<u64>,
     pub quiet: bool,
+    /// A delete, whose success drops the thread's saved panel.
+    pub delete: bool,
 }
 
 struct SnoozeBatch {
@@ -732,7 +734,7 @@ fn dispatch(s: &mut App, kind: &str, id: &str, extra: Value) {
         let ui = &mut s.ui.shell.sidebar;
         let rollback = ui.drop_group.clone().unwrap_or_else(|| vec![id.to_string()]);
         let (title, batch) = ui.batch.map_or((title, None), |(batch, title)| (title, Some(batch)));
-        ui.inflight.push(Inflight { request, thread: id.to_string(), title, rollback, batch, quiet: false });
+        ui.inflight.push(Inflight { request, thread: id.to_string(), title, rollback, batch, quiet: false, delete: kind == "thread.delete" });
     }
 }
 
@@ -769,6 +771,8 @@ fn poll_inflight(s: &mut App) -> bool {
         } else if let Err(error) = reply {
             failed(s, &done, &error);
             changed = true;
+        } else if done.delete {
+            crate::panel::forget_thread(s, &done.thread);
         }
     }
     changed
@@ -2169,7 +2173,7 @@ mod tests {
         for id in ["a", "b", "c"] {
             patch(&mut s, id, |p| p.pinned = Some(true));
         }
-        let done = Inflight { request: 1, thread: "a".into(), title: "Failed to pin thread", rollback: vec!["a".into(), "b".into()], batch: None, quiet: false };
+        let done = Inflight { request: 1, thread: "a".into(), title: "Failed to pin thread", rollback: vec!["a".into(), "b".into()], batch: None, quiet: false, delete: false };
         failed(&mut s, &done, &json!({"message": "denied"}));
         let ui = &s.ui.shell.sidebar;
         assert!(!ui.patches.contains_key("a") && !ui.patches.contains_key("b"), "FAILED: the dropped group returns to the server's order");

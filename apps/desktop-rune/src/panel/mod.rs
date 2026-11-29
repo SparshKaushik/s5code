@@ -873,6 +873,14 @@ fn switch_thread(app: &mut App) -> bool {
     true
 }
 
+/// A deleted thread's saved panel and folder trails go with it (`rightPanelStore.removeThread`);
+/// archiving keeps them, as web does.
+pub fn forget_thread(app: &mut App, thread: &str) {
+    let panel = &mut app.ui.panel;
+    panel.stash.remove(thread);
+    panel.trails.retain(|(scope, _), _| scope != thread);
+}
+
 /// A thread launched from the new-thread draft keeps the panel the draft had, as web's draft id
 /// becomes the thread id.
 pub fn adopt(app: &mut App, thread: &str) {
@@ -2301,6 +2309,13 @@ mod tests {
         assert_eq!(resaved["byThreadKey"]["new"]["surfaces"], json!([files_trail.clone(), folder]));
         assert_eq!(resaved["byThreadKey"]["new"]["activeSurfaceId"], files_trail);
         assert_eq!(resaved["byThreadKey"]["old"]["surfaces"], json!(["files", {"kind": "file", "path": "src/a.rs"}]), "no trail, no change");
+
+        // Deleting a thread drops its saved panel and trails; other threads keep theirs.
+        let mut deleted = App::new();
+        deleted.ui.panel.restore(&resaved);
+        forget_thread(&mut deleted, "new");
+        assert!(!deleted.ui.panel.stash.contains_key("new") && deleted.ui.panel.stash.contains_key("old"));
+        assert!(deleted.ui.panel.trails.is_empty());
 
         app.navigate(Route::Home { project_id: None });
         assert!(switch_thread(&mut app));
