@@ -1646,6 +1646,26 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
         device::open_tools(s);
     }),
+    ("panel-device-tools-android", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "pixel", "platform": "android"}]));
+        device::open_tools(s);
+    }),
+    ("panel-device-opening", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
+        device::opening_fixture(s);
+    }),
+    ("panel-device-connecting", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
+        device::stream_state_fixture(s, true);
+    }),
+    ("panel-device-input-lost", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
+        device::stream_state_fixture(s, false);
+    }),
     ("device-float", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
