@@ -790,6 +790,11 @@ pub fn scene(s: &mut App, switching: bool) {
 
 /// A `SettingsRow`: copy on the left, control on the right, `px-4 py-3` like every settings row.
 pub fn about_row(t: &T, title: &str, description: &str, control: El) -> El {
+    about_row_with(t, title, None, description, control)
+}
+
+/// An `about_row` with something after its title, such as web's override reset.
+pub fn about_row_with(t: &T, title: &str, beside: Option<El>, description: &str, control: El) -> El {
     row()
         .w_full()
         .px(16.0)
@@ -801,7 +806,13 @@ pub fn about_row(t: &T, title: &str, description: &str, control: El) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).key(super::title_key(title)).font(theme::SM_MEDIUM).color(t.c.foreground))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(text(title.to_owned()).key(super::title_key(title)).font(theme::SM_MEDIUM).color(t.c.foreground))
+                        .children(beside),
+                )
                 .child(text(description.to_owned()).font(theme::TEXT_XS.lh(18.0)).color(t.c.muted_foreground).wrap()),
         )
         .child(row().key(super::focus_key(title)).center_y().child(control))

@@ -512,7 +512,7 @@ pub fn never_unavailable(s: &App) -> bool {
 }
 
 fn reset_button(key: &str, label: &str, lock: Option<String>, t: &T, f: impl Fn(&mut App) + 'static) -> El {
-    let button = kit::Button::new(format!("Reset {label}")).variant("ghost-muted").size("icon-micro").icon(&icons::UNDO_2).on_press(f).build(t);
+    let button = c::reset_button(t, format!("Reset {label} to default"), false).on_press(f);
     permissions::gate(key, button, lock)
 }
 

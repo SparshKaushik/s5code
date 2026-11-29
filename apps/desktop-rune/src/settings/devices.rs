@@ -510,12 +510,8 @@ fn device_rows(s: &App, t: &T, state: Option<&Value>) -> Vec<El> {
         .build(&k);
     let key = "enableAgentDeviceAccess";
     let reset = (project && super::scope::customized(s, key)).then(|| {
-        kit::Button::new("Reset Agents can use devices")
-            .variant("ghost-muted")
-            .size("icon-micro")
-            .icon(&icons::UNDO_2)
+        super::controls::reset_button(t, "Reset Agents can use devices to default".into(), true)
             .on_press(move |s: &mut App| super::scope::reset(s, key))
-            .build(t)
     });
     let marker = super::scope::marker(s, t, key);
     let agent = row()

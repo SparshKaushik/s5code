@@ -1004,7 +1004,7 @@ fn project_marker(s: &App, t: &T, id: &str, name: &str) -> El {
             .child(icon(&icons::LAYERS, 12.0).color(t.c.primary)),
     );
     let blocked = usage::read_only(s) || !super::permissions::can_write_settings(s);
-    let reset = kit::Button::new(format!("Reset {name} enablement"))
+    let reset = kit::Button::new(format!("Reset {name} enablement to default"))
         .variant("ghost-muted")
         .size("icon-micro")
         .icon(&icons::UNDO_2)
@@ -1235,12 +1235,8 @@ fn header_action(s: &App, t: &T, r: &Row, live: Option<&Value>, enabled: bool) -
         let id = r.id.clone();
         tail = tail.child(
             el().size(20.0, 20.0).center().child(
-                kit::Button::new(format!("Reset {} provider settings", label(&r.driver)))
-                    .variant("ghost-muted")
-                    .size("icon-micro")
-                    .icon(&icons::UNDO_2)
-                    .on_press(move |s: &mut App| s.ui.settings.providers_ui.confirm = Some((id.clone(), true)))
-                    .build(t),
+                super::controls::reset_button(t, format!("Reset {} provider settings to default", label(&r.driver)), false)
+                    .on_press(move |s: &mut App| s.ui.settings.providers_ui.confirm = Some((id.clone(), true))),
             ),
         );
     }
