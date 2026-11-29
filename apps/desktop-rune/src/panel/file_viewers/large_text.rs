@@ -157,13 +157,13 @@ impl LargeText {
         let content = if let Some((separator, index)) = table {
             // One horizontal viewport keeps the header and scrolling body aligned. The body
             // stays the vertical viewport's direct child, as Rune's virtualization requires.
-            let body = el().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
+            let body = col().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
             let selected = super::shown_line(app) == Some(1);
             let header = (count > 0).then(|| self.table_row(separator, index, 0, selected, t).key("full-table-header"));
             el().key("full-table-horizontal").w_full().grow(1.0).min_h(0.0).min_w(0.0).scroll_x()
                 .child(col().h_full().min_w(56.0 + index.columns as f32 * 160.0).children(header).child(body))
         } else {
-            let viewport = el().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
+            let viewport = col().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
             let viewport = if wrap { viewport.scroll(scrolling) } else { viewport.scroll_xy() };
             viewport.child(list)
         };
