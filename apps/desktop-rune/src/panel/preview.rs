@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Duration};
 use rune::{Color, El, Key, KeyEvent, Phase, Pixels, ScrollSpec, Span, TextEdit, Tx, col, el, icon, rich, row, text, text_input};
 use serde_json::{Value, json};
 
-use super::browser::{self, Cmd, Status, TabId};
+use super::browser::{self, ClipboardRequest, Cmd, Status, TabId};
 use super::popout;
 use super::agent;
 use super::browser_import;
@@ -217,7 +217,7 @@ struct Prompt {
 }
 
 enum Ask {
-    ClipboardRead { id: u64, origin: String },
+    ClipboardRead { request: ClipboardRequest, origin: String },
     External { url: String },
 }
 
@@ -228,34 +228,34 @@ fn truncate_for_prompt(text: &str) -> String {
 
 /// A page's clipboard read: the origin's remembered answer, else a prompt, else (while another
 /// prompt is open) refused, as Electron auto-denies a second prompt.
-fn clipboard_read(app: &mut App, tx: &mut Tx, tab: TabId, id: u64, origin: String) {
+fn clipboard_read(app: &mut App, tx: &mut Tx, tab: TabId, request: ClipboardRequest, origin: String) {
     let ui = &mut app.ui.panel.browser;
     let Some(state) = ui.tabs.get(&tab) else { return };
     let remembered = ui.clipboard_reads.get(&(state.partition.clone(), origin.clone())).copied();
     match remembered {
-        Some(true) => read_for_page(tx, tab, id),
-        None if app.ui.panel.browser.prompt.is_none() => app.ui.panel.browser.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { id, origin } }),
-        _ => send(app, Cmd::ClipboardAnswer(tab, id, None)),
+        Some(true) => read_for_page(tx, tab, request),
+        None if app.ui.panel.browser.prompt.is_none() => app.ui.panel.browser.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { request, origin } }),
+        _ => send(app, Cmd::ClipboardAnswer(tab, request, None)),
     }
 }
 
-fn read_for_page(tx: &mut Tx, tab: TabId, id: u64) {
-    tx.read_clipboard(move |s: &mut App, content, _| send(s, Cmd::ClipboardAnswer(tab, id, Some(content.text().to_string()))));
+fn read_for_page(tx: &mut Tx, tab: TabId, request: ClipboardRequest) {
+    tx.read_clipboard(move |s: &mut App, content, _| send(s, Cmd::ClipboardAnswer(tab, request, Some(content.clone()))));
 }
 
 /// The prompt's answer; Escape and closing the tab refuse it.
 fn answer_prompt(app: &mut App, tx: &mut Tx, allow: bool) {
     let Some(p) = app.ui.panel.browser.prompt.take() else { return };
     match p.ask {
-        Ask::ClipboardRead { id, origin } => {
+        Ask::ClipboardRead { request, origin } => {
             let ui = &mut app.ui.panel.browser;
             if let Some(state) = ui.tabs.get(&p.tab) {
                 ui.clipboard_reads.insert((state.partition.clone(), origin), allow);
             }
             if allow {
-                read_for_page(tx, p.tab, id);
+                read_for_page(tx, p.tab, request);
             } else {
-                send(app, Cmd::ClipboardAnswer(p.tab, id, None));
+                send(app, Cmd::ClipboardAnswer(p.tab, request, None));
             }
         }
         Ask::External { url } if allow => {
@@ -1274,7 +1274,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
             browser::Event::Context { tab, at, info } => app.ui.panel.browser.context = Some(Context { tab, at, info }),
             browser::Event::Clipboard(text) => tx.copy(text),
-            browser::Event::ClipboardRead { tab, id, origin } => clipboard_read(app, tx, tab, id, origin),
+            browser::Event::ClipboardRead { tab, request, origin } => clipboard_read(app, tx, tab, request, origin),
+            browser::Event::ClipboardRich(content) => tx.copy_rich(content),
             browser::Event::External { tab, url } => {
                 if app.ui.panel.browser.prompt.is_none() {
                     app.ui.panel.browser.prompt = Some(Prompt { tab, ask: Ask::External { url } });
@@ -1967,7 +1968,7 @@ pub fn scene(app: &mut App, kind: &str) -> TabId {
         "host-setup" => {
             fresh.stream = streamed(Some(("The server's machine is missing the libraries Chrome needs.".into(), Some("npx playwright install-deps chromium".into()))));
         }
-        "clipboard-prompt" => ui.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { id: 1, origin: "http://localhost:5173".into() } }),
+        "clipboard-prompt" => ui.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { request: ClipboardRequest { id: 1, context: String::new(), image: false }, origin: "http://localhost:5173".into() } }),
         "external-prompt" => ui.prompt = Some(Prompt { tab, ask: Ask::External { url: "mailto:support@example.com?subject=Login%20help".into() } }),
         "file-not-shown" | "server-unreachable" => {
             fresh.stream = streamed(None);
@@ -4414,13 +4415,14 @@ mod tests {
         app.ui.panel.browser.tabs.get_mut(&second).unwrap().partition = "profile-b".into();
         let origin = "https://example.test";
         let mut tx = Tx::default();
+        let request = |id, image| ClipboardRequest { id, context: "frame".into(), image };
 
-        clipboard_read(&mut app, &mut tx, first, 1, origin.into());
+        clipboard_read(&mut app, &mut tx, first, request(1, false), origin.into());
         assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(first));
         answer_prompt(&mut app, &mut tx, false);
-        clipboard_read(&mut app, &mut tx, first, 2, origin.into());
+        clipboard_read(&mut app, &mut tx, first, request(2, true), origin.into());
         assert!(app.ui.panel.browser.prompt.is_none());
-        clipboard_read(&mut app, &mut tx, second, 3, origin.into());
+        clipboard_read(&mut app, &mut tx, second, request(3, true), origin.into());
         assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(second));
     }
 

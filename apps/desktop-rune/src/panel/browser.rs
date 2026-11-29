@@ -21,6 +21,15 @@ use tungstenite::{Message, WebSocket};
 
 pub type TabId = u32;
 
+#[derive(Debug)]
+pub struct ClipboardRequest {
+    pub id: u64,
+    pub context: String,
+    pub image: bool,
+}
+
+const MAX_CLIPBOARD_PNG: usize = rune::clipboard::MAX_IMAGE_BYTES;
+
 pub enum Cmd {
     Open(TabId, Pixels),
     /// Shows a page Chrome already opened (a popup) as this tab.
@@ -85,7 +94,7 @@ pub enum Cmd {
     /// The elements a region drag encloses, in viewport CSS pixels, as `Event::Enclosed`.
     Enclosed(TabId, [f32; 4]),
     /// Answers the page's `navigator.clipboard.readText()`: the text, or None to refuse it.
-    ClipboardAnswer(TabId, u64, Option<String>),
+    ClipboardAnswer(TabId, ClipboardRequest, Option<rune::ClipboardContent>),
     /// Captures a page once, off screen, as an `html_render` frame shows it inline.
     Snapshot(Shot),
     /// Shows a page live inline (`Live`), until `LiveClose`.
@@ -314,7 +323,8 @@ pub enum Event {
     Context { tab: TabId, at: (f32, f32), info: Value },
     Clipboard(String),
     /// The page asked to read the clipboard, answered with `Cmd::ClipboardAnswer`.
-    ClipboardRead { tab: TabId, id: u64, origin: String },
+    ClipboardRead { tab: TabId, request: ClipboardRequest, origin: String },
+    ClipboardRich(rune::ClipboardContent),
     /// A link to another application (`mailto:`, `slack:`), which Electron confirms first.
     External { tab: TabId, url: String },
     Image(Vec<u8>),
@@ -764,6 +774,7 @@ struct Tab {
     /// The new-document script that keeps a muted tab's next pages muted.
     mute_script: Option<String>,
     scheme: &'static str,
+    contexts: HashMap<u64, (String, String)>,
 }
 
 struct Worker {
@@ -837,7 +848,9 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, waker: Waker, profile: Str
     CHROME.lock().unwrap().push((profile.clone(), child));
     let host = url.trim_start_matches("ws://").split('/').next().unwrap_or_default().to_string();
     let stream = TcpStream::connect(&host).map_err(|e| e.to_string())?;
-    let (ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
+    let (mut ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
+    // Chrome sends a clipboard image as one base64-encoded binding event.
+    ws.set_config(|config| config.max_frame_size = Some(48 * 1024 * 1024));
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(15))).map_err(|e| e.to_string())?;
     let mut w = Worker::new(ws, host.clone(), scale, native_pdf, shared, waker);
     w.send(None, "Target.setDiscoverTargets", json!({ "discover": true }), None);
@@ -1328,9 +1341,10 @@ impl Worker {
                     self.call(tab, "Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier }), None);
                 }
             }
-            Cmd::ClipboardAnswer(tab, id, text) => {
-                let expression = format!("window.__s5Resolve && __s5Resolve({id}, {})", json!(text));
-                self.call(tab, "Runtime.evaluate", json!({ "expression": expression }), None);
+            Cmd::ClipboardAnswer(tab, request, content) => {
+                let response = clipboard_response(&request, content.as_ref());
+                let expression = format!("window.__s5Resolve?.({}, {response})", request.id);
+                self.call(tab, "Runtime.evaluate", json!({ "expression": expression, "uniqueContextId": request.context }), None);
             }
             // The run loop takes it before a command reaches here.
             Cmd::Quit { .. } => {}
@@ -1607,12 +1621,39 @@ impl Worker {
                     self.event(Event::Dialog { tab, kind, message, default });
                 }
             }
+            "Runtime.executionContextCreated" => {
+                let context = &p["context"];
+                if let (Some(id), Some(unique), Some(origin)) = (
+                    context["id"].as_u64(), context["uniqueId"].as_str(), context["origin"].as_str(),
+                ) {
+                    if let Some(state) = self.tabs.get_mut(&tab) {
+                        state.contexts.insert(id, (unique.to_owned(), origin.to_owned()));
+                    }
+                }
+            }
+            "Runtime.executionContextDestroyed" => {
+                if let Some(id) = p["executionContextId"].as_u64() {
+                    if let Some(state) = self.tabs.get_mut(&tab) {
+                        state.contexts.remove(&id);
+                    }
+                }
+            }
+            "Runtime.executionContextsCleared" => {
+                if let Some(state) = self.tabs.get_mut(&tab) {
+                    state.contexts.clear();
+                }
+            }
             "Runtime.bindingCalled" if p["name"] == "__s5Page" => {
                 let payload = p["payload"].as_str().unwrap_or_default();
                 if let Some(title) = page_title(payload) {
                     self.update(tab, |s| s.title = title);
-                } else if let Some(event) = page_message(tab, payload) {
-                    self.event(event);
+                } else {
+                    let context = p["executionContextId"].as_u64()
+                        .and_then(|id| self.tabs.get(&tab)?.contexts.get(&id))
+                        .map(|(unique, origin)| (unique.as_str(), origin.as_str()));
+                    if let Some(event) = page_message(tab, payload, context) {
+                        self.event(event);
+                    }
                 }
             }
             "Runtime.bindingCalled" if p["name"] == "__s5Audio" => {
@@ -2324,6 +2365,10 @@ fn downloads_staging() -> String {
 }
 
 pub(super) fn downloads_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(path) = windows_downloads_dir() {
+        return path;
+    }
     let home = download_home().unwrap_or_else(std::env::temp_dir);
     if !cfg!(target_os = "linux") {
         return home.join("Downloads");
@@ -2334,6 +2379,55 @@ pub(super) fn downloads_dir() -> PathBuf {
         Some(PathBuf::from(value))
     });
     configured.unwrap_or_else(|| home.join("Downloads"))
+}
+
+#[cfg(windows)]
+fn windows_downloads_dir() -> Option<PathBuf> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    use std::ptr::{null, null_mut};
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const FOLDERID_DOWNLOADS: Guid =
+        Guid(0x374de290, 0x123f, 0x4565, [0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b]);
+    const KF_FLAG_DONT_VERIFY: u32 = 0x4000;
+    const RPC_E_CHANGED_MODE: i32 = 0x80010106_u32 as i32;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *const c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+        fn CoTaskMemFree(ptr: *mut c_void);
+    }
+
+    // UI and worker threads can already have different COM apartment modes.
+    unsafe {
+        let initialized = CoInitializeEx(null(), 0);
+        if initialized < 0 && initialized != RPC_E_CHANGED_MODE {
+            return None;
+        }
+        let mut path = null_mut();
+        let status = SHGetKnownFolderPath(&FOLDERID_DOWNLOADS, KF_FLAG_DONT_VERIFY, null_mut(), &mut path);
+        let result = if status >= 0 && !path.is_null() {
+            let mut len = 0;
+            while *path.add(len) != 0 {
+                len += 1;
+            }
+            (len != 0).then(|| PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(path, len))))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        if initialized >= 0 {
+            CoUninitialize();
+        }
+        result
+    }
 }
 
 fn download_home() -> Option<PathBuf> {
@@ -2573,11 +2667,32 @@ canvas{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45);max-width:100%;heigh
 </script></body></html>"#;
 
 /// What the page script reports: a copy, a clipboard read to answer, or an external link.
-fn page_message(tab: TabId, payload: &str) -> Option<Event> {
+fn page_message(tab: TabId, payload: &str, context: Option<(&str, &str)>) -> Option<Event> {
     let m: Value = serde_json::from_str(payload).ok()?;
     match m["kind"].as_str()? {
-        "copy" => m["text"].as_str().filter(|t| !t.is_empty()).map(|t| Event::Clipboard(t.to_owned())),
-        "read" => Some(Event::ClipboardRead { tab, id: m["id"].as_u64()?, origin: m["origin"].as_str().filter(|o| !o.is_empty() && *o != "null")?.to_owned() }),
+        "copy" => {
+            let text = m["text"].as_str().unwrap_or_default();
+            let png = m["png"].as_str()
+                .filter(|data| data.len() <= MAX_CLIPBOARD_PNG.div_ceil(3) * 4)
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                .and_then(rune::ClipboardImage::from_png);
+            if let Some(image) = png {
+                Some(Event::ClipboardRich(rune::ClipboardContent::new(text).with_image(image)))
+            } else {
+                (!text.is_empty()).then(|| Event::Clipboard(text.to_owned()))
+            }
+        }
+        "read" => {
+            let (context, origin) = context?;
+            let scheme_origin = s5_net::url::Url::parse(origin).ok()?.origin();
+            let s5_net::url::Origin::Tuple(..) = scheme_origin else { return None };
+            let request = ClipboardRequest {
+                id: m["id"].as_u64()?,
+                context: context.to_owned(),
+                image: m["image"] == true,
+            };
+            Some(Event::ClipboardRead { tab, request, origin: scheme_origin.ascii_serialization() })
+        }
         "external" => {
             let url = s5_net::url::Url::parse(m["url"].as_str()?).ok()?;
             let never = ["about", "blob", "chrome", "data", "devtools", "file", "filesystem", "http", "https", "javascript", "view-source"];
@@ -2585,6 +2700,16 @@ fn page_message(tab: TabId, payload: &str) -> Option<Event> {
         }
         _ => None,
     }
+}
+
+fn clipboard_response(request: &ClipboardRequest, content: Option<&rune::ClipboardContent>) -> Value {
+    let Some(content) = content else { return Value::Null };
+    let png = if request.image {
+        content.image().map(|image| base64::engine::general_purpose::STANDARD.encode(image.png()))
+    } else {
+        None
+    };
+    json!({ "text": content.text(), "png": png })
 }
 
 /// A title the page set after loading, which the headless shell never reports itself.
@@ -2605,19 +2730,51 @@ const PAGE_JS: &str = r#"(() => {
     clip.writeText = (text) => { send({ kind: "copy", text: String(text) }); return writeText ? writeText(text).catch(() => {}) : Promise.resolve(); };
     const write = clip.write && clip.write.bind(clip);
     clip.write = async (items) => {
-      for (const item of items || []) {
-        if (item.types && item.types.includes("text/plain")) { send({ kind: "copy", text: await (await item.getType("text/plain")).text() }); break; }
+      for (const item of items) {
+        const text = item.types.includes("text/plain") ? await (await item.getType("text/plain")).text() : "";
+        let png;
+        if (item.types.includes("image/png")) {
+          const blob = await item.getType("image/png");
+          if (blob.size <= 32 * 1024 * 1024) {
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const chunks = [];
+            for (let i = 0; i < bytes.length; i += 8192) {
+              chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+            }
+            png = btoa(chunks.join(""));
+          }
+        }
+        if (text || png) { send({ kind: "copy", text, png }); break; }
       }
       return write ? write(items).catch(() => {}) : undefined;
     };
     let next = 0;
     const waiting = new Map();
-    window.__s5Resolve = (id, text) => {
+    window.__s5Resolve = (id, data) => {
       const w = waiting.get(id);
       waiting.delete(id);
-      if (w) text === null ? w.reject(new DOMException("Read permission denied.", "NotAllowedError")) : w.resolve(text);
+      if (w) data === null ? w.reject(new DOMException("Read permission denied.", "NotAllowedError")) : w.resolve(data);
     };
-    clip.readText = () => new Promise((resolve, reject) => { const id = ++next; waiting.set(id, { resolve, reject }); send({ kind: "read", id, origin: location.origin }); });
+    const read = (image) => new Promise((resolve, reject) => {
+      if (location.origin === "null") {
+        reject(new DOMException("Read permission denied.", "NotAllowedError"));
+        return;
+      }
+      const id = ++next;
+      waiting.set(id, { resolve, reject });
+      send({ kind: "read", id, image });
+    });
+    clip.readText = async () => (await read(false)).text;
+    clip.read = async () => {
+      const { text, png } = await read(true);
+      const formats = {};
+      if (text) formats["text/plain"] = new Blob([text], { type: "text/plain" });
+      if (png) {
+        const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+        formats["image/png"] = new Blob([bytes], { type: "image/png" });
+      }
+      return text || png ? [new ClipboardItem(formats)] : [];
+    };
   }
   let set = null;
   const setData = DataTransfer.prototype.setData;
@@ -3001,18 +3158,38 @@ mod tests {
 
     #[test]
     fn the_page_script_reports_copies_reads_and_links_to_other_apps() {
-        assert!(matches!(page_message(1, r#"{"kind":"copy","text":"npm i"}"#), Some(Event::Clipboard(t)) if t == "npm i"));
-        assert!(page_message(1, r#"{"kind":"copy","text":""}"#).is_none());
-        // A title set after load reaches the tab; it is no event of its own.
+        assert!(matches!(page_message(1, r#"{"kind":"copy","text":"npm i"}"#, None), Some(Event::Clipboard(t)) if t == "npm i"));
+        assert!(page_message(1, r#"{"kind":"copy","text":""}"#, None).is_none());
         assert_eq!(page_title(r#"{"kind":"title","title":"  Inbox (3) "}"#).as_deref(), Some("Inbox (3)"));
         assert_eq!(page_title(r#"{"kind":"copy","text":"x"}"#), None);
-        assert!(page_message(1, r#"{"kind":"title","title":"Inbox"}"#).is_none());
-        assert!(matches!(page_message(2, r#"{"kind":"read","id":7,"origin":"http://localhost:5173"}"#), Some(Event::ClipboardRead { tab: 2, id: 7, origin }) if origin == "http://localhost:5173"));
-        assert!(page_message(2, r#"{"kind":"read","id":7,"origin":"null"}"#).is_none(), "an opaque origin is refused, as Electron does");
-        assert!(matches!(page_message(3, r#"{"kind":"external","url":"mailto:dev@example.com"}"#), Some(Event::External { tab: 3, url }) if url == "mailto:dev@example.com"));
+        assert!(page_message(1, r#"{"kind":"title","title":"Inbox"}"#, None).is_none());
+        let read = r#"{"kind":"read","id":7,"image":true,"origin":"https://untrusted.example"}"#;
+        assert!(matches!(
+            page_message(2, read, Some(("frame", "http://localhost:5173"))),
+            Some(Event::ClipboardRead { tab: 2, request, origin })
+                if request.id == 7 && request.image && request.context == "frame" && origin == "http://localhost:5173"
+        ));
+        assert!(page_message(2, read, Some(("frame", "null"))).is_none());
+        assert!(page_message(2, read, None).is_none());
+        assert!(matches!(page_message(3, r#"{"kind":"external","url":"mailto:dev@example.com"}"#, None), Some(Event::External { tab: 3, url }) if url == "mailto:dev@example.com"));
         for url in ["https://example.com/", "javascript:alert(1)", "file:///etc/passwd", "not a url"] {
-            assert!(page_message(3, &json!({ "kind": "external", "url": url }).to_string()).is_none(), "{url}");
+            assert!(page_message(3, &json!({ "kind": "external", "url": url }).to_string(), None).is_none(), "{url}");
         }
+    }
+
+    #[test]
+    fn the_page_clipboard_delivers_png_only_to_allowed_rich_reads() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aTH0AAAAASUVORK5CYII=";
+        let payload = json!({ "kind": "copy", "text": "caption", "png": png }).to_string();
+        let Some(Event::ClipboardRich(content)) = page_message(1, &payload, None) else {
+            panic!("expected a rich clipboard write");
+        };
+        let mut request = ClipboardRequest { id: 1, context: "frame".into(), image: true };
+        assert_eq!(clipboard_response(&request, Some(&content)), json!({ "text": "caption", "png": png }));
+        assert_eq!(clipboard_response(&request, None), Value::Null);
+        request.image = false;
+        assert_eq!(clipboard_response(&request, Some(&content)), json!({ "text": "caption", "png": null }));
+        assert!(page_message(1, r#"{"kind":"copy","png":"bm90IGEgcG5n"}"#, None).is_none());
     }
 
     #[test]
