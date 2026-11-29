@@ -1,14 +1,14 @@
 //! H.264 for the device streams web decodes with WebCodecs: serve-sim's AVCC feed (iOS and
 //! Simlock) and serve-emu's SEMU packets (Android). VideoToolbox decodes on macOS, OpenH264
-//! on Linux.
+//! on Linux and Windows.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[path = "h264/openh264.rs"]
 mod backend;
 #[cfg(target_os = "macos")]
 #[path = "h264/videotoolbox.rs"]
 mod backend;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod backend {
     pub struct Decoder;
     impl Decoder {
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(avcc.pending(), 0);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test]
     fn the_platform_decoder_draws_the_clip() {
         let nals = annexb_nals(CLIP);

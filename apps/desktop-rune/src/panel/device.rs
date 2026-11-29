@@ -11,6 +11,7 @@ mod motion;
 mod setup;
 mod video;
 mod viewport;
+mod webrtc;
 
 pub use viewport::Viewport;
 
@@ -30,7 +31,6 @@ pub const STATE: &str = "subscribeDeviceState";
 const FIRST_FRAME: Duration = Duration::from_secs(15);
 const STREAM_FAILED: &str = "Could not receive the device stream. Reconnect to try again.";
 const NO_VIDEO: &str = "No video received from the device. Reconnect to try again.";
-const WEBRTC: &str = "This device streams over WebRTC, which this app can't show yet.";
 
 #[derive(Default)]
 pub struct Ui {
@@ -143,6 +143,8 @@ struct IosVideo {
     device: String,
     ticket: String,
     fallback: bool,
+    /// An EAS simulator: serve-sim there streams WebRTC only.
+    webrtc: bool,
     feeds: Vec<Option<u32>>,
     /// The display the elected Duo feed opened on, once a Duo readout arrives.
     elected: Option<u32>,
@@ -164,7 +166,10 @@ fn start_video(video: &mut IosVideo, feeds: Vec<Option<u32>>, stream: (&Pixels, 
     for &feed in &feeds {
         let avcc = helper_url(&video.base, &video.device, &video.host, &video.ticket, feed, "avcc");
         let mjpeg = helper_url(&video.base, &video.device, &video.host, &video.ticket, None, "mjpeg");
+        let signal = ios_signal(&video.base, &video.device, &video.host, &video.ticket);
+        let base = video.base.clone();
         let fallback = video.fallback && feed.is_none();
+        let webrtc_only = video.webrtc && feed.is_none();
         let (pixels, shared, stop, state, wake) = (stream.0.clone(), stream.1.clone(), video.stop.clone(), stream.2.cloned(), wake.clone());
         std::thread::spawn(move || {
             let wake = move || {
@@ -177,18 +182,32 @@ fn start_video(video: &mut IosVideo, feeds: Vec<Option<u32>>, stream: (&Pixels, 
             let present = || {
                 feed.is_none_or(|id| state.as_ref().is_none_or(|state| state.lock().unwrap_or_else(|e| e.into_inner()).screen.as_ref().and_then(|s| s.screen_id) == Some(id)))
             };
+            // Web `switchToWebRtc`: `locked` (serve-sim said WebRTC only) switches even when /api
+            // doesn't answer; otherwise only when /api says the device streams WebRTC.
+            let switch = |locked: bool| -> Option<Result<(), String>> {
+                let settings = signal.probe().or_else(|| locked.then(webrtc::Settings::default))?;
+                let sink = webrtc::Sink { pixels: &pixels, shared: &shared, stop: &stop, wake: &wake };
+                Some(webrtc::run(&signal, &settings, &webrtc::toward(&base), &sink))
+            };
             if fallback {
                 video::prime(&mjpeg);
             }
-            let failed = match video::read_avcc(&avcc, &pixels, &shared, &stop, &wake, &present) {
-                Ok(()) => None,
-                Err(video::Failure::Decoder(_)) if fallback => read_stream(&mjpeg, &pixels, &shared, &stop, &wake).err().map(str::to_owned),
-                Err(video::Failure::Decoder(e)) => Some(e),
-                Err(video::Failure::WebRtc) => Some(WEBRTC.to_owned()),
-                Err(video::Failure::Missing) if feed.is_some() => Some(NO_PANEL_FEEDS.to_owned()),
-                Err(video::Failure::Missing | video::Failure::Stream) => Some(STREAM_FAILED.to_owned()),
+            let result = if webrtc_only {
+                switch(true).unwrap_or(Ok(()))
+            } else {
+                match video::read_avcc(&avcc, &pixels, &shared, &stop, &wake, &present) {
+                    Ok(()) => Ok(()),
+                    Err(video::Failure::WebRtc) if feed.is_none() => switch(true).unwrap_or(Ok(())),
+                    Err(video::Failure::Decoder(_)) if fallback => match read_stream(&mjpeg, &pixels, &shared, &stop, &wake) {
+                        Ok(()) => Ok(()),
+                        Err(e) => switch(false).unwrap_or_else(|| Err(e.to_owned())),
+                    },
+                    Err(video::Failure::Decoder(e)) => Err(e),
+                    Err(video::Failure::Missing) if feed.is_some() => Err(NO_PANEL_FEEDS.to_owned()),
+                    Err(video::Failure::WebRtc | video::Failure::Missing | video::Failure::Stream) => Err(STREAM_FAILED.to_owned()),
+                }
             };
-            if let Some(failed) = failed
+            if let Err(failed) = result
                 && !stop.load(Ordering::Relaxed)
             {
                 shared.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed);
@@ -248,10 +267,13 @@ fn session<'a>(state: &'a Value, thread: &str, selected: Option<&str>) -> Option
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Transport {
-    /// serve-sim's H.264 `stream.avcc`, falling back to its MJPEG where it serves one.
+    /// serve-sim's H.264 `stream.avcc`, falling back to its MJPEG where it serves one, and to
+    /// WebRTC where serve-sim is locked to it.
     Avcc { mjpeg: bool },
-    /// serve-emu's socket of H.264 packets, which also takes the emulator's input.
+    /// serve-emu's socket of H.264 packets, which also takes the emulator's input; video moves to
+    /// WebRTC when serve-emu advertises it.
     Semu,
+    /// EAS: serve-sim there streams WebRTC only.
     WebRtc,
 }
 
@@ -284,6 +306,21 @@ fn helper_url(base: &str, device: &str, host: &str, ticket: &str, panel: Option<
         encode(ticket),
         encode(host)
     )
+}
+
+/// serve-sim's `/api` and WebRTC signalling behind the device-hub proxy, with the media ticket.
+fn ios_signal(base: &str, device: &str, host: &str, ticket: &str) -> webrtc::Signal {
+    let query = format!("wsTicket={}&hostId={}", encode(ticket), encode(host));
+    let hub = format!("{}/api/device-hub/vendor/serve-sim", base.trim_end_matches('/'));
+    let helper = format!("{hub}/helper/{}/webrtc", encode(device));
+    webrtc::Signal { api: format!("{hub}/api?device={}&{query}", encode(device)), offer: format!("{helper}/offer?{query}"), close: format!("{helper}/close?{query}"), auth: None }
+}
+
+/// serve-emu's `/api` and WebRTC signalling, with the environment's credential as its socket uses.
+fn android_signal(base: &str, device: &str, host: &str, auth: &s5_net::Auth) -> webrtc::Signal {
+    let query = format!("device={}&hostId={}", encode(device), encode(host));
+    let hub = format!("{}/api/device-hub/vendor/serve-emu", base.trim_end_matches('/'));
+    webrtc::Signal { api: format!("{hub}/api?{query}"), offer: format!("{hub}/webrtc/offer?{query}"), close: format!("{hub}/webrtc/close?{query}"), auth: Some(auth.clone()) }
 }
 
 /// The boundary of a `multipart/x-mixed-replace` content type.
@@ -415,11 +452,8 @@ fn sync_stream(app: &mut App, tx: &mut Tx) {
             let state = state(app)?;
             let pick = if in_panel { app.ui.panel.device.selected.as_deref() } else { floating.as_deref() };
             let session = session(state, &thread, pick)?;
-            let transport = transport(state, session);
-            (transport != Transport::WebRtc).then(|| {
-                let (host, device) = (data::s(session, "hostId").to_owned(), data::s(session, "deviceId").to_owned());
-                (host, device, transport, session["platform"] == "android", host_kind(state, session).to_owned())
-            })
+            let (host, device) = (data::s(session, "hostId").to_owned(), data::s(session, "deviceId").to_owned());
+            Some((host, device, transport(state, session), session["platform"] == "android", host_kind(state, session).to_owned()))
         })
         .flatten();
     let ui = &mut app.ui.panel.device;
@@ -474,8 +508,9 @@ fn sync_stream(app: &mut App, tx: &mut Tx) {
     match (transport, net) {
         (Transport::Semu, Some((base, auth))) => {
             let (input, rx) = input::Input::channel(true);
+            let signal = android_signal(&base, &device, &host, &auth);
             let query = format!("device={}&frame-meta=1&hostId={}", encode(&device), encode(&host));
-            video::spawn_semu(base, auth, query, rx, input.state.clone(), stream.pixels.clone(), stream.shared.clone(), stream.stop.clone(), wake);
+            video::spawn_semu(base, auth, query, signal, rx, input.state.clone(), stream.pixels.clone(), stream.shared.clone(), stream.stop.clone(), wake);
             stream.input = Some(input);
         }
         (_, Some((base, auth))) => {
@@ -1367,6 +1402,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     device: device.to_owned(),
                     ticket,
                     fallback: stream.transport == Transport::Avcc { mjpeg: true },
+                    webrtc: stream.transport == Transport::WebRtc,
                     feeds: vec![],
                     elected: None,
                     stop: Arc::default(),
@@ -2324,15 +2360,12 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
     let name = device.map_or_else(|| data::s(session, "deviceId").to_owned(), |d| data::s(d, "name").to_owned());
     let back = icon_button("Back to devices", &icons::ARROW_LEFT).on_press(|s: &mut App| super::activate(s, super::Surface::Device)).build(t).help("Back to devices");
     let reconnect = icon_button("Reconnect", &icons::REFRESH_CW).on_press(|s: &mut App| s.ui.panel.device.stream = None).build(t).help("Reconnect");
-    let streams = transport(state, session) != Transport::WebRtc;
     let title = text(name.clone()).font(theme::SM_MEDIUM).color(t.c.foreground).single_line().truncate();
-    let top = header(row().gap(4.).center_y().child(back).child(title), if streams { vec![reconnect] } else { vec![] });
+    let top = header(row().gap(4.).center_y().child(back).child(title), vec![reconnect]);
     let description = device.map(|d| describe(state, d)).unwrap_or_default();
     let connecting = || loading(&name, &description, false, "Connecting video\u{2026}".into(), false, None, t);
     let floating = app.ui.panel.device.float.as_ref().is_some_and(|f| Some(&f.key) == app.ui.panel.device.stream.as_ref().map(|s| &s.key));
-    let body = if !streams {
-        centered(vec![text(name.clone()).font(theme::SM_MEDIUM).color(t.c.foreground), note(WEBRTC, t)])
-    } else if floating {
+    let body = if floating {
         centered(vec![note("This device is floating over the chat.", t), kit::Button::new("Show here").variant("outline").size("xs").on_press(dock_float).build(t)])
     } else {
         match &app.ui.panel.device.stream {
@@ -2359,18 +2392,13 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
         }
     };
     let stream = app.ui.panel.device.stream.as_ref();
-    let body = if streams {
-        let mut body = row().grow(1.).min_h(0.).child(body.grow(1.).min_w(0.)).child(rail(app, stream, &name, t, overlays));
-        if let Some(tools) = &app.ui.panel.device.tools
-            && stream.is_some_and(|s| runs_host_commands(&s.kind))
-        {
-            let hub_ready = app.ui.panel.device.fixture.is_some() || app.src.net_ref().is_some();
-            body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t, overlays));
-        }
-        body
-    } else {
-        body
-    };
+    let mut body = row().grow(1.).min_h(0.).child(body.grow(1.).min_w(0.)).child(rail(app, stream, &name, t, overlays));
+    if let Some(tools) = &app.ui.panel.device.tools
+        && stream.is_some_and(|s| runs_host_commands(&s.kind))
+    {
+        let hub_ready = app.ui.panel.device.fixture.is_some() || app.src.net_ref().is_some();
+        body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t, overlays));
+    }
     col().grow(1.).min_h(0.).child(top).child(el().h(1.).w_full().fill(t.c.border)).child(body)
 }
 
@@ -2589,8 +2617,7 @@ pub fn fixture(app: &mut App, sessions: Value) {
     }));
     let first = app.ui.panel.device.fixture.as_ref().and_then(|state| {
         let session = state["sessions"].as_array()?.first()?;
-        let transport = transport(state, session);
-        (transport != Transport::WebRtc).then(|| (key(data::s(session, "hostId"), data::s(session, "deviceId")), transport, session["platform"] == "android", host_kind(state, session).to_owned()))
+        Some((key(data::s(session, "hostId"), data::s(session, "deviceId")), transport(state, session), session["platform"] == "android", host_kind(state, session).to_owned()))
     });
     app.ui.panel.device.stream = first.map(|(key, transport, android, kind)| fixture_stream(key, transport, android, kind));
     sync_phone(app);

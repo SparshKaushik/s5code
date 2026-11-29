@@ -45,6 +45,7 @@ pub struct MenuItem {
     description: Option<String>,
     label_color: Option<rune::Color>,
     tooltip: Option<String>,
+    wrap: bool,
     acts: Acts,
     pick: Option<Pick>,
 }
@@ -79,6 +80,7 @@ impl MenuItem {
             description: None,
             label_color: None,
             tooltip: None,
+            wrap: false,
             acts: Acts::default(),
             pick: None,
         }
@@ -91,6 +93,11 @@ impl MenuItem {
     /// A tooltip on the label, such as a file's full path.
     pub fn tooltip(mut self, value: impl Into<String>) -> Self {
         self.tooltip = Some(value.into());
+        self
+    }
+    /// Wraps the label instead of truncating it, as a menu's plain-text note does on web.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
     pub fn icon(mut self, glyph: &'static Icon) -> Self {
@@ -372,8 +379,9 @@ impl MenuItem {
         let label = text(self.label)
             .font(if description.is_some() { rune::TextStyle { weight: 500., ..font } } else { font })
             .color(label_fg)
-            .grow(1.)
-            .truncate()
+            .grow(1.);
+        let label = if self.wrap { label.min_w(0.).wrap() } else { label.truncate() };
+        let label = label
             .group_color(if native {
                 rune::Color::WHITE
             } else {
