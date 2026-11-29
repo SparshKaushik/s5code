@@ -603,6 +603,12 @@ pub fn scene_locked(s: &mut App) {
     super::set_session(s, Some(Ok(serde_json::json!({"authenticated": true, "scopes": ["orchestration:read", "terminal:operate"], "auth": {"serverUpdateScope": "environment:maintain"}}))));
 }
 
+/// Scene: the project's `t3.json` as if read, so Settings > Projects offers its scripts.
+pub fn scene_file(s: &mut App, project: &Value, file: Vec<Value>) {
+    let key = (crate::env::of(s, project), data::s(project, "workspaceRoot").to_owned());
+    s.ui.chat.details.scripts.files.insert(key, Some(file));
+}
+
 /// Writes the project's next script list, then its keybinding changes (`persistProjectScripts`).
 fn persist(s: &mut App, next: Vec<Value>, command: String, keybinding: Option<Option<String>>, deleted: Option<String>) {
     let Some(project) = project(s) else { return };
