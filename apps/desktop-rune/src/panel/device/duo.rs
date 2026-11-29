@@ -13,6 +13,41 @@ use super::motion::{self, Quat, Vec3};
 /// How long a requested display handoff may take before the view settles back on the shown one.
 const HANDOFF_MS: f64 = 5000.;
 const PINCH_IDLE_MS: f64 = 160.;
+/// How long after a display activates a black feed frame counts as the native shutdown blank.
+const SHUTDOWN_BLANK_MS: f64 = 1500.;
+
+/// Web `duoFrameMatches`: a feed frame of `(w, h)` has the shape of the display `screen` shows.
+pub fn frame_matches((w, h): (u32, u32), screen: Option<(f64, f64)>) -> bool {
+    let Some((width, height)) = screen else { return true };
+    w > 0 && h > 0 && (f64::from(w) / f64::from(h) - width / height).abs() <= 1. / f64::from(h) + 1. / height
+}
+
+/// Web `frameUpdated`'s blank probe: the frame shrunk to 8×8 has no channel above 3.
+pub fn blank((w, h): (u32, u32), rgba: &[u8]) -> bool {
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return true;
+    }
+    (0..64).all(|cell| {
+        let (cx, cy) = (cell % 8, cell / 8);
+        let mut sum = [0u32; 3];
+        for (sx, sy) in (0..16).map(|i| (i % 4, i / 4)) {
+            let x = ((cx * 4 + sx) * 2 + 1) * w / 64;
+            let y = ((cy * 4 + sy) * 2 + 1) * h / 64;
+            let at = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+            for (c, total) in sum.iter_mut().enumerate() {
+                *total += u32::from(rgba[at + c]);
+            }
+        }
+        sum.iter().all(|&total| total <= 3 * 16)
+    })
+}
+
+/// Whether a feed frame may replace the shown display's texture: it has the display's shape and,
+/// while the display is `activating`, isn't the native shutdown blank.
+pub fn accepts_frame(size: (u32, u32), rgba: &[u8], screen: Option<(f64, f64)>, activating: bool) -> bool {
+    frame_matches(size, screen) && !(activating && blank(size, rgba))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum RestFace {
@@ -226,6 +261,14 @@ pub struct DuoView {
     pivot_goal: Option<(f32, RestFace, Vec3)>,
     pivot_at: Option<f64>,
     pinch: Option<Option<f64>>,
+    /// The angle a pinch has reached, from the reported one it began at.
+    pinch_angle: f32,
+    /// Web `duoDisplayKey` of the display shown, when it activated, and whether a frame of it
+    /// has arrived; touches wait for one.
+    display: String,
+    activated_at: f64,
+    ready: bool,
+    control_error: Option<String>,
     hinge_leaf: Option<f32>,
     target: f32,
     /// When the hinge last stepped, in `now_ms` milliseconds.
@@ -433,7 +476,8 @@ impl DuoView {
     }
 
     pub fn accepts_touch(&self) -> bool {
-        !self.moving()
+        self.ready
+            && !self.moving()
             && self.pivot_goal.is_none_or(|(_, _, target)| self.pivot == target)
             && !self.pinching()
             && self.requested_panel.is_none()
@@ -475,6 +519,7 @@ impl DuoView {
         self.requested_orientation = false;
         self.touch = None;
         self.hinge_leaf = Some(if screen.screen_id == Some(1) && self.angle > 20. { 1. } else { -1. });
+        self.pinch_angle = reported_angle(screen).clamp(0., 180.);
         self.pinch = Some((!phased).then_some(now + PINCH_IDLE_MS));
     }
 
@@ -499,10 +544,60 @@ impl DuoView {
         let deadline = self.pinch.as_mut()?;
         if deadline.is_some() { *deadline = Some(now + PINCH_IDLE_MS); }
         let previous = self.angle;
-        let next = (self.angle + log_scale * 120.).clamp(0., 180.);
-        if next == self.angle { return None; }
-        (self.angle, self.target) = (next, next);
+        let next = (self.pinch_angle + log_scale * 120.).clamp(0., 180.);
+        if next == self.pinch_angle { return None; }
+        (self.pinch_angle, self.angle, self.target) = (next, next, next);
         self.hinge_correction(previous).map(|correction| (next, correction))
+    }
+}
+
+impl DuoView {
+    /// Web `setScreen`'s display key change: a new display, size or rotation cancels the touch
+    /// and waits for its first frame.
+    pub fn activate(&mut self, screen: &Screen, now: f64) {
+        let key = format!("{:?}:{}:{}:{}", screen.screen_id, screen.width, screen.height, screen.orientation);
+        if key != self.display {
+            (self.display, self.activated_at, self.ready, self.touch) = (key, now, false, None);
+        }
+    }
+
+    /// Whether the display shown is still waiting out a possible shutdown blank.
+    pub fn activating(&self, now: f64) -> bool {
+        !self.ready && now - self.activated_at < SHUTDOWN_BLANK_MS
+    }
+
+    /// When the shutdown-blank wait ends, while it lasts.
+    pub fn activation_deadline(&self, now: f64) -> Option<f64> {
+        self.activating(now).then_some(self.activated_at + SHUTDOWN_BLANK_MS)
+    }
+
+    /// A feed frame of `size`: the display shown is ready once one it would draw arrives.
+    pub fn frame_arrived(&mut self, size: (u32, u32), rgba: &[u8], now: f64) {
+        if !self.ready && let Some(screen) = &self.seen {
+            self.ready = accepts_frame(size, rgba, Some((screen.width, screen.height)), self.activating(now));
+        }
+    }
+
+    /// The device's control error: true when a new one arrived (web's control-rejected listener).
+    pub fn control_error(&mut self, error: Option<String>) -> bool {
+        let new = error.is_some() && error != self.control_error;
+        self.control_error = error;
+        new
+    }
+
+    /// Web `rejectOrientation`: a refused rotation or handoff drops the request and rests on the
+    /// view among `active` for the rotation shown.
+    pub fn reject(&mut self, screen: &Screen, rotation: Quat, active: &[Snap]) -> Option<Snap> {
+        if !self.requested_orientation && self.requested_panel.is_none() {
+            return None;
+        }
+        self.clear_handoff();
+        self.requested_orientation = false;
+        self.view_orientation = Some(screen.orientation.clone());
+        let confirmed: Vec<Snap> = active.iter().filter(|s| s.orientation == screen.orientation).copied().collect();
+        let snap = nearest(rotation, &confirmed)?;
+        self.rest_face = snap.face;
+        Some(snap)
     }
 }
 
@@ -562,12 +657,51 @@ mod tests {
         assert_eq!(view.screen(&screen(3, 45., None, "portrait"), motion::IDENTITY, &none), None);
         view.end_pinch();
         assert!(view.moving() && view.target == 45., "releasing uses the last device readout");
+        // A pinch starts from the reported angle, not the one the hinge is still easing through.
+        view.ease(140.);
+        assert!(view.angle < 45., "still easing open from the pinched-shut hinge");
+        view.begin_pinch(&screen(3, 45., None, "portrait"), 150., true);
+        assert_eq!(view.pinch(0.25, 160.).unwrap().0, 75.);
+    }
+
+    #[test]
+    fn a_new_display_waits_for_its_frame_and_ignores_its_shutdown_blank() {
+        let mut view = DuoView::default();
+        let cover = screen(1, 0., None, "portrait");
+        view.screen(&cover, motion::IDENTITY, &none);
+        view.activate(&cover, 1_000.);
+        assert!(!view.accepts_touch(), "no touch before the display's first frame");
+        let black = vec![0u8; 40 * 87 * 4];
+        let mut lit = black.clone();
+        lit[40 * 30 * 4..40 * 60 * 4].fill(255);
+        assert!(blank((40, 87), &black) && !blank((40, 87), &lit));
+        view.frame_arrived((40, 87), &black, 1_100.);
+        assert!(!view.ready && view.activating(1_100.), "a blank right after activating is the old display shutting down");
+        assert!(!accepts_frame((40, 87), &black, Some((1179., 2556.)), true));
+        view.frame_arrived((87, 40), &lit, 1_200.);
+        assert!(!view.ready, "a frame of another shape belongs to another display");
+        view.frame_arrived((40, 87), &lit, 1_300.);
+        assert!(view.accepts_touch() && !view.activating(1_300.));
+        // A blank once the wait is over is the app's own black content.
+        view.activate(&screen(3, 180., None, "landscape_left"), 2_000.);
+        assert!(!view.ready && view.activation_deadline(2_000.) == Some(2_000. + SHUTDOWN_BLANK_MS));
+        view.screen(&screen(3, 180., None, "landscape_left"), motion::IDENTITY, &none);
+        view.frame_arrived((40, 87), &black, 3_600.);
+        assert!(view.ready);
+        for (pixels, screen, matches) in [
+            ((852, 392), Some((2868., 1320.)), true),
+            ((852, 392), Some((1179., 2556.)), false),
+            ((393, 852), Some((1179., 2556.)), true),
+            ((393, 852), None, true),
+        ] {
+            assert_eq!(frame_matches(pixels, screen), matches);
+        }
     }
 
     #[test]
     fn a_duo_face_changes_pivot_and_the_camera_springs_without_clipping() {
         let model = super::super::model::model("iphone-duo", true, || {}).unwrap();
-        let mut view = DuoView { angle: 110., target: 110., ..DuoView::default() };
+        let mut view = DuoView { angle: 110., target: 110., ready: true, ..DuoView::default() };
         view.aspect.set(Some(0.9));
         let now = 0.;
         view.frame(&model, motion::IDENTITY, false, now);
@@ -632,11 +766,19 @@ mod tests {
         let mut view = DuoView::default();
         let open = screen(3, 180., None, "landscape_left");
         view.screen(&open, motion::IDENTITY, &none);
+        view.ready = true;
         assert!(view.accepts_touch());
         assert_eq!(view.request(&cover[0], &open, 0.), Some(json!({"control": "physical", "value": "facedown"})));
         assert!(!view.accepts_touch());
         assert_eq!(view.request(&cover[1], &open, 1.), None);
         assert!(!view.expire(HANDOFF_MS - 1.) && view.expire(HANDOFF_MS));
+        assert_eq!(view.request(&inner[0], &open, 0.), Some(json!({"control": "orientation", "value": inner[0].orientation})));
+        // A refused rotation rests back on the view for the rotation shown, once.
+        assert!(view.control_error(Some("Device control failed.".into())) && !view.control_error(Some("Device control failed.".into())));
+        let open_snaps = snaps(&[(RestFace::Inside, [0., 0., 1.], [0., 1., 0.])], 3);
+        let back = view.reject(&open, motion::IDENTITY, &open_snaps).unwrap();
+        assert_eq!(back.orientation, "landscape_left");
+        assert_eq!(view.reject(&open, motion::IDENTITY, &open_snaps), None);
         assert_eq!(view.request(&inner[0], &open, 0.), Some(json!({"control": "orientation", "value": inner[0].orientation})));
         // A rotation the view asked for doesn't re-present it.
         let turned = Screen { orientation: inner[0].orientation.into(), ..open.clone() };
