@@ -207,7 +207,8 @@ pub struct DuoView {
     pub aspect: std::cell::Cell<Option<f32>>,
     pivot_goal: Option<(f32, RestFace, Vec3)>,
     pivot_at: Option<f64>,
-    pinch: Option<(f64, f32)>,
+    pinch: Option<Option<f64>>,
+    hinge_leaf: Option<f32>,
     target: f32,
     /// When the hinge last stepped, in `now_ms` milliseconds.
     at: Option<f64>,
@@ -245,7 +246,7 @@ impl DuoView {
     /// whether at once, when the readout changes how the Duo should be presented. `snaps` gives a
     /// display's rest views with the hinge at an angle.
     pub fn screen(&mut self, next: &Screen, rotation: Quat, snaps: &dyn Fn(u8, f32) -> Vec<Snap>) -> Option<(Quat, bool)> {
-        if self.pinch.is_some() || self.seen.as_ref() == Some(next) {
+        if self.seen.as_ref() == Some(next) {
             return None;
         }
         let previous = self.seen.replace(next.clone());
@@ -259,9 +260,10 @@ impl DuoView {
         let changed_display = previous.as_ref().map(|p| p.screen_id) != Some(next.screen_id);
         let owned_rotation = requested_rotation && !changed_display;
         let changed_pose = next.hinge_pose.is_some() && next.hinge_pose != previous.as_ref().and_then(|p| p.hinge_pose.clone());
+        let folding = self.hinge_leaf.is_some() && !changed_pose;
         let before = previous.as_ref().map(reported_angle);
         let after = reported_angle(next);
-        if changed_pose {
+        if folding || changed_pose {
             self.fold_pending = false;
         } else if before.is_some_and(|b| b != after) {
             self.fold_pending = true;
@@ -272,22 +274,24 @@ impl DuoView {
         }
         let rotated = !self.fold_pending
             && previous.as_ref().is_some_and(|p| p.screen_id == next.screen_id && p.hinge_angle == next.hinge_angle && p.orientation != next.orientation);
-        let left_physical_pose = rotated && !owned_rotation && !owned_handoff && next.hinge_pose.is_none();
+        let left_physical_pose = rotated && !owned_rotation && !owned_handoff && !folding && next.hinge_pose.is_none();
         if first || changed_pose || left_physical_pose || landed_fold {
             self.physical_pose = pose_name(next.hinge_pose.as_deref()).unwrap_or(if cover { "closed" } else { "open" });
             self.presentation_angle = after;
         }
-        self.target = after;
-        if !(first || changed_pose || landed_fold || (rotated && !owned_rotation && !owned_handoff)) {
+        if !self.pinching() || changed_pose { self.target = after; }
+        if !(first || changed_pose || landed_fold || (rotated && !owned_rotation && !owned_handoff && !folding)) {
             // A sensor rotation can hand the view to the other display: face it, without asking
             // for another rotation.
-            if changed_display && !owned_handoff && (self.rest_face == RestFace::Cover) != cover && (requested_rotation || settled(next)) {
+            if changed_display && !owned_handoff && !folding && (self.rest_face == RestFace::Cover) != cover && (requested_rotation || settled(next)) {
                 let snap = nearest(rotation, &snaps(panel(next), self.angle))?;
                 self.rest_face = snap.face;
                 return Some((snap.rotation, false));
             }
             return None;
         }
+        self.pinch = None;
+        self.clear_hinge_anchor();
         self.view_orientation = Some(next.orientation.clone());
         let pose_angle = self.presentation_angle;
         let fold = (180. - pose_angle) * PI / 360.;
@@ -351,6 +355,8 @@ impl DuoView {
     /// Web `resetPose`: the rest view for the rotation shown among `active` (else the
     /// presentation), and the orientation request it makes.
     pub fn reset(&mut self, screen: Option<&Screen>, active: &[Snap]) -> (Quat, Option<Value>) {
+        self.end_pinch();
+        self.clear_hinge_anchor();
         self.clear_handoff();
         self.requested_orientation = false;
         let Some(snap) = active.iter().find(|s| screen.is_some_and(|screen| screen.orientation == s.orientation)) else {
@@ -432,15 +438,24 @@ impl DuoView {
         (changed, self.pivot != target || self.framing.moving)
     }
 
-    pub fn begin_pinch(&mut self, screen: &Screen, now: f64) {
+    pub fn begin_pinch(&mut self, screen: &Screen, now: f64, phased: bool) {
         self.clear_handoff();
         self.requested_orientation = false;
         self.touch = None;
-        let side = if screen.screen_id == Some(1) && self.angle > 20. { 1. } else { -1. };
-        self.pinch = Some((now + PINCH_IDLE_MS, side));
+        self.hinge_leaf = Some(if screen.screen_id == Some(1) && self.angle > 20. { 1. } else { -1. });
+        self.pinch = Some((!phased).then_some(now + PINCH_IDLE_MS));
     }
 
-    pub fn pinch_until(&self) -> Option<f64> { self.pinch.map(|(at, _)| at) }
+    pub fn pinching(&self) -> bool { self.pinch.is_some() }
+
+    pub fn pinch_until(&self) -> Option<f64> { self.pinch.flatten() }
+
+    pub fn clear_hinge_anchor(&mut self) { self.hinge_leaf = None; }
+
+    pub fn hinge_correction(&self, before: f32) -> Option<Quat> {
+        let side = self.hinge_leaf?;
+        (before != self.angle).then(|| motion::axis_angle([0., 1., 0.], side * (self.angle - before) * PI / 360.))
+    }
 
     pub fn end_pinch(&mut self) {
         if self.pinch.take().is_some() && let Some(screen) = &self.seen {
@@ -449,13 +464,13 @@ impl DuoView {
     }
 
     pub fn pinch(&mut self, log_scale: f32, now: f64) -> Option<(f32, Quat)> {
-        let (_, side) = self.pinch?;
+        let deadline = self.pinch.as_mut()?;
+        if deadline.is_some() { *deadline = Some(now + PINCH_IDLE_MS); }
+        let previous = self.angle;
         let next = (self.angle + log_scale * 120.).clamp(0., 180.);
-        self.pinch = Some((now + PINCH_IDLE_MS, side));
         if next == self.angle { return None; }
-        let correction = motion::axis_angle([0., 1., 0.], side * (next - self.angle) * PI / 360.);
         (self.angle, self.target) = (next, next);
-        Some((next, correction))
+        self.hinge_correction(previous).map(|correction| (next, correction))
     }
 }
 
@@ -504,15 +519,17 @@ mod tests {
 
         let open = screen(3, 180., None, "portrait");
         view.screen(&open, motion::IDENTITY, &none);
-        view.begin_pinch(&open, 100.);
+        view.begin_pinch(&open, 100., true);
+        assert!(view.pinching() && view.pinch_until().is_none());
         let (angle, correction) = view.pinch(-0.25, 110.).unwrap();
         assert_eq!(angle, 150.);
         let matching_leaf_turn = motion::axis_angle([0., 1., 0.], 30. * PI / 360.);
         assert!(motion::angle_to(correction, matching_leaf_turn) < 1e-5);
         assert_eq!(view.pinch(-10., 120.).unwrap().0, 0.);
         assert!(view.pinch(-0.25, 130.).is_none());
+        assert_eq!(view.screen(&screen(3, 45., None, "portrait"), motion::IDENTITY, &none), None);
         view.end_pinch();
-        assert!(view.moving(), "releasing reuses the last device readout");
+        assert!(view.moving() && view.target == 45., "releasing uses the last device readout");
     }
 
     #[test]

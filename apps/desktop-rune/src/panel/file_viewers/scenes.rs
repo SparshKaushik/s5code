@@ -11,6 +11,11 @@ use crate::App;
 pub(in crate::panel) const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-file-large-text", large_text),
     ("panel-file-large-table", large_table),
+    ("panel-file-large-table-scrolled", |app| {
+        large_table(app);
+        app.ui.panel.files.line = Some(501);
+        app.ui.panel.files.reveal = true;
+    }),
     ("panel-file-image-zoom", image_zoom),
     ("panel-file-html", html),
     ("panel-file-pdf", pdf),

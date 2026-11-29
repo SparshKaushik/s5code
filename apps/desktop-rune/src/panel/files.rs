@@ -71,7 +71,7 @@ pub struct Ui {
     read_failure: Option<ReadFailure>,
     /// The search match to mark and centre in the open file.
     pub(super) line: Option<usize>,
-    reveal: bool,
+    pub(super) reveal: bool,
     pub(super) viewer: Option<Viewer>,
     image: Option<Image>,
     /// Decodes previews off the UI thread, as the sidebar's favicons do.

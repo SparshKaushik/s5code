@@ -19,7 +19,7 @@ use self::{archive::Archive, large_text::LargeText, sqlite::Database};
 use super::browser::{Cmd, Live};
 use super::file_preview::{self as fp, Kind};
 use crate::theme::{self, AlphaMul, T};
-use crate::{App, kit};
+use crate::{App, icons, kit};
 
 pub(super) const BINARY_LIMIT: usize = 50 * 1024 * 1024;
 
@@ -77,6 +77,8 @@ pub(super) struct Viewer {
     pending: Option<u64>,
     job: Option<Job<Content>>,
     content: Option<Result<Content, String>>,
+    rendered: bool,
+    wrap: Option<bool>,
 }
 
 impl Viewer {
@@ -89,11 +91,11 @@ impl Viewer {
             None => json!({"_tag": "draft-workspace-file", "cwd": cwd, "path": absolute}),
         };
         let id = app.src.net()?.request("assets.createUrl", json!({"resource": resource}));
-        Some(Self { mode, pending: Some(id), job: None, content: None })
+        Some(Self { mode, pending: Some(id), job: None, content: None, rendered: true, wrap: None })
     }
 
     fn ready(mode: Mode, content: Result<Content, String>) -> Self {
-        Self { mode, pending: None, job: None, content: Some(content) }
+        Self { mode, pending: None, job: None, content: Some(content), rendered: true, wrap: None }
     }
 
     pub(super) fn view(&self, app: &App, rendered: bool, wrap: bool, t: &T) -> El {
@@ -259,7 +261,7 @@ fn sync_attachment(app: &mut App) -> bool {
     let (id, url, name) = (id.clone(), url.to_owned(), name.to_owned());
     close_attachment(app);
     let job = Job::spawn(app.ui.panel.waker.clone(), move || open(mode, &url, &name));
-    app.ui.panel.attachment = Some((id, Viewer { mode, pending: None, job: Some(job), content: None }));
+    app.ui.panel.attachment = Some((id, Viewer { mode, pending: None, job: Some(job), content: None, rendered: true, wrap: None }));
     true
 }
 
@@ -271,7 +273,41 @@ pub(super) fn close_attachment(app: &mut App) {
 /// The active attachment tab's viewer, when its format has one.
 pub(super) fn attachment_view(app: &App, id: &str, t: &T) -> Option<El> {
     let (_, viewer) = app.ui.panel.attachment.as_ref().filter(|(open, _)| open == id)?;
-    Some(viewer.view(app, true, super::files::wrap_on(app), t))
+    let wrap = viewer.wrap.unwrap_or_else(|| crate::settings::value(app, "wordWrap").as_bool() != Some(false));
+    let Some(Ok(Content::Large(source))) = viewer.content.as_ref() else {
+        return Some(viewer.view(app, viewer.rendered, wrap, t));
+    };
+    let name = shown_name(app);
+    let kind = fp::kind(name);
+    let (control, body) = match (kind, viewer.rendered) {
+        (Kind::Markdown, true) if source.contents().len() <= 1024 * 1024 => (Some("markdown"), Some(fp::markdown(app, id, source.contents(), t))),
+        (Kind::Mermaid, true) if source.contents().len() <= 1024 * 1024 => {
+            let diagram = crate::chat::timeline::markdown::diagram(source.contents(), t).map(fp::diagram)
+                .unwrap_or_else(|| super::notice(t, "Unable to render diagram."));
+            (Some("mermaid"), Some(diagram))
+        }
+        (Kind::Markdown | Kind::Mermaid, _) if source.contents().len() <= 1024 * 1024 => (kind.rendered_mode(), None),
+        (Kind::Table(_), _) => (Some("table"), None),
+        _ => (None, None),
+    };
+    let showing_source = body.is_none() && !(matches!(kind, Kind::Table(_)) && viewer.rendered);
+    let controls = bar(t).child(note(name, t).grow(1.0)).children(control.map(|mode| {
+        let label = fp::toggle_label(mode, viewer.rendered);
+        let glyph = if viewer.rendered { &icons::CODE } else if mode == "table" { &icons::COLUMNS_2 } else { &icons::EYE };
+        kit::icon_button(glyph, label).variant("ghost").size("icon-xs").build(t).help(label).on_press(|s: &mut App| {
+            if let Some((_, viewer)) = s.ui.panel.attachment.as_mut() { viewer.rendered ^= true; }
+        })
+    })).children(showing_source.then(|| {
+        let label = if wrap { "Disable word wrap" } else { "Enable word wrap" };
+        kit::icon_button(&icons::TEXT_WRAP, label).variant("ghost").size("icon-xs").build(t).help(label).on_press(move |s: &mut App| {
+            if let Some((_, viewer)) = s.ui.panel.attachment.as_mut() { viewer.wrap = Some(!wrap); }
+        })
+    })).children(body.is_some().then(|| {
+        kit::icon_button(&icons::COPY, "Copy contents").variant("ghost").size("icon-xs").build(t)
+            .on_press_tx(super::files::copy_contents).help("Copy contents")
+    }));
+    let body = body.unwrap_or_else(|| viewer.view(app, viewer.rendered, wrap, t));
+    Some(col().grow(1.0).min_h(0.0).w_full().child(controls).child(divider(t)).child(body))
 }
 
 fn open(mode: Mode, url: &str, name: &str) -> Result<Content, String> {
@@ -509,7 +545,14 @@ fn failure(error: &str, t: &T) -> El {
     col().grow(1.0).min_h(0.0).center().gap(8.0).padding(20.0).role("alert")
         .child(text(error.to_owned()).font(theme::TEXT_XS).color(t.c.destructive).wrap())
         .child(kit::Button::new("Try again").variant("outline").size("xs")
-            .on_press(super::files::refresh).build(t))
+            .on_press(|app: &mut App| {
+                if on_attachment(app) {
+                    close_attachment(app);
+                    sync_attachment(app);
+                } else {
+                    super::files::refresh(app);
+                }
+            }).build(t))
 }
 
 fn bar(_: &T) -> El { row().w_full().min_h(40.0).px(12.0).py(4.0).gap(8.0).center_y() }
@@ -557,5 +600,34 @@ fn image_pixels(bytes: &[u8]) -> Result<rune::Pixels, String> {
 pub(super) fn show_more_cells(app: &mut App) {
     if let Some(Content::Notebook(notebook)) = active_mut(app) {
         notebook.show_more();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_attachments_switch_to_their_own_source() {
+        const ID: &str = "markdown-attachment";
+        let mut app = App::new();
+        super::super::scene(&mut app, None);
+        crate::chat::timeline::attachments::scene_file(&mut app, ID, "report.md");
+        super::super::open_attachment(&mut app, ID);
+        let source = "# Report\n\nBuild passed.\n";
+        let mode = attachment_mode("report.md").unwrap();
+        app.ui.panel.attachment = Some((ID.into(), Viewer::ready(mode, LargeText::new(source.as_bytes().to_vec(), None).map(Content::Large))));
+        let mut rt = rune::Runtime::new(app, |s, _| attachment_view(s, ID, &theme::theme(true)).unwrap(), (700., 700.), rune::Env::new(true, 1.));
+        rt.frame(0.);
+        assert_eq!(full_text(&rt.state), Some(source));
+        let button = |rt: &rune::Runtime<App>, label: &str| rt.elements().into_iter()
+            .find(|element| element.role == "button" && element.label.as_deref() == Some(label)).unwrap();
+        let [x, y, w, h] = button(&rt, "Show markdown source").rect;
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(0.016);
+        button(&rt, "Show rendered markdown");
+        button(&rt, "Disable word wrap");
+        assert_eq!(full_text(&rt.state), Some(source));
     }
 }
