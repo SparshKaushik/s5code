@@ -40,6 +40,11 @@ pub fn stash(s: &mut App) {
         }
         return;
     };
+    // Clearing the draft would drop an import still landing in it (pendingDraftWork).
+    if super::imports::pending(s, &super::active_key(s)) {
+        crate::shell::palette::toast(s, "Still bringing attached context into this message.", Some("Stash again once its chip resolves."));
+        return;
+    }
     // Stashed files keep their paths, so one already gone could never come back.
     if d.attachments.iter().any(|p| attachments::needs_reattach(p)) {
         crate::shell::palette::toast(s, "Attach dropped files again or remove them before stashing", None);
