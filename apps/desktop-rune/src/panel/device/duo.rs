@@ -124,7 +124,7 @@ impl Framing {
         [(min[0] + max[0]) / 2., (min[1] + max[1]) / 2., (size * 0.565 + max[2]).max(1.)]
     }
 
-    pub fn step(&mut self, target: Vec3, now: f64, hold: bool) -> bool {
+    pub fn step(&mut self, target: Vec3, now: f64, hold: bool, immediate: bool) -> bool {
         let spring = self.spring.get_or_insert(FramingSpring {
             position: target,
             velocity: [0.; 3],
@@ -138,7 +138,7 @@ impl Framing {
         let before = spring.position;
         if hold {
             self.moving = false;
-        } else if dt > 0.5 {
+        } else if immediate || dt > 0.5 {
             (spring.position, spring.velocity, self.moving) = (target, [0.; 3], false);
         } else {
             const OMEGA: f32 = 14.;
@@ -221,6 +221,8 @@ pub struct DuoView {
     pub pivot: Vec3,
     pub framing: Framing,
     pub aspect: std::cell::Cell<Option<f32>>,
+    pub reduced_motion: std::cell::Cell<bool>,
+    framed_aspect: Option<f32>,
     pivot_goal: Option<(f32, RestFace, Vec3)>,
     pivot_at: Option<f64>,
     pinch: Option<Option<f64>>,
@@ -414,6 +416,10 @@ impl DuoView {
         if !self.moving() {
             return false;
         }
+        if self.reduced_motion.get() {
+            self.angle = self.target;
+            return true;
+        }
         let amount = 1. - (-14. * if seconds > 0. { seconds } else { 0.016 }).exp();
         self.angle += (self.target - self.angle) * amount;
         if (self.angle - self.target).abs() <= 0.01 {
@@ -424,6 +430,14 @@ impl DuoView {
 
     pub fn moving(&self) -> bool {
         (self.angle - self.target).abs() > 0.01
+    }
+
+    pub fn accepts_touch(&self) -> bool {
+        !self.moving()
+            && self.pivot_goal.is_none_or(|(_, _, target)| self.pivot == target)
+            && !self.pinching()
+            && self.requested_panel.is_none()
+            && !self.requested_orientation
     }
 
     pub fn frame(&mut self, model: &Model, rotation: Quat, held: bool, now: f64) -> (bool, bool) {
@@ -438,7 +452,8 @@ impl DuoView {
         if previous_goal.is_some_and(|(_, _, previous)| previous == self.pivot && previous != target) {
             elapsed = elapsed.min(0.016);
         }
-        if previous_goal.is_none() {
+        let reduced_motion = self.reduced_motion.get();
+        if previous_goal.is_none() || reduced_motion {
             self.pivot = target;
         } else {
             let amount = 1. - (-14. * elapsed).exp();
@@ -449,7 +464,8 @@ impl DuoView {
         if let Some(aspect) = self.aspect.get() {
             let world = super::model::world_at(rotation, self.pivot);
             let bounds = super::model::bounds_in(model.posed_bounds(&model.parts(self.angle)), &world);
-            changed |= self.framing.step(Framing::fit(bounds, aspect), now, held);
+            let resized = self.framed_aspect.replace(aspect) != Some(aspect);
+            changed |= self.framing.step(Framing::fit(bounds, aspect), now, held, resized || reduced_motion);
         }
         (changed, self.pivot != target || self.framing.moving)
     }
@@ -551,7 +567,7 @@ mod tests {
     #[test]
     fn a_duo_face_changes_pivot_and_the_camera_springs_without_clipping() {
         let model = super::super::model::model("iphone-duo", true, || {}).unwrap();
-        let mut view = DuoView { angle: 110., ..DuoView::default() };
+        let mut view = DuoView { angle: 110., target: 110., ..DuoView::default() };
         view.aspect.set(Some(0.9));
         let now = 0.;
         view.frame(&model, motion::IDENTITY, false, now);
@@ -561,24 +577,36 @@ mod tests {
         assert_ne!(from, goal);
         let (_, moving) = view.frame(&model, motion::IDENTITY, false, now + 16.);
         assert!(moving && distance(view.pivot, goal) < distance(from, goal) && view.pivot != goal);
+        assert!(!view.accepts_touch(), "screen input waits for the pivot to settle");
         for step in 2..=120 { view.frame(&model, motion::IDENTITY, false, f64::from(step * 16)); }
         assert_eq!(view.pivot, goal);
+        view.aspect.set(Some(1.3));
+        let (_, moving) = view.frame(&model, motion::IDENTITY, false, 1_936.);
+        assert!(!moving, "a new viewport is framed immediately");
+        assert!(view.accepts_touch());
+        view.reduced_motion.set(true);
+        view.target = 140.;
+        view.rest_face = RestFace::Inside;
+        assert!(view.ease(1_952.));
+        let (_, moving) = view.frame(&model, motion::IDENTITY, false, 1_952.);
+        assert_eq!(view.pivot, rest_pivot(&model, 140., RestFace::Inside));
+        assert!(!moving && view.angle == view.target);
 
         let mut framing = Framing::default();
         let base = ([-1., -1., -0.5], [1., 1., 0.5]);
         let wider = ([-2., -1., -0.5], [4., 1., 0.5]);
-        framing.step(Framing::fit(base, 1.), 0., false);
+        framing.step(Framing::fit(base, 1.), 0., false, false);
         let target = Framing::fit(wider, 1.);
-        assert!(!framing.step(target, 16., false), "a new target only affects subsequent frames");
+        assert!(!framing.step(target, 16., false, false), "a new target only affects subsequent frames");
         assert!(framing.moving);
-        assert!(framing.step(target, 32., false));
+        assert!(framing.step(target, 32., false, false));
         let eye = framing.eye(wider, 1.);
         assert!(eye[0] > 0. && eye[0] < 1.);
         assert!(eye[2] > target[2], "the eye clears the right edge as it catches up");
-        assert!(!framing.step(target, 48., true));
+        assert!(!framing.step(target, 48., true, false));
         assert!(!framing.moving);
-        assert!(!framing.step(target, 2_000., false), "time spent touching does not advance the spring");
-        assert!(framing.step(target, 2_016., false));
+        assert!(!framing.step(target, 2_000., false, false), "time spent touching does not advance the spring");
+        assert!(framing.step(target, 2_016., false, false));
     }
 
     #[test]
@@ -604,7 +632,9 @@ mod tests {
         let mut view = DuoView::default();
         let open = screen(3, 180., None, "landscape_left");
         view.screen(&open, motion::IDENTITY, &none);
+        assert!(view.accepts_touch());
         assert_eq!(view.request(&cover[0], &open, 0.), Some(json!({"control": "physical", "value": "facedown"})));
+        assert!(!view.accepts_touch());
         assert_eq!(view.request(&cover[1], &open, 1.), None);
         assert!(!view.expire(HANDOFF_MS - 1.) && view.expire(HANDOFF_MS));
         assert_eq!(view.request(&inner[0], &open, 0.), Some(json!({"control": "orientation", "value": inner[0].orientation})));

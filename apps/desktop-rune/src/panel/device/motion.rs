@@ -420,6 +420,18 @@ impl Motion {
         !self.held && (self.spring.is_some() || self.spin.is_some() || (self.drag.is_some() && (angle_to(self.rotation, self.target) > 0.0005 || length(self.velocity) > 0.005)))
     }
 
+    pub fn settle(&mut self) -> bool {
+        if self.held {
+            return false;
+        }
+        let changed = self.rotation != self.target;
+        self.rotation = self.target;
+        self.velocity = [0.; 3];
+        self.spring = None;
+        self.spin = None;
+        changed
+    }
+
     /// Turns to `next` on the release spring, or at once.
     pub fn set_pose(&mut self, next: Quat, now: f64, immediate: bool) {
         self.advance(now);

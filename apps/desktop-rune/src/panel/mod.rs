@@ -1398,7 +1398,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         Some(Surface::Files) => files::view(app, t, cx.layout_with("file-editor", |r| r[2]), cx.layout_with("file-image-viewport", |r| [r[2], r[3]])),
         Some(Surface::Tab(id)) => tabs::view(app, cx, t, id, width, overlays),
         Some(Surface::PullRequests) => pull_requests::view(app, t, overlays),
-        Some(Surface::Device) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), overlays),
+        Some(Surface::Device) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), cx.is_reduced_motion(), overlays),
         Some(Surface::Terminal) => col()
             .grow(1.)
             .min_h(0.)
