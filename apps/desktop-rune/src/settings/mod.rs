@@ -133,6 +133,7 @@ pub struct Ui {
     pub edits: HashMap<String, TextEdit>,
     pub optimistic_settings: Option<Value>,
     pub pending: HashMap<u64, String>,
+    project_metadata: HashMap<u64, projects::MetadataWrite>,
     pub error: Option<String>,
     /// Open `AdvancedSettings` folds by page; like web's per-fold state, leaving a page closes them.
     pub advanced: std::collections::HashSet<String>,
@@ -675,7 +676,10 @@ pub fn poll(s: &mut App) -> bool {
         if let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) {
             let method = s.ui.settings.pending.remove(&id).unwrap();
             let provider_upsert = s.ui.settings.providers_ui.upserts.remove(&id);
-            if browser_profiles::answered(s, id, reply.is_ok()) || keybindings::answered(s, id, &method, &reply) {
+            if browser_profiles::answered(s, id, reply.is_ok())
+                || keybindings::answered(s, id, &method, &reply)
+                || projects::metadata_answered(s, id, &reply)
+            {
                 changed = true;
                 continue;
             }
