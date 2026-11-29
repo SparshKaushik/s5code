@@ -1903,7 +1903,7 @@ pub fn view(s: &App, cx: &mut rune::Cx<App>, t: &T, overlays: &mut Vec<El>) -> E
     if u.selected.is_some() && u.maximized {
         return main.child(super::pr_tabs::panel(s, cx, t, overlays));
     }
-    let header = top_bar(s, t, overlays);
+    let header = top_bar(s, t, u.selected.is_none() && !crate::panel::owns_title_bar(s, cx), overlays);
     let marker = el().key(CONDENSE_MARKER).w_full().h(1.0);
     let mut content = col().w_full().max_w(1152.0).px(24.0).pt(24.0).pb(48.0).gap(16.0).child(col().w_full().child(toolbar(s, t, toolbar_inline(cx), overlays)).child(marker));
     match (&u.result, &u.error) {
@@ -2102,10 +2102,10 @@ fn compact_menu(t: &T, name: &'static str, label: &str, current: String, open: b
 /// PullRequestsColumn's header: the title, and once the toolbar has scrolled away the scope's
 /// menus in its place (State, Involvement, and Host when there is a choice), the search behind
 /// its button and a compact Refresh.
-fn top_bar(s: &App, t: &T, overlays: &mut Vec<El>) -> El {
+fn top_bar(s: &App, t: &T, meets_overlay: bool, overlays: &mut Vec<El>) -> El {
     let u = &s.ui.pages.pull_requests;
     let title = || text("Pull requests").font(theme::SM_MEDIUM).color(t.c.foreground).truncate().shrink().min_w(0.0);
-    let bar = row().key("pr-header").w_full().h(layout::TOPBAR_H).shrink().px(20.0).gap(8.0).center_y().window_drag();
+    let bar = row().key("pr-header").w_full().h(layout::TOPBAR_H).shrink().pl(20.0).pr(crate::desktop::caption::bar_pr(s, 20.0, meets_overlay)).gap(8.0).center_y().window_drag();
     let panel = (u.selected.is_none() && supported(s)).then(|| panel_control(s, t));
     let crumbs = |label: &str| row().role("navigation").label(label).gap(12.0).center_y().shrink().min_w(0.0);
     if !u.condensed {

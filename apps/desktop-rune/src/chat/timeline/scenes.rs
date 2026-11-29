@@ -223,6 +223,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-tool-live", tool_live),
     ("timeline-thinking", thinking),
     ("timeline-tool-inspector", tool_inspector),
+    ("timeline-tool-output-image", tool_output_image),
     ("timeline-link-chips", link_chips),
     ("chat-server-update-running", server_update_running),
     ("chat-server-update-failed", server_update_failed),
@@ -288,6 +289,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-mermaid-expanded", mermaid_expanded),
     ("timeline-video-fallback", video_fallback),
     ("timeline-video-playable", video_playable),
+    ("timeline-video-attachment", video_attachment),
     ("timeline-video-high-profile", video_high_profile),
     ("timeline-stopped-replies", stopped_replies),
     ("timeline-html-render", html_render),
@@ -1025,6 +1027,27 @@ fn thinking(app: &mut App) {
 fn tool_inspector(app: &mut App) {
     tool_group_open(app);
     app.ui.chat.timeline.expanded.extend(["scene-tool-test".to_owned(), "scene-tool-mcp".to_owned(), "scene-tool-search".to_owned()]);
+}
+/// The MCP call's output carries a screenshot (ToolOutputImages), shown under its open row.
+fn tool_output_image(app: &mut App) {
+    tool_group_open(app);
+    let Route::Thread(id) = app.route.clone() else { return };
+    if let crate::data::Source::Fixture(state) = &mut app.src
+        && let Some(list) = state.thread_views.get_mut(&id).and_then(|v| v.projection["visibleTurnItems"].as_array_mut())
+        && let Some(row) = list.iter_mut().find(|r| r["item"]["id"] == "scene-tool-mcp")
+    {
+        row["item"]["threadId"] = serde_json::json!(id);
+        row["item"]["output"] = serde_json::json!([{"type": "text", "text": "Captured the settings page."}, {"type": "image", "mimeType": "image/png"}]);
+    }
+    app.ui.chat.timeline.expanded.insert("scene-tool-mcp".to_owned());
+    super::media::scene_linked(app, "tool-image:scene-tool-mcp:0", "Tool output image", super::media::Kind::Image, false);
+}
+/// A sent video: a still with a play badge that opens the lightbox (UserVideoAttachment).
+fn video_attachment(app: &mut App) {
+    showcase(app);
+    push_visible(app, vec![serde_json::json!({"id": "scene-video-sent", "type": "user_message", "text": "Here's the bug on video.", "createdAt": "2026-01-01T00:00:00Z",
+        "attachments": [{"type": "video", "id": "scene-video-attachment", "name": "bug.mov", "mimeType": "video/quicktime", "sizeBytes": 2_400_000}]})]);
+    super::media::scene_ready(app, "scene-video-attachment", "bug.mov");
 }
 fn server_update_running(app: &mut App) {
     use crate::chat::server_update::{Stage, Status, show};

@@ -390,10 +390,10 @@ impl Server {
     }
 
     /// Whether a datagram from `origin` is this server's.
-    fn sent(&self, id: usize, origin: Origin) -> bool {
+    fn sent(&self, origin: Origin) -> bool {
         match origin {
             Origin::Udp(from) => !self.link.reliable() && from == self.relay.server,
-            Origin::Relay(i) => i == id,
+            Origin::Relay(from) => self.link.reliable() && from == self.relay.server,
         }
     }
 }
@@ -401,42 +401,56 @@ impl Server {
 struct Gathered {
     candidates: Vec<Candidate>,
     complete: bool,
-    /// Every TURN server, by its `Origin::Relay` index; those allocated carry the relayed traffic.
+    /// Every TURN server reached; those allocated carry the relayed traffic.
     servers: Vec<Server>,
 }
 
+/// Runs `f` on every item at once, results in order: TURN streams connect side by side, so one slow
+/// server doesn't spend the others' share of the deadline.
+fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|scope| {
+        let f = &f;
+        let handles: Vec<_> = items.iter().map(|item| scope.spawn(move || f(item))).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
+}
+
 fn gather(net: &Net, settings: &Settings, deadline: Duration, stop: &dyn Fn() -> bool) -> Gathered {
+    // Web's deadline bounds the whole offer, TURN connections included.
+    let until = Instant::now() + deadline;
     let mut stuns: Vec<SocketAddr> = vec![];
-    let mut servers: Vec<Server> = vec![];
+    let mut turns: Vec<(SocketAddr, Via, String, &str, &str)> = vec![];
     for server in &settings.servers {
         for url in server.urls.iter().filter_map(|u| ice_url(u)) {
             match url {
                 IceUrl::Stun(address) => stuns.extend(resolve(&address)),
                 IceUrl::Turn(address, via) => {
                     let (Some(at), Some(username), Some(password)) = (resolve(&address), server.username.as_deref(), server.credential.as_deref()) else { continue };
-                    let name = address.rsplit_once(':').map_or(address.as_str(), |(host, _)| host).trim_matches(['[', ']']);
-                    let link = match via {
-                        Via::Udp => Some(Link::Udp),
-                        Via::Tcp => net.connect(servers.len(), at, None),
-                        Via::Tls => net.connect(servers.len(), at, Some(name)),
-                    };
-                    if let Some(link) = link {
-                        servers.push(Server { relay: turn::Relay::new(at, username, password).0, link });
-                    }
+                    let name = address.rsplit_once(':').map_or(address.as_str(), |(host, _)| host).trim_matches(['[', ']']).to_owned();
+                    turns.push((at, via, name, username, password));
                 }
             }
         }
+    }
+    let mut asked: Vec<([u8; 12], SocketAddr)> = stuns.iter().map(|to| (random::<12>(), *to)).collect();
+    for (tid, to) in &asked {
+        net.send(*to, &stun::binding(tid));
+    }
+    let connector = net.connector();
+    let links = in_parallel(&turns, |(at, via, name, ..)| match via {
+        Via::Udp => Some(Link::Udp),
+        Via::Tcp => connector.connect(*at, None, until),
+        Via::Tls => connector.connect(*at, Some(name.as_str()), until),
+    });
+    let mut servers: Vec<Server> = turns.iter().zip(links).filter_map(|((at, _, _, username, password), link)| Some(Server { relay: turn::Relay::new(*at, username, password).0, link: link? })).collect();
+    for server in &servers {
+        server.deliver(net, server.relay.unanswered());
     }
     let mut candidates = vec![];
     if !settings.relay {
         candidates.extend(host_ips(&interfaces()).into_iter().filter_map(|ip| Candidate::host(SocketAddr::new(ip, net.port(ip)?), "udp").ok()));
     }
-    let mut asked: Vec<([u8; 12], SocketAddr)> = stuns.iter().map(|to| (random::<12>(), *to)).collect();
-    for server in servers.iter().filter(|s| s.link.reliable()) {
-        server.deliver(net, server.relay.unanswered());
-    }
-    let until = Instant::now() + deadline;
-    let mut resend = Instant::now();
+    let mut resend = Instant::now() + STUN_RESEND;
     while (!asked.is_empty() || servers.iter().any(|s| !s.relay.settled())) && !stop() {
         let now = Instant::now();
         if now >= until {
@@ -457,7 +471,7 @@ fn gather(net: &Net, settings: &Settings, deadline: Duration, stop: &dyn Fn() ->
             Origin::Relay(_) => None,
         };
         let Some((at, from, mapped)) = binding else {
-            if let Some((_, server)) = servers.iter_mut().enumerate().find(|(id, s)| s.sent(*id, origin)) {
+            if let Some(server) = servers.iter_mut().find(|s| s.sent(origin)) {
                 let mut out = vec![];
                 server.relay.handle(&data, Instant::now(), &mut out);
                 server.deliver(net, out);
@@ -626,7 +640,7 @@ fn pump(peer: &mut Peer, net: &Net, servers: &mut [Server], sink: &Sink, deadlin
             peer.tick(Instant::now());
             continue;
         };
-        if let Some((_, server)) = servers.iter_mut().enumerate().find(|(id, s)| s.sent(*id, origin)) {
+        if let Some(server) = servers.iter_mut().find(|s| s.sent(origin)) {
             let relayed = server.relay.relayed;
             if let Some((from, payload)) = server.relay.handle(&data, Instant::now(), &mut out)
                 && let Some(relayed) = relayed
@@ -699,6 +713,17 @@ mod tests {
         let id = session_id();
         assert_eq!(id.len(), 36);
         assert_eq!(id.matches('-').count(), 4);
+    }
+
+    #[test]
+    fn turn_streams_connect_side_by_side_and_keep_their_order() {
+        // Every call waits for all three: one at a time, the first would never return.
+        let all = std::sync::Barrier::new(3);
+        let connected = in_parallel(&[1, 2, 3], |n| {
+            all.wait();
+            n * 10
+        });
+        assert_eq!(connected, vec![10, 20, 30]);
     }
 
     #[test]

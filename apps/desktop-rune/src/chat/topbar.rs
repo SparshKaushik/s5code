@@ -406,7 +406,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .w_full()
         .h(layout::TOPBAR_H)
         .pl(20.0)
-        .pr(13.0)
+        .pr(crate::desktop::caption::bar_pr(s, 13.0, !crate::panel::owns_title_bar(s, cx)))
         .gap(12.0)
         .center_y()
         .window_drag()

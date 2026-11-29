@@ -117,7 +117,7 @@ pub fn view(s: &App, t: &T, thread: &str, divided: bool) -> Option<El> {
             .center_y()
             .role("button")
             .label(label.clone())
-            .help("Open in the browser panel.")
+            .help(format!("Open in the browser panel. {} for your browser.", if cfg!(target_os = "macos") { "⌘-click" } else { "Ctrl-click" }))
             .child(icon(&icons::GLOBE, 16.0).color(muted))
             .child(
                 col()
@@ -128,7 +128,14 @@ pub fn view(s: &App, t: &T, thread: &str, divided: bool) -> Option<El> {
                     .child(text(label.clone()).font(theme::SM_MEDIUM.lh(16.0)).color(t.c.foreground.alpha_mul(0.85)).truncate())
                     .child(text(detail).font(theme::TEXT_2XS).color(muted).truncate()),
             );
-        open = if can_open { open.cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::panel::open_preview(s, &url)) } else { open.opacity(0.64) };
+        open = if can_open { open.cursor(Cursor::Pointer).on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
+                let mods = tx.mods();
+                if !(mods.cmd || mods.ctrl) {
+                    crate::panel::open_preview(s, &url);
+                } else if let Err(e) = tx.open_url(&url) {
+                    crate::shell::palette::toast(s, "Unable to open link", Some(&e.to_string()));
+                }
+            }) } else { open.opacity(0.64) };
         let mut line = row().key(format!("details-server-row-{key}")).w_full().center_y().radius(theme::layout::CONTROL_RADIUS).hover(t.c.accent).hover_group().child(open);
         if let (true, Some(pid)) = (can_stop, pid) {
             let busy = stopping == Some(key.as_str());

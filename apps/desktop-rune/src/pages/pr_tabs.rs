@@ -414,7 +414,7 @@ fn strip(s: &App, cx: &mut rune::Cx<App>, t: &T) -> El {
         .h(layout::TOPBAR_H)
         .shrink()
         .pl(8.0)
-        .pr(12.0)
+        .pr(crate::desktop::caption::bar_pr(s, 12.0, true))
         .gap(4.0)
         .center_y()
         .window_drag()

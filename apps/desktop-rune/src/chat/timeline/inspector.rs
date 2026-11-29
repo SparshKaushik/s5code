@@ -240,6 +240,35 @@ enum Section {
     Error(String),
     /// An answered question (QuestionAnswerHistory): the question, then its answer indented.
     Answer(String, String),
+    /// The output's images as asset resources (turnItemOutputImages).
+    Images(Vec<Value>),
+}
+
+const MAX_OUTPUT_IMAGES: usize = 8;
+
+/// readToolOutputImage: an MCP `{type, mimeType}` or Anthropic `{type, source}` image block in a
+/// type a provider takes.
+fn output_image(block: &Value) -> bool {
+    let source = &block["source"];
+    if block["type"] != "image" || (source.is_object() && source["type"] != "base64") {
+        return false;
+    }
+    let mime = if source.is_object() { &source["media_type"] } else { &block["mimeType"] };
+    mime.as_str().is_some_and(|m| ["image/gif", "image/jpeg", "image/png", "image/webp"].contains(&m.to_ascii_lowercase().as_str()))
+}
+
+/// How many images a tool's output holds, in asset-index order (toolOutputImageBlocks).
+fn output_images(output: &Value) -> usize {
+    let blocks: Vec<&Value> = match output {
+        Value::Array(list) => list.iter().collect(),
+        Value::Object(o) if o.get("content").is_some_and(Value::is_array) => output["content"].as_array().into_iter().flatten().collect(),
+        other => vec![other],
+    };
+    blocks.into_iter().filter(|b| output_image(b)).take(MAX_OUTPUT_IMAGES).count()
+}
+
+fn image_key(item: &str, index: usize) -> String {
+    format!("tool-image:{item}:{index}")
 }
 
 /// `getQuestionAnswerText`: strings, lists joined by commas, and `{answers}` records.
@@ -405,6 +434,12 @@ fn sections(item: &Value, fetched: Option<&Value>, root: Option<&str>) -> Vec<Se
             }
         }
         "dynamic_tool" => {
+            let thread = Some(s(full, "threadId")).filter(|t| !t.is_empty()).unwrap_or(s(item, "threadId"));
+            let images = if full["outputOmitted"] == true || thread.is_empty() { 0 } else { output_images(&full["output"]) };
+            if images > 0 {
+                let id = s(item, "id");
+                out.push(Section::Images((0..images).map(|index| json!({"_tag": "tool-output-image", "threadId": thread, "itemId": id, "index": index})).collect()));
+            }
             if let Some(args) = tool_call_lines(&full["input"]) {
                 out.push(Section::Code("Input", cap(&args)));
             }
@@ -519,8 +554,11 @@ pub fn view(app: &App, item: &Value, t: &T) -> Option<El> {
     let copied = app.ui.chat.timeline.copied.as_ref().is_some_and(|(c, _)| super::copied(app, c));
     let colors = format!("{:?}", (t.c.foreground, t.c.muted_foreground, t.c.destructive, t.dark));
     let streamed = stream.map(|st| (st.revision, st.watching));
-    let version = (s(item, "updatedAt"), s(item, "status"), loaded.map(|(r, result)| (r.clone(), result.is_ok())), pending, copied, colors, root.clone(), streamed);
     let mut sections = sections(item, fetched, root.as_deref());
+    let images = sections.iter().find_map(|x| if let Section::Images(list) = x { Some(list.len()) } else { None }).unwrap_or(0);
+    let gallery: Vec<String> = (0..images).map(|i| image_key(id, i)).collect();
+    let settled = gallery.iter().filter(|k| super::media::settled(app, k)).count();
+    let version = (s(item, "updatedAt"), s(item, "status"), loaded.map(|(r, result)| (r.clone(), result.is_ok())), pending, copied, colors, root.clone(), streamed, settled);
     if stream.is_some() {
         sections.retain(|x| !matches!(x, Section::Code("Output", _) | Section::Note(_)));
     }
@@ -537,6 +575,10 @@ pub fn view(app: &App, item: &Value, t: &T) -> Option<El> {
                 Section::Code(label, body) => code(app, format!("inspect-{id}-{index}"), label, body, t),
                 Section::Note(line) => text(line).font(theme::TEXT_XS).color(t.c.muted_foreground).selectable(true).wrap_anywhere(),
                 Section::Error(line) => text(line).font(theme::TEXT_XS).color(t.c.destructive),
+                Section::Images(resources) => col()
+                    .w_full()
+                    .gap(6.0)
+                    .children(resources.iter().enumerate().map(|(i, resource)| super::media::tool_image(app, &gallery[i], resource, &gallery, t))),
                 Section::Answer(question, answer) => col()
                     .w_full()
                     .gap(4.0)
@@ -898,6 +940,19 @@ mod ansi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_output_images_count_supported_blocks_in_asset_order() {
+        let mcp = json!({"content": [{"type": "text", "text": "hi"}, {"type": "image", "mimeType": "image/PNG"}, {"type": "image", "mimeType": "image/svg+xml"}]});
+        assert_eq!(output_images(&mcp), 1, "FAILED: only types a provider takes");
+        let anthropic = json!([{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "x"}}, {"type": "image", "source": {"type": "url", "url": "u"}}]);
+        assert_eq!(output_images(&anthropic), 1, "FAILED: only inline base64 sources");
+        assert_eq!(output_images(&json!(vec![json!({"type": "image", "mimeType": "image/webp"}); 12])), MAX_OUTPUT_IMAGES);
+        let item = json!({"type": "dynamic_tool", "id": "i1", "threadId": "t1", "output": mcp});
+        assert_eq!(sections(&item, None, None)[0], Section::Images(vec![json!({"_tag": "tool-output-image", "threadId": "t1", "itemId": "i1", "index": 0})]));
+        let omitted = json!({"type": "dynamic_tool", "id": "i1", "threadId": "t1", "outputOmitted": true, "output": [{"type": "image", "mimeType": "image/png"}]});
+        assert!(!sections(&omitted, None, None).iter().any(|x| matches!(x, Section::Images(_))));
+    }
 
     #[test]
     fn answered_questions_pair_each_question_with_its_answer() {

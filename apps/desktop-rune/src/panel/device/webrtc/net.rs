@@ -6,19 +6,18 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::turn;
 
 /// How often a reader thread looks up to see whether the feed let go.
 const POLL: Duration = Duration::from_millis(100);
-const CONNECT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Origin {
     Udp(SocketAddr),
-    /// A TURN server's stream, by its index in the feed's servers.
-    Relay(usize),
+    /// A TURN server's TCP or TLS stream, by the server's address.
+    Relay(SocketAddr),
 }
 
 type Inbox = (Origin, Vec<u8>);
@@ -63,10 +62,32 @@ impl Net {
         self.inbox.recv_timeout(timeout).ok()
     }
 
+    /// What opens TURN streams into this inbox, from any thread.
+    pub fn connector(&self) -> Connector {
+        Connector { tx: self.tx.clone(), closed: self.closed.clone() }
+    }
+}
+
+impl Drop for Net {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+pub struct Connector {
+    tx: Sender<Inbox>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Connector {
     /// A TURN server's TCP stream, wrapped in TLS for `turns:` (`tls` is the name it presents),
-    /// its messages read into the inbox as `Origin::Relay(id)`.
-    pub fn connect(&self, id: usize, server: SocketAddr, tls: Option<&str>) -> Option<Link> {
-        let stream = TcpStream::connect_timeout(&server, CONNECT).ok()?;
+    /// its messages read into the inbox as `Origin::Relay(server)`. Nothing is tried past `until`.
+    pub fn connect(&self, server: SocketAddr, tls: Option<&str>, until: Instant) -> Option<Link> {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let stream = TcpStream::connect_timeout(&server, left).ok()?;
         let _ = stream.set_nodelay(true);
         let reader = stream.try_clone().ok()?;
         let writer = match tls {
@@ -81,14 +102,8 @@ impl Net {
         };
         let writer = Arc::new(Mutex::new(writer));
         let (shared, tx, closed) = (writer.clone(), self.tx.clone(), self.closed.clone());
-        std::thread::spawn(move || read_stream(id, reader, &shared, &tx, &closed));
+        std::thread::spawn(move || read_stream(server, reader, &shared, &tx, &closed));
         Some(Link::Stream(writer))
-    }
-}
-
-impl Drop for Net {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Relaxed);
     }
 }
 
@@ -162,7 +177,7 @@ impl Link {
 }
 
 /// Reads a TURN stream, decrypting TLS under the writer's lock, and passes each message on.
-fn read_stream(id: usize, mut reader: TcpStream, writer: &Mutex<Writer>, tx: &Sender<Inbox>, closed: &AtomicBool) {
+fn read_stream(server: SocketAddr, mut reader: TcpStream, writer: &Mutex<Writer>, tx: &Sender<Inbox>, closed: &AtomicBool) {
     let _ = reader.set_read_timeout(Some(POLL));
     let (mut raw, mut buf) = (vec![0u8; 16 * 1024], vec![]);
     while !closed.load(Ordering::Relaxed) {
@@ -190,9 +205,24 @@ fn read_stream(id: usize, mut reader: TcpStream, writer: &Mutex<Writer>, tx: &Se
             }
         }
         for frame in turn::frames(&mut buf) {
-            if tx.send((Origin::Relay(id), frame)).is_err() {
+            if tx.send((Origin::Relay(server), frame)).is_err() {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_connects_only_inside_the_deadline() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let server = listener.local_addr().unwrap();
+        let net = Net::open().unwrap();
+        let connector = net.connector();
+        assert!(connector.connect(server, None, Instant::now()).is_none(), "no time left, nothing tried");
+        assert!(connector.connect(server, None, Instant::now() + Duration::from_secs(5)).is_some_and(|link| link.reliable()));
     }
 }
