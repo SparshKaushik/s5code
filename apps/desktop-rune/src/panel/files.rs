@@ -1805,6 +1805,12 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
     surface.child(body)
 }
 
+/// The widest row's label, the icon and indicator beside it and the menu's padding, at least 200.
+fn crumb_menu_width(labels: &[String]) -> f32 {
+    let widest = labels.iter().map(|label| rune::text::measure(label, &[], theme::TEXT_SM, None).0.ceil()).fold(0., f32::max);
+    (widest + 76.).clamp(200., 480.)
+}
+
 /// `BreadcrumbMenuContent`: the crumb's folder, browsable down and back up to it.
 fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
     use kit::{MenuEntry, MenuItem};
@@ -1819,8 +1825,11 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
     };
     let item = |item: MenuItem| MenuEntry::item(item.on_key(go_back.clone()));
     let mut entries = vec![];
+    // Web's menu sizes to its rows; each label goes here as it is added.
+    let mut labels: Vec<String> = vec![];
     if let Some(parent) = back {
         let label = if parent.is_empty() { project_name(app) } else { name(&parent).to_owned() };
+        labels.push(format!("Back to {label}"));
         entries.push(item(MenuItem::new(format!("Back to {label}")).icon(&icons::ARROW_LEFT).on_select(move |s: &mut App| crumb_menu_dir(s, parent.clone()))));
         entries.push(MenuEntry::Separator);
     }
@@ -1833,6 +1842,13 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
         item(MenuItem::new(label).icon(&icons::REFRESH_CW).on_select(move |s: &mut App| load(s, dir.clone())))
     };
     let note = |label: &str| item(MenuItem::new(label).disabled(true));
+    let state = match data {
+        None if loading => Some("Loading folder\u{2026}"),
+        None if failed => Some("Retry loading folder"),
+        None if !partial => Some("This folder is no longer available."),
+        _ => None,
+    };
+    labels.extend(state.map(str::to_owned));
     match data {
         None if loading => entries.push(item(MenuItem::new("Loading folder\u{2026}").leading(kit::Spinner::new().size("sm").tone("muted").build(&kit::theme(t))).disabled(true))),
         None if failed => entries.push(retry("Retry loading folder")),
@@ -1840,8 +1856,11 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
         _ => {
             let children = crumb_children(data.map_or(&[][..], Vec::as_slice), &dir);
             if children.is_empty() {
-                entries.push(note(if partial { "No entries from this folder are available in the partial workspace index." } else { "This folder is empty." }));
+                let label = if partial { "No entries from this folder are available in the partial workspace index." } else { "This folder is empty." };
+                labels.push(label.to_owned());
+                entries.push(note(label));
             }
+            labels.extend(children.iter().map(|c| c.label.clone()));
             for child in children {
                 let glyph = if child.dir { icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground) } else { crate::panel::diff::file_icon(&child.path, 14., t.dark) };
                 let path = child.path.clone();
@@ -1858,17 +1877,19 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
         }
     }
     if failed && data.is_some() {
+        labels.push("Refresh failed. Retry".to_owned());
         entries.push(MenuEntry::Separator);
         entries.push(retry("Refresh failed. Retry"));
     }
     if partial {
+        labels.push("Some workspace entries are not shown.".to_owned());
         entries.push(MenuEntry::Separator);
         entries.push(note("Some workspace entries are not shown."));
     }
     kit::Menu::new("files-crumb")
         .anchor(format!("files-crumb-menu-{root}"))
         .placement(kit::Placement::BottomStart)
-        .min_width(200.)
+        .min_width(crumb_menu_width(&labels))
         .entries(entries)
         .open(true)
         .on_close(|s: &mut App| s.ui.panel.files.crumb_menu = None)
