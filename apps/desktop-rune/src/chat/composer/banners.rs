@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use rune::{Color, El, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Cx, El, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
 use crate::data::{iso_ms, s};
@@ -60,6 +60,17 @@ pub struct State {
     pub(crate) feedback: HashMap<String, Vec<(String, FeedbackStatus)>>,
     /// `provider.uploadFeedback` in flight: the request, its thread and submission.
     uploads: Vec<(u64, String, String)>,
+    /// The open "Notice details" popover.
+    notice: Option<Notice>,
+}
+
+/// NoticeText's popover: the details button it hangs from, the whole text, and whether a press
+/// (not just the pointer resting there) opened it.
+#[derive(Clone, Debug, PartialEq)]
+struct Notice {
+    anchor: String,
+    text: String,
+    pinned: bool,
 }
 
 fn ui(s: &mut App) -> &mut State {
@@ -344,8 +355,80 @@ fn tinted(base: Color, tint: Color, amount: f32) -> Color {
     Color { r: mix(base.r, tint.r), g: mix(base.g, tint.g), b: mix(base.b, tint.b), a: base.a }
 }
 
+/// Whether `full` set in `font` is wider than the element `key` was laid out at, i.e. cut short.
+fn cut(cx: &Cx<App>, key: &str, full: &str, font: rune::TextStyle) -> bool {
+    let natural = rune::text::measure(full, &[], font, None).0;
+    cx.layout_with(key, move |r| overflows(natural, r[2])).unwrap_or(false)
+}
+
+/// A line `natural` points wide in a box `width` wide; half a point absorbs rounding.
+fn overflows(natural: f32, width: f32) -> bool {
+    natural > width + 0.5
+}
+
+/// NoticeText's details button: shown while its line is cut short, it opens the whole text in a
+/// popover, on hover (openOnHover) or pinned by a press.
+fn details_button(t: &T, anchor: String, label: String, full: String) -> El {
+    let (open, pin) = ((anchor.clone(), full.clone()), (anchor.clone(), full));
+    el().key(anchor)
+        .size(20.0, 20.0)
+        .center()
+        .radius(radius::SM)
+        .hover(t.c.accent)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label(label)
+        .child(icon(&icons::INFO, 12.0).color(t.c.muted_foreground))
+        .hover_delays(std::time::Duration::from_millis(300), std::time::Duration::from_millis(100))
+        .on_hover_change(move |s: &mut App, inside: bool, _: &mut Tx| hover_notice(s, &open.0, &open.1, inside))
+        .on_press(move |s: &mut App| press_notice(s, &pin.0, &pin.1))
+}
+
+fn hover_notice(s: &mut App, anchor: &str, text: &str, inside: bool) {
+    let notice = &mut ui(s).notice;
+    match notice {
+        Some(n) if n.pinned => {}
+        _ if inside => *notice = Some(Notice { anchor: anchor.to_owned(), text: text.to_owned(), pinned: false }),
+        Some(n) if n.anchor == anchor => *notice = None,
+        _ => {}
+    }
+}
+
+/// A press pins the popover open, or closes the one it pinned.
+fn press_notice(s: &mut App, anchor: &str, text: &str) {
+    let notice = &mut ui(s).notice;
+    *notice = match notice {
+        Some(n) if n.anchor == anchor && n.pinned => None,
+        _ => Some(Notice { anchor: anchor.to_owned(), text: text.to_owned(), pinned: true }),
+    };
+}
+
+/// The "Notice details" popover over its button, while that button is still drawn.
+pub fn notice_popover(s: &App, cx: &Cx<App>, t: &T) -> Option<El> {
+    let n = ui_ref(s).notice.as_ref()?;
+    cx.layout(&n.anchor)?;
+    let body = col()
+        .key("composer-notice-details")
+        .max_w(480.0)
+        .px(8.0)
+        .py(4.0)
+        .radius(radius::MD)
+        .fill(t.c.popover)
+        .border(1.0, t.c.border)
+        .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.32 } else { 0.08 }))
+        .role("dialog")
+        .label("Notice details")
+        .child(text(n.text.clone()).font(theme::TEXT_XS).color(t.c.foreground).wrap().selectable(true))
+        .anchored(n.anchor.clone(), rune::Side::Top, rune::Align::Center, 6.0);
+    Some(if n.pinned { body.modal(true, |s: &mut App| ui(s).notice = None) } else { body })
+}
+
+fn ui_ref(s: &App) -> &State {
+    &s.ui.chat.banners
+}
+
 /// NoticeCard: icon, title and description on one line, then the actions and dismiss.
-fn card(t: &T, item: Item, first: bool) -> El {
+fn card(cx: &Cx<App>, t: &T, item: Item, first: bool) -> El {
     let neutral = if t.dark { Color::WHITE.alpha(0.05) } else { Color::BLACK.alpha(0.08) };
     let base = if t.dark { t.c.surface_raised } else { t.c.card };
     let (outline, fill) = match item.variant {
@@ -354,15 +437,26 @@ fn card(t: &T, item: Item, first: bool) -> El {
         _ => (neutral, base),
     };
     let title = item.title;
-    let mut words = row()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(4.0)
-        .center_y()
-        .child(item.title_control.unwrap_or_else(|| text(title.clone()).font(theme::XS_MEDIUM).color(t.c.foreground).single_line().truncate().shrink().min_w(0.0).help_when_truncated(title)));
+    let mut words = row().grow(1.0).shrink().min_w(0.0).gap(4.0).center_y();
+    let at = format!("composer-banner:{}", item.id);
+    match item.title_control {
+        Some(control) => words = words.child(control),
+        None => {
+            let key = format!("{at}:title");
+            let line = text(title.clone()).key(key.clone()).font(theme::XS_MEDIUM).color(t.c.foreground).single_line().truncate().shrink().min_w(0.0);
+            words = words.child(line);
+            if cut(cx, &key, &title, theme::XS_MEDIUM) {
+                words = words.child(details_button(t, format!("{key}:details"), format!("Show full title: {title}"), title.clone()));
+            }
+        }
+    }
     if let Some(description) = item.description {
-        words = words.child(text(description.clone()).font(theme::TEXT_XS).color(t.c.muted_foreground).single_line().truncate().grow(1.0).shrink().min_w(0.0).help_when_truncated(description));
+        let key = format!("{at}:description");
+        let line = text(description.clone()).key(key.clone()).font(theme::TEXT_XS).color(t.c.muted_foreground).single_line().truncate().grow(1.0).shrink().min_w(0.0);
+        words = words.child(line);
+        if cut(cx, &key, &description, theme::TEXT_XS) {
+            words = words.child(details_button(t, format!("{key}:details"), format!("Show details: {title}"), description));
+        }
     }
     let icon_color = if item.environment && std::ptr::eq(item.icon, &icons::CIRCLE_ALERT) { t.c.error } else { t.c.muted_foreground };
     let mut head = row().w_full().min_h(28.0).gap(4.0).center_y().child(el().size(24.0, 24.0).center().child(icon(item.icon, 12.0).color(icon_color))).child(words);
@@ -381,9 +475,9 @@ fn card(t: &T, item: Item, first: bool) -> El {
 
 /// The stack above the composer, ending in `drawer` (an open question, the plan follow-up or
 /// the branch notice), each card tucked under the next.
-pub fn dock(app: &App, t: &T, drawer: Option<El>) -> Option<El> {
+pub fn dock(app: &App, cx: &Cx<App>, t: &T, drawer: Option<El>) -> Option<El> {
     let question = super::asking(app);
-    let mut cards: Vec<El> = shelf(items(app, t), question).into_iter().enumerate().map(|(n, item)| card(t, item, n == 0)).collect();
+    let mut cards: Vec<El> = shelf(items(app, t), question).into_iter().enumerate().map(|(n, item)| card(cx, t, item, n == 0)).collect();
     cards.extend(drawer);
     let last = cards.len().checked_sub(1)?;
     Some(col().key("composer-banner-stack").w_full().children(cards.into_iter().enumerate().map(|(n, c)| if n < last { c.mb(-OVERLAP) } else { c })))
@@ -399,6 +493,23 @@ mod tests {
         {
             f(config);
         }
+    }
+
+    #[test]
+    fn notice_details_open_on_hover_and_stay_once_pressed() {
+        assert!(overflows(120.0, 100.0) && !overflows(100.2, 100.0), "half a point of rounding is not a cut");
+        let mut s = App::new();
+        let open = |s: &App| ui_ref(s).notice.as_ref().map(|n| (n.anchor.clone(), n.pinned));
+        hover_notice(&mut s, "a", "All of it", true);
+        assert_eq!(open(&s), Some(("a".into(), false)));
+        hover_notice(&mut s, "a", "All of it", false);
+        assert_eq!(open(&s), None, "FAILED: leaving closes a hover");
+        press_notice(&mut s, "a", "All of it");
+        hover_notice(&mut s, "a", "All of it", false);
+        hover_notice(&mut s, "b", "Other", true);
+        assert_eq!(open(&s), Some(("a".into(), true)), "FAILED: a press keeps it open over other hovers");
+        press_notice(&mut s, "a", "All of it");
+        assert_eq!(open(&s), None, "FAILED: pressing again closes it");
     }
 
     #[test]

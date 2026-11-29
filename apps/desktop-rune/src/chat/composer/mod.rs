@@ -1246,6 +1246,24 @@ pub(crate) fn attached_threads(s: &App) -> Vec<Value> {
     draft(s).map(|d| outgoing(d).1).unwrap_or_default().into_iter().filter(|r| data::s(r, "kind") == "thread").collect()
 }
 
+/// ComposerThreadContextChip's tooltips: a thread this machine can't read is invalid, and one
+/// gone from this machine says so.
+fn thread_notes(s: &App, contexts: &[Value]) -> Vec<(String, &'static str, bool)> {
+    let Some(here) = crate::env::environment_id(s, &env_key(s)) else { return Vec::new() };
+    let linked = linked_environment_ids(s);
+    let threads = contexts.iter().filter(|r| data::s(r, "kind") == "thread");
+    threads
+        .filter_map(|r| {
+            let id = chips::pill_id(r);
+            if stranded(vec![r.clone()], &here, &linked).is_some() {
+                return Some((id, chips::UNREADABLE_THREAD, true));
+            }
+            let gone = data::s(r, "environmentId") == here && !s.state().threads.iter().chain(&s.state().archived).any(|t| data::s(t, "id") == data::s(r, "threadId"));
+            gone.then_some((id, chips::MISSING_THREAD, false))
+        })
+        .collect()
+}
+
 /// threadContextsOutsideEnvironment: the first attached thread on a machine `here` doesn't link to.
 fn stranded(threads: Vec<Value>, here: &str, linked: &[String]) -> Option<Value> {
     threads.into_iter().find(|t| {
@@ -2378,8 +2396,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
             .color(t.c.foreground)
             .placeholder(placeholder(s), t.c.placeholder)
             .pill_style({
-                let contexts = d.contexts.clone();
-                move |id| chips::pill_style(id, &contexts)
+                let (contexts, notes) = (d.contexts.clone(), thread_notes(s, &d.contexts));
+                move |id| chips::pill_style(id, &contexts, &notes)
             })
             .caret(t.c.foreground, t.c.primary.alpha_mul(0.3))
             .on_edit(move |s: &mut App| {
@@ -2473,7 +2491,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
         .or_else(|| crate::chat::details::mismatch_banner(s, t));
     // The panel `/usage-limits` opened, which the web lists ahead of the branch notice.
     let docked = usage_limits::banner(s, cx, t).or(docked);
-    let docked = banners::dock(s, t, docked);
+    let docked = banners::dock(s, cx, t, docked);
     // The stash tab rides the composer's right shoulder, beside anything docked there.
     let badge = stash::badge(s, t).filter(|_| !(s.ui.chat.composer.stash.open && owns(s)));
     match (docked, badge) {
@@ -2493,6 +2511,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
 pub fn overlays(s: &App, cx: &mut Cx<App>, t: &T) -> Vec<El> {
     let mut layers = if side_owner(s).is_some() { Vec::new() } else { overlay_layers(s, cx, t) };
     layers.extend(chips::citation_popover(s, t));
+    layers.extend(banners::notice_popover(s, cx, t));
     usage_limits::overlay(s, t, &mut layers);
     system_banners::overlays(s, t, &mut layers);
     layers
@@ -4070,6 +4089,18 @@ mod tests {
         let (text, contexts) = chips::outgoing(&d.edit, &d.contexts);
         assert_eq!(text, format!("draft\n\n{sent}"));
         assert_eq!(contexts.len(), 1);
+    }
+
+    #[test]
+    fn thread_chips_say_when_this_machine_cant_read_them_or_they_are_gone() {
+        let mut s = App::new();
+        on_replay_showcase(&mut s);
+        let own = s.state().config.as_ref().map(|c| data::s(&c["environment"], "environmentId").to_owned()).unwrap_or_default();
+        let live = data::s(&s.state().threads[0], "id").to_owned();
+        let records = [chips::thread("elsewhere", "t-9", "Far"), chips::thread(&own, "t-gone", "Gone"), chips::thread(&own, &live, "Live")];
+        let notes = thread_notes(&s, &records);
+        let expected = vec![(chips::pill_id(&records[0]), chips::UNREADABLE_THREAD, true), (chips::pill_id(&records[1]), chips::MISSING_THREAD, false)];
+        assert_eq!(notes, expected);
     }
 
     #[test]
