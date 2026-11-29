@@ -354,6 +354,13 @@ pub fn wsl_running(s: &App) -> bool {
 }
 
 #[cfg(windows)]
+pub fn wsl_maintainable(s: &App) -> bool {
+    s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| {
+        crate::settings::permissions::can_on(s, key, "environment:maintain")
+    })
+}
+
+#[cfg(windows)]
 pub fn wsl_connected(s: &App) -> bool {
     s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| connected(s, key))
 }

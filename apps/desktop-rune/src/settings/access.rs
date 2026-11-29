@@ -272,6 +272,9 @@ pub(super) fn view(s: &App, t: &T) -> El {
         rows.push(version_row(s, t));
     }
     rows.extend(crate::desktop::exposure::rows(s, t));
+    if crate::desktop::wsl::visible(s) {
+        rows.extend(crate::desktop::wsl::controls::rows(s, t, &mut Vec::new()));
+    }
     rows.extend(super::connect::rows(s, t));
     rows.push(permissions(s, t));
     let page = col().w_full().gap(32.0).child(col().key(super::title_key("This machine")).w_full().gap(10.0).child(header).child(c::card(rows, t)));

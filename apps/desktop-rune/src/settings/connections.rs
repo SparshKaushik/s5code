@@ -58,7 +58,6 @@ pub struct Ui {
     local_disabled: bool,
     local_confirm: bool,
     local_error: Option<String>,
-    #[cfg(windows)]
     pub(crate) wsl: crate::desktop::wsl::Ui,
     /// The saved environments when Add environment opened; any change means the pairing landed.
     adding: Option<Vec<Saved>>,
@@ -164,10 +163,10 @@ pub fn poll(s: &mut App) -> bool {
         s.ui.settings.connections = Ui { page: page.clone(), ..Ui::default() };
         if page.as_deref() == Some("connections") {
             s.ui.settings.connections.local_disabled = desktop_settings().get::<bool>(LOCAL_KEY) == Some(false);
-            #[cfg(windows)]
-            if crate::host::wsl_managed() {
-                s.ui.settings.connections.wsl.load(s.ui.panel.waker.clone());
-            }
+        }
+        #[cfg(windows)]
+        if page.as_deref() == Some("access") && crate::host::wsl_managed() {
+            s.ui.settings.connections.wsl.load(s.ui.panel.waker.clone());
         }
         changed = true;
     }
@@ -227,7 +226,6 @@ pub fn poll(s: &mut App) -> bool {
 
 pub fn escape(s: &mut App) -> bool {
     let ui = &mut s.ui.settings.connections;
-    #[cfg(windows)]
     if std::mem::take(&mut ui.wsl.open) || ui.wsl.confirm.take().is_some() { return true; }
     let icon_was_open = std::mem::take(&mut ui.env_icon_menu);
     let closed = icon_was_open || ui.env_menu.take().is_some()
@@ -261,11 +259,6 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
     match s.ui.settings.connections.page.as_deref() {
         Some("connections") => {
             local_confirm(s, t, layers);
-            #[cfg(windows)]
-            if crate::host::wsl_managed() {
-                let _ = crate::desktop::wsl::controls::rows(s, t, layers);
-                crate::desktop::wsl::controls::confirm(s, t, layers);
-            }
             add_dialog(s, t, layers);
             env_menu(s, t, layers);
             remove_dialog(s, t, layers);
@@ -275,7 +268,13 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
             super::machines::confirm_dialog(s, t, layers);
             let _ = super::machines::sections(s, t, layers);
         }
-        Some("access") => super::access::overlays(s, t, layers),
+        Some("access") => {
+            super::access::overlays(s, t, layers);
+            if crate::desktop::wsl::visible(s) {
+                let _ = crate::desktop::wsl::controls::rows(s, t, layers);
+                crate::desktop::wsl::controls::confirm(s, t, layers);
+            }
+        }
         _ => {}
     }
 }
@@ -290,12 +289,8 @@ pub fn view(s: &App, t: &T) -> El {
     if s.ui.cloud.account.isolated {
         return page.children(crate::cloud::account::sections(s, t));
     }
-    let rows = crate::host::managed().then(|| local_row(s, t)).into_iter();
-    #[cfg(windows)]
-    let rows = rows.chain(crate::host::wsl_managed().then(|| crate::desktop::wsl::controls::rows(s, t, &mut Vec::new())).into_iter().flatten());
-    let rows: Vec<_> = rows.collect();
-    if !rows.is_empty() {
-        page = page.child(c::section("This app", rows, t));
+    if crate::host::managed() {
+        page = page.child(c::section("This app", vec![local_row(s, t)], t));
     }
     let add = kit::Button::new("Add environment")
         .variant("ghost-muted")

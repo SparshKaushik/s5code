@@ -103,6 +103,59 @@ pub fn instance_id(distro: Option<&str>) -> Option<String> {
     }
 }
 
+#[derive(Default)]
+pub struct Ui {
+    pub settings: Settings,
+    pub distros: Option<Vec<Distro>>,
+    pub error: Option<String>,
+    pub available: bool,
+    loading: bool,
+    pub open: bool,
+    pub confirm: Option<Settings>,
+    scene: bool,
+    #[cfg(windows)]
+    pending: Option<std::sync::mpsc::Receiver<Result<Vec<Distro>, String>>>,
+}
+
+#[cfg(not(windows))]
+impl Ui {
+    fn load(&mut self, _: Option<crate::Waker>) {}
+    fn save(&mut self, settings: Settings) {
+        if self.scene { self.settings = settings; }
+    }
+}
+
+pub fn visible(s: &crate::App) -> bool {
+    if s.ui.settings.connections.wsl.scene && rune::is_headless() { return true; }
+    #[cfg(windows)]
+    return crate::host::wsl_managed() && (crate::settings::permissions::can_on(s, crate::env::LOCAL, "environment:maintain")
+        || (s.ui.settings.connections.wsl.settings.enabled && crate::env::wsl_maintainable(s)));
+    #[cfg(not(windows))]
+    false
+}
+
+fn running(s: &crate::App) -> bool {
+    if s.ui.settings.connections.wsl.scene { return s.ui.settings.connections.wsl.settings.enabled; }
+    #[cfg(windows)]
+    return crate::env::wsl_running(s);
+    #[cfg(not(windows))]
+    false
+}
+
+pub fn scene(s: &mut crate::App, confirm: bool) {
+    s.ui.settings.connections.wsl = Ui {
+        scene: true,
+        available: true,
+        distros: Some(vec![
+            Distro { name: "Ubuntu".into(), is_default: true, version: 2 },
+            Distro { name: "Debian".into(), is_default: false, version: 2 },
+        ]),
+        settings: Settings { enabled: !confirm, ..Settings::default() },
+        confirm: confirm.then(|| Settings { enabled: true, distro: Some("Ubuntu".into()), only: false }),
+        ..Ui::default()
+    };
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -112,17 +165,7 @@ mod windows {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
-
-    #[derive(Default)]
-    pub struct Ui {
-        pub settings: Settings,
-        pub distros: Option<Vec<Distro>>,
-        pub error: Option<String>,
-        pub open: bool,
-        pub confirm: Option<Settings>,
-        pending: Option<Receiver<Result<Vec<Distro>, String>>>,
-    }
+    use std::sync::mpsc::{self, TryRecvError};
 
     fn settings_path() -> PathBuf {
         crate::host::t3_home().join("userdata").join("desktop-settings.json")
@@ -179,7 +222,7 @@ mod windows {
         pub fn probe(&mut self, wake: Option<crate::Waker>) {
             let (tx, rx) = mpsc::channel();
             self.pending = Some(rx);
-            self.error = None;
+            self.loading = true;
             std::thread::spawn(move || {
                 let _ = tx.send(list_distros());
                 if let Some(wake) = wake { wake(); }
@@ -191,18 +234,22 @@ mod windows {
                 Ok(doc) => self.settings = Settings::from_document(&doc),
                 Err(error) => { self.error = Some(error); return; }
             }
-            self.probe(wake);
+            self.available = matches!(crate::desktop::policy::current(), crate::desktop::policy::Policy::None)
+                && std::env::var_os("SystemRoot").map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32/wsl.exe").is_file();
+            if self.available { self.probe(wake); } else { self.distros = Some(Vec::new()); }
         }
 
         pub fn poll(&mut self) -> bool {
             let Some(pending) = &self.pending else { return false };
             match pending.try_recv() {
-                Ok(Ok(distros)) => self.distros = Some(distros),
+                Ok(Ok(distros)) => { self.distros = Some(distros); self.error = None; }
                 Ok(Err(error)) => self.error = Some(error),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => self.error = Some("Couldn't load the WSL backend state.".into()),
             }
             self.pending = None;
+            self.loading = false;
             true
         }
 
@@ -222,9 +269,6 @@ mod windows {
         }
     }
 }
-
-#[cfg(windows)]
-pub use windows::Ui;
 
 #[cfg(test)]
 mod tests {
@@ -270,10 +314,9 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod controls {
     use super::Settings;
-    use crate::{App, kit, theme::{self, T}};
+    use crate::{App, kit, theme::{self, AlphaMul, T}};
     use rune::{El, col, row, text};
 
     const OFF: &str = "backend:wsl-off";
@@ -285,13 +328,13 @@ pub(crate) mod controls {
         let startup_error = s.ui.desktop.wsl_error.as_ref().map(|error| format!("WSL backend couldn't start: {error}"));
         let Some(distros) = &state.distros else {
             return state.error.as_ref().map(|error| {
-                let retry = kit::Button::new("Retry").variant("outline").size("sm").on_press(|s: &mut App| {
+                let retry = kit::Button::new(if state.loading { "Retrying…" } else { "Retry" }).variant("outline").size("sm").disabled(state.loading).on_press(|s: &mut App| {
                     s.ui.settings.connections.wsl.load(s.ui.panel.waker.clone());
                 }).build(t);
                 setting_row(t, "WSL backend", "Couldn't load the WSL backend state.", Some(error), retry)
             }).into_iter().collect();
         };
-        if distros.is_empty() {
+        if !state.available {
             if !setting.enabled && !setting.only { return Vec::new(); }
             let off = kit::Button::new("Switch to Windows").variant("outline").size("sm").on_press(|s: &mut App| {
                 let state = &mut s.ui.settings.connections.wsl;
@@ -308,20 +351,21 @@ pub(crate) mod controls {
         let current = if setting.enabled { setting.effective_distro(distros).unwrap_or(DEFAULT) } else { OFF };
         let mut options = vec![OFF.to_owned()];
         options.extend(distros.iter().map(|d| d.name.clone()));
-        if !distros.iter().any(|distro| distro.is_default) {
+        if distros.is_empty() {
             options.push(DEFAULT.into());
         }
         if setting.enabled && !options.iter().any(|option| option == current) {
             options.push(current.to_owned());
         }
         let mut select = kit::Select::new("wsl-backend", &options)
-            .label("WSL backend").width(224.0).current(Some(current))
+            .label("WSL backend").width(224.0).size("sm").hide_indicator().current(Some(current))
+            .display(match current { OFF => "Off", DEFAULT => "Default distro", distro => distro })
             .option_name(OFF, "Off").option_name(DEFAULT, "Default distro")
             .open(state.open)
             .on_toggle(|s: &mut App| s.ui.settings.connections.wsl.open ^= true)
             .on_close(|s: &mut App| s.ui.settings.connections.wsl.open = false)
             .on_choose(|s: &mut App, value: &str, _: &mut rune::Tx| {
-                let running = crate::env::wsl_running(s);
+                let running = super::running(s);
                 let state = &mut s.ui.settings.connections.wsl;
                 state.open = false;
                 let next = if value == OFF {
@@ -341,13 +385,11 @@ pub(crate) mod controls {
                     state.save(next);
                 }
             });
-        for distro in distros.iter().filter(|d| d.is_default && d.name != current) {
+        for distro in distros.iter().filter(|d| d.is_default) {
             select = select.option_name(&distro.name, format!("{} (default)", distro.name));
         }
         let control = select.build(&kit::theme(t), layers);
-        let status = state.error.as_deref().or(startup_error.as_deref()).or_else(|| {
-            (setting.enabled && !crate::env::wsl_running(s)).then_some("Starting the WSL backend…")
-        });
+        let status = state.error.as_deref().or(startup_error.as_deref());
         let mut rows = vec![setting_row(t, "WSL backend", "Run the selected WSL distro alongside Windows. Projects remain on their current filesystem.", status, control)];
         if setting.enabled {
             let switch = kit::Switch::new(setting.only).label("Run WSL only").hide_label().on_toggle(|s: &mut App| {
@@ -356,7 +398,7 @@ pub(crate) mod controls {
                 next.only = !next.only;
                 state.confirm = Some(next);
             }).build(&kit::theme(t));
-            rows.push(setting_row(t, "WSL only", "Run only the WSL backend. T3 Code restarts when this changes.", None, switch));
+            rows.push(setting_row(t, "WSL only", "Run only the WSL backend. T3 Code restarts when this changes.", None, switch).pl(32.0).fill(t.c.muted.alpha_mul(0.2)));
         }
         rows
     }
@@ -408,7 +450,7 @@ pub(crate) mod controls {
             .child(text(title.to_owned()).key(crate::settings::title_key(title)).font(theme::SM_MEDIUM).color(t.c.foreground))
             .child(text(description.to_owned()).font(theme::TEXT_XS.lh(18.0)).color(t.c.muted_foreground).wrap());
         if let Some(status) = status {
-            copy = copy.child(text(status.to_owned()).font(theme::TEXT_XS).color(t.c.muted_foreground).wrap());
+            copy = copy.child(text(status.to_owned()).font(theme::TEXT_XS).color(t.c.destructive).wrap());
         }
         row().w_full().px(16.0).py(12.0).gap(32.0).center_y().child(copy).child(control)
     }
