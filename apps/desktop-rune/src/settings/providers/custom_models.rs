@@ -387,7 +387,7 @@ pub fn editor(s: &App, t: &T, id: &str, driver: &str, live: Option<&Value>, slug
         .fill(t.c.muted.alpha_mul(0.2))
         .child(
             col().gap(4.0).child(text("Display name").font(theme::TEXT_XS).color(muted)).child(
-                small_input(&draft.name, &format!("custom-model-{slug}-name"), slug, t, false)
+                small_input(&draft.name, &format!("custom-model-{slug}-name"), slug, t, false).spellcheck(false)
                     .w(288.0)
                     .label("Display name")
                     .on_edit(|s: &mut App| slot(s, Slot::Name)),
@@ -480,7 +480,7 @@ pub fn editor(s: &App, t: &T, id: &str, driver: &str, live: Option<&Value>, slug
             )
         };
         let header = if preset.is_none() {
-            header.child(small_input(&d.id, &format!("custom-model-{slug}-option-{i}-id"), "optionId", t, true).w(144.0).label("Option id").on_edit(move |s: &mut App| slot(s, Slot::Id(i))))
+            header.child(small_input(&d.id, &format!("custom-model-{slug}-option-{i}-id"), "optionId", t, true).spellcheck(false).w(144.0).label("Option id").on_edit(move |s: &mut App| slot(s, Slot::Id(i))))
         } else {
             header
         };
@@ -544,7 +544,7 @@ pub fn editor(s: &App, t: &T, id: &str, driver: &str, live: Option<&Value>, slug
                         .gap(8.0)
                         .center_y()
                         .child(
-                            small_input(&c.id, &format!("custom-model-{slug}-option-{i}-choice-{j}-id"), "value", t, true)
+                            small_input(&c.id, &format!("custom-model-{slug}-option-{i}-choice-{j}-id"), "value", t, true).spellcheck(false)
                                 .w(112.0)
                                 .label("Choice value")
                                 .on_edit(move |s: &mut App| slot(s, Slot::ChoiceId(i, j))),

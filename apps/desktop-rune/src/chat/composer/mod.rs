@@ -3524,7 +3524,7 @@ pub fn append_to_draft(s: &mut App, text: &str) {
     d.edit.set_caret(next.len());
 }
 
-fn set_text(s: &mut App, text: &str) {
+pub(crate) fn set_text(s: &mut App, text: &str) {
     let d = draft_mut(s);
     d.edit.replace_text(text);
     d.edit.set_caret(text.len());

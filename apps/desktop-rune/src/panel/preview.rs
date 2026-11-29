@@ -2927,7 +2927,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
     let focused = state.bar.focused;
     let live = !idle(&status) && status.failure.is_none();
     let annotating = ui.annotation.as_ref().is_some_and(|a| a.tab == tab);
-    let mut address = text_input(&state.bar, theme::TEXT_SM)
+    let mut address = text_input(&state.bar, theme::TEXT_SM).spellcheck(false)
         .key(format!("browser-url-{tab}"))
         .single_line()
         .role("textbox")

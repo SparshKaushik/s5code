@@ -815,7 +815,7 @@ fn picker_panel(t: &T, p: &Picker) -> El {
                 pick(s, crate::settings::accent::hex_to_hsv(&text.to_lowercase()), Some("hex"));
             }
         })
-        .build(t)
+        .build(t).spellcheck(false)
         .label(format!("{} picker hex value", p.label))
         .single_line()
         .grow(1.0)
@@ -830,7 +830,7 @@ fn picker_panel(t: &T, p: &Picker) -> El {
                 pick(s, crate::settings::accent::hex_to_hsv(&hex), Some("rgb"));
             }
         })
-        .build(t)
+        .build(t).spellcheck(false)
         .label(format!("{} picker RGB value", p.label))
         .single_line()
         .w_full();

@@ -268,7 +268,7 @@ pub fn bar(app: &App, t: &T, x: f32, y: f32, w: f32) -> Option<El> {
     let n = targets(app).len();
     let has_query = !f.edit.text.trim().is_empty();
     let label = if has_query { if n == 0 { "0/0".to_owned() } else { format!("{}/{n}", f.active.min(n - 1) + 1) } } else { String::new() };
-    let input = text_input(&f.edit, theme::TEXT_SM)
+    let input = text_input(&f.edit, theme::TEXT_SM).spellcheck(false)
         .key("thread-find-input")
         .role("searchbox")
         .label("Find in thread")

@@ -325,7 +325,7 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
         .invalid(account_error.is_some())
         .on_edit(|s: &mut App| &mut s.ui.settings.secrets.account)
         .on_submit(|s: &mut App, _| save(s))
-        .build(t)
+        .build(t).spellcheck(false)
         .key("secret-provider-account")
         .single_line();
     let blocked = ui.submitted && issues.is_some();

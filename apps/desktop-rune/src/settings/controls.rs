@@ -445,7 +445,9 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             spec["width"].as_f64().map_or(208.0, |w| w as f32),
             spec["placeholder"].as_str().unwrap_or(""),
             spec["size"] == "default",
-        ),
+        )
+        // Web's free-text settings (URLs, paths, prefixes, provider fields) all set spellCheck={false}.
+        .spellcheck(false),
     }, None),
     };
     // A field that belongs under the control, like web's custom instructions under the mode.
@@ -494,7 +496,7 @@ fn font(s: &App, t: &T, key: &str, title: &str, spec: &Value) -> El {
     // found, web's free-text field.
     let family = match super::font_picker::families(s) {
         Some(families) => super::font_picker::picker(s, t, key, title, &placeholder, &families, &mut Vec::new()),
-        None => input(s, t, key, 176.0, &placeholder, false),
+        None => input(s, t, key, 176.0, &placeholder, false).spellcheck(false),
     };
     let control = row()
         .gap(8.0)

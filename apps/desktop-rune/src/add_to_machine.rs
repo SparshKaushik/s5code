@@ -953,7 +953,7 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
             .font("mono")
             .on_edit(|s: &mut App| &mut s.ui.add_to_machine.dialog.as_mut().expect("the dialog is open").path)
             .on_submit(|s: &mut App, _| submit(s))
-            .build(t)
+            .build(t).spellcheck(false)
             .single_line(),
     );
 

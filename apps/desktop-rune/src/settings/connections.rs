@@ -1195,14 +1195,14 @@ fn remote_fields(s: &App, t: &T) -> El {
         .disabled(pairing)
         .on_edit(|s: &mut App| &mut s.ui.env.host)
         .on_submit(|s: &mut App, _| add_remote(s))
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line();
     let code = kit::Input::new(&env.code)
         .placeholder("PAIRCODE")
         .disabled(pairing)
         .on_edit(|s: &mut App| &mut s.ui.env.code)
         .on_submit(|s: &mut App, _| add_remote(s))
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line();
     let mut body = col().w_full().gap(16.0);
     if let Some(offer) = relay_route_offer(s, t) {
@@ -1245,7 +1245,7 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.host)
         .on_change(|s: &mut App, _| s.ui.settings.connections.ssh_suggest = true)
         .on_submit(submit_ssh)
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line();
     let mut host_field = col().w_full().gap(6.0).child(text("SSH host or alias").font(theme::XS_MEDIUM).color(t.c.foreground)).child(host);
     let suggestions = env::ssh::suggestions(s);
@@ -1297,14 +1297,14 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.username)
         .on_submit(submit_ssh)
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line();
     let port = kit::Input::new(&ui.port)
         .placeholder("22")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.port)
         .on_submit(submit_ssh)
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line();
     let mut body = col()
         .w_full()
@@ -1758,7 +1758,7 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 .disabled(busy)
                 .on_edit(|s: &mut App| &mut s.ui.settings.connections.link_url)
                 .on_submit(|s: &mut App, _| link(s))
-                .build(t)
+                .build(t).spellcheck(false)
                 .single_line(),
         ));
         if let Some(m) = &machine {
@@ -1777,7 +1777,7 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 .disabled(busy)
                 .on_edit(|s: &mut App| &mut s.ui.settings.connections.link_code)
                 .on_submit(|s: &mut App, _| link(s))
-                .build(t)
+                .build(t).spellcheck(false)
                 .single_line(),
         ));
         if let Some(m) = &machine {

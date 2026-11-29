@@ -197,7 +197,7 @@ fn panel(s: &App, t: &T, d: &Draft) -> El {
                 commit(s, &id, &hex);
             }
         })
-        .build(t)
+        .build(t).spellcheck(false)
         .label("Custom hex accent color")
         .single_line();
     let set = stored(s, &d.id).is_some();

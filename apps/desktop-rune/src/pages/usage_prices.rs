@@ -949,7 +949,7 @@ fn table(t: &T, u: &Ui, target: &[Target], staged: &[Draft], errors: &HashMap<St
                 .disabled(locked)
                 .on_edit(move |s: &mut App| &mut ui(s).cells.entry(edit_key.clone()).or_default().edit)
                 .on_change(move |s: &mut App, _: &mut Tx| edited(s, &change_key))
-                .build(t)
+                .build(t).spellcheck(false)
                 .key(format!("usage-price-{}-{slot}", id))
                 .single_line()
                 .label(label);
