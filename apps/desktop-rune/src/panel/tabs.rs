@@ -202,7 +202,7 @@ pub(super) fn view(app: &App, cx: &mut Cx<App>, t: &T, id: usize, width: f32, ov
         Some(Target::File(_)) => files::view(app, t, cx.layout_with("file-editor", |r| r[2]), cx.layout_with("file-image-viewport", |r| [r[2], r[3]])),
         Some(Target::Terminal(_)) => drawer::surface(app, t, drawer::Owner::Panel, width - 1.),
         Some(Target::SideChat(side)) => crate::chat::side::panel(app, cx, t, side),
-        Some(Target::Device { .. }) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), overlays),
+        Some(Target::Device { .. }) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), cx.is_reduced_motion(), overlays),
         Some(Target::PullRequest(_)) => crate::pages::pr_detail::view(app, t, overlays),
         Some(Target::Attachment(id)) => crate::chat::timeline::attachments::panel_view(app, id, t, super::file_viewers::attachment_view(app, id, t)),
         None => rune::col(),

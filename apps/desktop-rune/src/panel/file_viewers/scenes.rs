@@ -13,8 +13,7 @@ pub(in crate::panel) const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-file-large-table", large_table),
     ("panel-file-large-table-scrolled", |app| {
         large_table(app);
-        app.ui.panel.files.line = Some(501);
-        app.ui.panel.files.reveal = true;
+        panel::open_file_at(app, "data/builds.csv".into(), Some(502));
     }),
     ("panel-file-image-zoom", image_zoom),
     ("panel-file-html", html),

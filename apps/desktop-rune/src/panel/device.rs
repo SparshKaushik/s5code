@@ -842,7 +842,7 @@ fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
         if !duo {
             return model::screen_point(&scene.model, &scene.world, &camera, &scene.layout, x, y, captured);
         }
-        if stream.duo.moving() {
+        if !stream.duo.accepts_touch() {
             return None;
         }
         model::duo_point(&scene.model, &scene.parts, &scene.world, &camera, (x, y), scene.panel, &mut stream.duo.touch, captured)
@@ -933,8 +933,11 @@ fn pinch_3d(s: &mut App, e: rune::MagnifyEvent, size: (f32, f32), tx: &mut Tx) -
             return true;
         }
         let Some(screen) = screen_state(stream) else { return true };
-        if let Some(Grab::Touch(u, v)) = stream.grab.take() && let Some(input) = &stream.input {
-            input.touch_raw("end", u, v);
+        if let Some(Grab::Touch(u, v)) = stream.grab.take() {
+            if let Some(input) = &stream.input {
+                input.touch_raw("end", u, v);
+            }
+            stream.motion.hold(false, now, &|q| q);
         }
         stream.wheel_until = None;
         stream.motion.set_pose(stream.motion.rotation, now, true);
@@ -991,7 +994,11 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
             stream.motion.set_pose(rotation, frame_time, true);
         }
     }
-    moved |= stream.motion.advance(now_ms());
+    moved |= if stream.duo.reduced_motion.get() && stream.phone.as_ref().is_some_and(|(_, model)| model.hinge.is_some()) {
+        stream.motion.settle()
+    } else {
+        stream.motion.advance(frame_time)
+    };
     let mut framing = false;
     if let Some((_, model)) = &stream.phone && model.hinge.is_some() {
         let touched = matches!(stream.grab, Some(Grab::Touch(..)));
@@ -2097,8 +2104,11 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
 }
 
 /// `stage`: the screen area's laid-out size, from the last frame.
-pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, overlays: &mut Vec<El>) -> El {
+pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, reduced_motion: bool, overlays: &mut Vec<El>) -> El {
     let ui = &app.ui.panel.device;
+    if let Some(stream) = &ui.stream {
+        stream.duo.reduced_motion.set(reduced_motion);
+    }
     let Some(state) = state(app) else {
         return centered(vec![spinner(t), note("Finding devices\u{2026}", t)]);
     };

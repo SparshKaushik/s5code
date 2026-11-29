@@ -397,7 +397,7 @@ fn sheet_view(sheet: &Sheet, current: usize) -> El {
     el().key(format!("office-worksheet-{current}")).label(sheet.name.clone()).grow(1.0)
         .min_h(0.0).min_w(0.0).fill(t.c.background).scroll_x()
         .child(col().h_full().min_w(56.0 + sheet.columns as f32 * 112.0).child(heading)
-            .child(el().key(format!("office-rows-{current}")).w_full().grow(1.0).min_h(0.0)
+            .child(col().key(format!("office-rows-{current}")).w_full().grow(1.0).min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false }).child(rows)))
 }
 

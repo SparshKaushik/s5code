@@ -131,6 +131,10 @@ impl Viewer {
     pub(super) fn loading_full_text(&self) -> bool {
         matches!(self.mode, Mode::Large(_)) && self.content.is_none()
     }
+
+    pub(super) fn reveals_after_layout(&self) -> bool {
+        self.loading_full_text() || matches!(self.content, Some(Ok(Content::Large(_))))
+    }
 }
 
 fn on_attachment(app: &App) -> bool {
@@ -168,14 +172,6 @@ pub(super) fn full_text(app: &App) -> Option<&str> {
     }
 }
 
-/// Scrolls the open file to its marked line, in the full-text viewer when one is showing.
-pub(super) fn reveal(app: &App, tx: &mut Tx) {
-    match active(app) {
-        Some(Content::Large(file)) => file.reveal(app.ui.panel.files.line, super::files::rendered_on(&app.ui.panel.files), tx),
-        _ => tx.scroll_center("file-line"),
-    }
-}
-
 pub(super) fn overlays(app: &App, t: &T, layers: &mut Vec<El>) {
     if let Some(Content::Sqlite(database)) = active(app) {
         database.overlays(t, layers);
@@ -187,7 +183,7 @@ pub(super) fn close(app: &mut App) {
     app.ui.panel.files.viewer = None;
 }
 
-pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn poll(app: &mut App) -> bool {
     let mut changed = sync_attachment(app);
     if !super::files_showing(app) {
         changed |= hide_frame(app, false);
@@ -198,7 +194,6 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if let Some((_, viewer)) = app.ui.panel.attachment.as_mut() {
         changed |= viewer.settle() | viewer.poll_content();
     }
-    let rendered = super::files::rendered_on(&app.ui.panel.files);
     let Some(viewer) = app.ui.panel.files.viewer.as_mut() else { return changed };
     if let Some(id) = viewer.pending
         && let Some(reply) = app.src.net().and_then(|net| net.take_reply(id))
@@ -221,13 +216,7 @@ pub(super) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    if viewer.settle() {
-        if let Some(Ok(Content::Large(file))) = &viewer.content {
-            file.reveal(app.ui.panel.files.line, rendered, tx);
-        }
-        changed = true;
-    }
-    changed | viewer.poll_content()
+    changed | viewer.settle() | viewer.poll_content()
 }
 
 /// Closes the live browser behind a viewer that is no longer on screen.

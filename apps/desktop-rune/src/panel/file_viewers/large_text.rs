@@ -16,8 +16,12 @@ const SCROLL: &str = "full-file-scroll";
 const TABLE_SCROLL: &str = "full-table-scroll";
 const TABLE_ROW_HEIGHT: f32 = 29.0;
 
+fn row_id(index: usize) -> String {
+    format!("full-file-row-{index}")
+}
+
 fn row_key(_: &App, index: usize) -> Cow<'_, str> {
-    Cow::Owned(format!("full-file-row-{index}"))
+    Cow::Owned(row_id(index))
 }
 
 pub(super) struct LargeText {
@@ -114,14 +118,15 @@ impl LargeText {
         rendered.then(|| self.table.as_ref().map(|(separator, index)| (*separator as char, index))).flatten()
     }
 
-    pub(super) fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
+    fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
         let Some(line) = line else { return };
-        let (key, count, header, height) = match self.display_table(rendered) {
-            Some((_, index)) => (TABLE_SCROLL, index.count(), 1, TABLE_ROW_HEIGHT),
-            None => (SCROLL, self.lines.count(), 0, LINE_HEIGHT),
-        };
-        let row = line.saturating_sub(1).min(count.saturating_sub(1)).saturating_sub(header);
-        tx.scroll_to_y(key, row.saturating_sub(2) as f32 * height);
+        if let Some((_, index)) = self.display_table(rendered) {
+            let row = line.saturating_sub(1).min(index.count().saturating_sub(1));
+            tx.scroll_to_y(TABLE_SCROLL, row.saturating_sub(3) as f32 * TABLE_ROW_HEIGHT);
+        } else if self.lines.count() != 0 {
+            let row = line.saturating_sub(1).min(self.lines.count() - 1);
+            tx.scroll_center_in_instant(SCROLL, row_id(row));
+        }
     }
 
     pub(super) fn view(&self, app: &App, rendered: bool, wrap: bool, t: &T) -> El {
@@ -152,13 +157,13 @@ impl LargeText {
         let content = if let Some((separator, index)) = table {
             // One horizontal viewport keeps the header and scrolling body aligned. The body
             // stays the vertical viewport's direct child, as Rune's virtualization requires.
-            let body = el().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
+            let body = col().key(TABLE_SCROLL).w_full().grow(1.0).min_h(0.0).scroll(scrolling).child(list);
             let selected = super::shown_line(app) == Some(1);
             let header = (count > 0).then(|| self.table_row(separator, index, 0, selected, t).key("full-table-header"));
             el().key("full-table-horizontal").w_full().grow(1.0).min_h(0.0).min_w(0.0).scroll_x()
                 .child(col().h_full().min_w(56.0 + index.columns as f32 * 160.0).children(header).child(body))
         } else {
-            let viewport = el().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
+            let viewport = col().key(SCROLL).grow(1.0).min_h(0.0).min_w(0.0);
             let viewport = if wrap { viewport.scroll(scrolling) } else { viewport.scroll_xy() };
             viewport.child(list)
         };
@@ -167,10 +172,24 @@ impl LargeText {
                 .on_press_tx(super::super::files::copy_contents).help("Copy contents"))
             .child(kit::icon_button(&icons::DOWNLOAD, "Save file").variant("ghost").size("icon-xs").build(t)
                 .on_press_tx(super::super::files::save_as).help("Save file"));
-        col().grow(1.0).min_h(0.0).min_w(0.0)
+        let view = col().grow(1.0).min_h(0.0).min_w(0.0)
             .child(full).child(super::divider(t))
             .child(bar(t).child(note(summary, t)).role("status")).child(super::divider(t))
-            .child(content)
+            .child(content);
+        if !app.ui.panel.files.reveal || super::on_attachment(app) {
+            return view;
+        }
+        // An initial jump can precede Rune's virtual track measurement.
+        view.on_layout_tx(move |app: &mut App, [_, _, w, h], tx| {
+            if w > 0. && h > 0. && app.ui.panel.files.reveal && super::super::files_showing(app)
+                && let Some(super::Content::Large(file)) = super::active(app)
+            {
+                file.reveal(app.ui.panel.files.line, rendered, tx);
+                app.ui.panel.files.reveal = false;
+            } else {
+                tx.live_only();
+            }
+        })
     }
 
     fn table_row(&self, separator: char, index: &Index, i: usize, selected: bool, t: &T) -> El {
@@ -218,28 +237,44 @@ mod tests {
     }
 
     #[test]
-    fn the_table_header_stays_above_virtual_rows_and_shares_their_horizontal_offset() {
-        let mut app = App::new();
-        let scene = super::super::SCENES.iter().find(|(name, _)| *name == "panel-file-large-table").unwrap().1;
-        scene(&mut app);
-        let mut runtime = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::new(true, 1.));
-        runtime.frame(0.);
-        runtime.frame(0.016);
+    fn jumping_to_a_csv_line_keeps_the_header_aligned_with_the_revealed_row() {
+        let render = |name| {
+            let mut app = App::new();
+            let scene = super::super::SCENES.iter().find(|(scene, _)| *scene == name).unwrap().1;
+            scene(&mut app);
+            let size = (1440., 900.);
+            let spec = rune::AppSpec {
+                poll: Some(|app, _, tx| crate::panel::poll(app, tx)),
+                ..rune::AppSpec::new("CSV preview", size, App::new, crate::view)
+            };
+            let mut runtime = rune::App::new(spec).init(move || app)
+                .headless_runtime(size, rune::Env::new(true, 1.));
+            runtime.frame(0.);
+            runtime.frame(0.016);
+            runtime
+        };
         let header = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
             .find(|element| element.key.as_deref() == Some("full-table-header")).unwrap();
-        let before = header(&runtime);
+        let before = header(&render("panel-file-large-table"));
+        let mut runtime = render("panel-file-large-table-scrolled");
+        let target = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
+            .find(|element| element.key.as_deref() == Some("full-file-row-500"))
+            .expect("the row numbered 501 is mounted");
+        let row = target(&runtime);
+        assert!(row.scrolled[1] > 0. && row.rect[1] >= before.rect[1] + before.rect[3] - 0.5 && row.rect[1] < 900.);
         runtime.update(|_, tx| {
-            tx.scroll_to_y(TABLE_SCROLL, 870.);
             tx.scroll_to_x("full-table-horizontal", 220.);
         });
         runtime.frame(0.016);
         let after = header(&runtime);
         assert!((after.rect[1] - before.rect[1]).abs() < 0.5);
         assert!(after.scrolled[0] > 0.);
-        let row = runtime.elements().into_iter().find(|element| {
-            element.key.as_deref().and_then(|key| key.strip_prefix("full-file-row-"))
-                .and_then(|index| index.parse::<usize>().ok()).is_some_and(|index| index >= 30)
-        }).expect("later rows are mounted");
-        assert_eq!(row.scrolled[0], after.scrolled[0]);
+        assert_eq!(target(&runtime).scrolled[0], after.scrolled[0]);
+        runtime.update(|app, _| crate::panel::open_file_at(app, "data/builds.csv".into(), Some(1502)));
+        runtime.frame(0.016);
+        runtime.frame(0.016);
+        assert!(runtime.elements().into_iter().any(|element| {
+            element.key.as_deref() == Some("full-file-row-1500") && element.rect[1] < 900.
+        }), "a second jump on a mounted table also lands");
     }
 }
