@@ -235,7 +235,7 @@ pub fn spawn_semu(base: String, auth: s5_net::Auth, query: String, signal: webrt
                     }
                 });
                 let sink = webrtc::Sink { pixels: &pixels, shared: &shared, stop: &stop, wake: &wake };
-                webrtc::run(&signal, &settings, &webrtc::toward(&base), &sink).err()
+                webrtc::run(&signal, &settings, &sink).err()
             }
             None => run_semu(&base, &auth, &query, &rx, &input, &pixels, &shared, &stop, &wake).err(),
         };

@@ -1736,6 +1736,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3592,6 +3602,7 @@ dependencies = [
  "base64",
  "flate2",
  "futures-util",
+ "if-addrs",
  "image",
  "md-5",
  "naga",
@@ -3604,6 +3615,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-mac",
+ "rustls",
  "s5-net",
  "serde_json",
  "str0m",
@@ -3612,6 +3624,7 @@ dependencies = [
  "uds_windows",
  "unicode-normalization",
  "ureq",
+ "webpki-roots 0.26.11",
  "wgpu",
  "zbus 6.2.1",
  "zip",
