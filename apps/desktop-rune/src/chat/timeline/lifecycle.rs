@@ -178,6 +178,25 @@ pub fn items(p: &Value) -> Vec<&Value> {
     }
 }
 
+/// resolvePendingHandoff: the next send moves the thread to `selection`, whose provider can't
+/// continue the last run's session, so its context will be handed off. The last run's
+/// (instance, model), and the selection.
+pub fn pending_handoff(p: &Value, selection: Option<(&str, &str)>, providers: &[Value]) -> Option<((String, String), (String, String))> {
+    if array(p, "visibleTurnItems").is_empty() {
+        return None;
+    }
+    let ran = |r: &&Value| s(r, "status") != "rolled_back" && (!r["startedAt"].is_null() || (s(r, "status") == "starting" && !r["contextHandoffId"].is_null()));
+    let from = &array(p, "runs").iter().rev().find(ran)?["modelSelection"];
+    let (to, model) = selection?;
+    let at = s(from, "instanceId");
+    let find = |id: &str| providers.iter().find(|p| s(p, "instanceId") == id);
+    let (source, target) = (find(at), find(to));
+    let group = |p: Option<&Value>| p.and_then(|p| p["continuation"]["groupKey"].as_str());
+    let driver = |p: Option<&Value>| p.map(|p| s(p, "driver"));
+    let needs = at != to && (group(source).is_none() || driver(source) != driver(target) || group(source) != group(target));
+    needs.then(|| ((at.to_owned(), s(from, "model").to_owned()), (to.to_owned(), model.to_owned())))
+}
+
 /// resolveHandoffEndpoints: the (instance, model) pairs a handoff left, and the one it reached;
 /// a missing model is "".
 pub fn handoff_endpoints(item: &Value, runs: &[Value]) -> (Vec<(String, String)>, (String, String)) {
@@ -412,6 +431,20 @@ mod tests {
         ];
         let handoff = json!({"runId": "b", "fromProviderInstanceIds": ["claude"], "toProviderInstanceId": "codex", "toModel": null});
         assert_eq!(handoff_endpoints(&handoff, &runs), (vec![("claude".to_owned(), "opus".to_owned())], ("codex".to_owned(), "gpt-5".to_owned())));
+        let groups = [
+            serde_json::json!({"instanceId": "claude", "driver": "claudeAgent", "continuation": {"groupKey": "anthropic"}}),
+            serde_json::json!({"instanceId": "claude-work", "driver": "claudeAgent", "continuation": {"groupKey": "anthropic"}}),
+            serde_json::json!({"instanceId": "codex", "driver": "codex"}),
+        ];
+        let thread = serde_json::json!({"visibleTurnItems": [{"item": {"id": "m"}}], "runs": [
+            {"status": "completed", "startedAt": "t", "modelSelection": {"instanceId": "claude", "model": "opus"}},
+            {"status": "rolled_back", "startedAt": "t", "modelSelection": {"instanceId": "codex", "model": "gpt-5"}},
+        ]});
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(pending_handoff(&thread, Some(("codex", "gpt-5")), &groups), Some((pair("claude", "opus"), pair("codex", "gpt-5"))));
+        assert_eq!(pending_handoff(&thread, Some(("claude-work", "opus")), &groups), None, "one continuation group carries the session");
+        assert_eq!(pending_handoff(&thread, Some(("claude", "sonnet")), &groups), None);
+        assert_eq!(pending_handoff(&serde_json::json!({"runs": thread["runs"]}), Some(("codex", "gpt-5")), &groups), None, "nothing to hand off");
         assert_eq!(endpoint_label(&providers, "codex", "gpt-5"), "GPT-5");
         assert_eq!(endpoint_label(&providers, "claude", "opus"), "opus");
         assert_eq!(endpoint_label(&providers, "codex", ""), "Codex");

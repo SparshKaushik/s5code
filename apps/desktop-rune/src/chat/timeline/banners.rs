@@ -485,6 +485,8 @@ fn offline(app: &App, key: &str, t: &T) -> Option<Item> {
                 env::set_enabled_for_composer(app, &key, true);
             } else if let Some(net) = env::net_of(app, &key) {
                 net.reconnect();
+            } else {
+                crate::shell::palette::toast_error_brief(app, "Could not reconnect environment", Some("Failed to reconnect."));
             }
         }).build(t));
     }

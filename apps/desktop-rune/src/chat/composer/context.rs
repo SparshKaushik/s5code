@@ -341,7 +341,7 @@ fn compact(app: &mut App) {
         cmd["modelSelection"] = m;
     }
     let request = net.dispatch(cmd);
-    super::watch(app, request, &thread);
+    super::watch(app, request, &thread, "Failed to compact context.");
     app.ui.chat.composer.context = Hover::default();
 }
 

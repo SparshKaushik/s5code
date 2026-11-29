@@ -42,6 +42,12 @@ struct ThreadImport {
 
 const LOADING_THREAD: &str = "Loading thread context…";
 
+/// A paste or dropped thread is still on its way into `draft` (pendingDraftWork).
+pub fn pending(app: &App, draft: &str) -> bool {
+    let imports = &app.ui.chat.composer.imports;
+    imports.0.iter().any(|i| i.draft == draft) || imports.1.iter().any(|i| i.draft == draft)
+}
+
 /// Asks `env` for the thread's transcript, for the open route's draft.
 pub fn start_thread(app: &mut App, env: &str, environment_id: String, thread: &str) {
     let draft = super::active_key(app);
@@ -128,6 +134,15 @@ impl Imports {
     }
 }
 
+/// createAssetUrl's failure: the source dropped the request (isUnreachable), or the file is gone.
+fn sign_failure(error: &Value) -> &'static str {
+    if s(error, "_tag") == "TransportError" {
+        "The environment it came from is not reachable right now."
+    } else {
+        "The original attachment is no longer available."
+    }
+}
+
 fn fail(app: &mut App, name: &str, reason: &str) {
     let description = format!("{reason} Attach the file again.");
     crate::shell::palette::toast_error_brief(app, &format!("Couldn't bring {name} into this message"), Some(&description));
@@ -163,9 +178,9 @@ pub fn poll(app: &mut App) -> bool {
                     });
                     import.step = Step::Downloading(slot);
                 }
-                Some(Err(_)) => {
+                Some(Err(e)) => {
                     let import = imports.remove(i);
-                    done.push((import.draft, import.name, Err("The original attachment is no longer available.".into())));
+                    done.push((import.draft, import.name, Err(sign_failure(&e).into())));
                     continue;
                 }
                 None => {}
@@ -201,6 +216,12 @@ pub fn poll(app: &mut App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_connection_reads_as_unreachable_not_gone() {
+        assert_eq!(sign_failure(&json!({"_tag": "TransportError", "message": "closed"})), "The environment it came from is not reachable right now.");
+        assert_eq!(sign_failure(&json!({"message": "Attachment not found"})), "The original attachment is no longer available.");
+    }
 
     #[test]
     fn a_dropped_thread_becomes_a_headed_jsonl_transcript() {
