@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 
-use crate::theme::{self, AlphaMul, T};
+use crate::theme::{self, AlphaMul, T, layout};
 use crate::{App, Route, icons, kit};
 
 /// `useCopyToClipboard`'s default timeout.
@@ -158,7 +158,7 @@ fn screen(t: &T) -> El {
             kit::scroll_area(
                 "crash-report",
                 el().w_full().max_h(256.).fill(t.c.background.alpha_mul(0.8)).scroll(ScrollSpec { stick_bottom: false }).child(
-                    text(report).font(theme::MONO_XS).color(t.c.foreground.alpha_mul(0.85)).w_full().wrap().px(12.).py(8.),
+                    text(report).font(theme::MONO_XS).color(t.c.foreground.alpha_mul(0.85)).w_full().wrap_anywhere().px(12.).py(8.),
                 ),
                 t,
             ),
@@ -177,7 +177,10 @@ fn screen(t: &T) -> El {
         .child(text(message).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().mt(8.))
         .child(actions)
         .child(report);
-    col().key("crash").role("main").grow(1.).w_full().h_full().min_h(0.).fill(t.c.background).center().px(16.).py(40.).child(card)
+    // The app's own drag strip went with what it drew.
+    let drag = el().w_full().h(layout::TOPBAR_H).window_drag();
+    let page = col().grow(1.).w_full().min_h(0.).center().px(16.).pb(40.).child(card);
+    col().key("crash").role("main").grow(1.).w_full().h_full().min_h(0.).fill(t.c.background).child(drag).child(page)
 }
 
 /// "Reload app": Rune has no page to reload, so it leaves for a fresh thread draft, as a
