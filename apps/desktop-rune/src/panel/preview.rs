@@ -1948,6 +1948,12 @@ pub fn scene(app: &mut App, kind: &str) -> TabId {
     {
         let mut state = crate::data::empty_state();
         state.config = Some(json!({ "environment": { "label": "Build box", "capabilities": { "serverBrowser": true } } }));
+        // Ownership is rebuilt from the parked rows on each merge, so the thread has to live there.
+        if let crate::data::Source::Fixture(local) = &mut app.src {
+            let (moved, kept): (Vec<serde_json::Value>, Vec<serde_json::Value>) = std::mem::take(&mut local.threads).into_iter().partition(|r| crate::data::s(r, "id") == thread);
+            local.threads = kept;
+            state.threads = moved;
+        }
         app.ui.env.saved.push(crate::env::Saved { id: "box".into(), label: "Build box".into(), base: "https://box.example.com".into(), bearer: String::new() });
         crate::env::park(app, "box", crate::data::Source::Fixture(state));
         crate::env::adopt(app, &thread, "box");
