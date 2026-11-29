@@ -289,7 +289,8 @@ fn close(app: &mut App) {
     app.ui.chat.timeline.md_links.citation = None;
 }
 
-/// "Go to source": the quoted message's thread, scrolled to the message when it is loaded.
+/// "Go to source": the quoted message's thread, paged back until the message is loaded
+/// (loadCitedHistory), then scrolled to it. Failures warn the way the web's do.
 pub fn go_to_source(app: &mut App, c: &Citation, tx: &mut Tx) {
     close(app);
     let state = app.state();
@@ -297,17 +298,104 @@ pub fn go_to_source(app: &mut App, c: &Citation, tx: &mut Tx) {
         crate::shell::palette::toast_error(app, "Thread not found", Some("It may belong to another environment."));
         return;
     }
-    let row = state.thread_views.get(&c.thread_id).and_then(|v| {
-        let p = &v.projection;
-        let mut items = super::rows::array(p, "visibleTurnItems").iter().map(|v| &v["item"]).chain(super::rows::array(p, "turnItems"));
-        items.find(|i| s(i, "messageId") == c.message_id).map(|i| format!("timeline-row-{}", s(i, "id")))
-    });
     if !matches!(app.frame_route(), Route::Thread(id) if *id == c.thread_id) {
         app.navigate(Route::Thread(c.thread_id.clone()));
     }
-    if let Some(row) = row {
-        tx.scroll_center(row);
+    app.ui.chat.timeline.md_links.citing = Some((c.clone(), 0));
+    advance(app, tx);
+}
+
+const MAX_PAGES: u32 = 20;
+const COULD_NOT_LOAD: (&str, &str) =
+    ("Could not load the cited response", "Load earlier turns, then click the citation to try again. Your saved quote is unchanged.");
+const UNAVAILABLE: (&str, &str) = ("The cited response is unavailable", "It may have been removed. The selected text is still saved in your citation.");
+const NOT_ASSISTANT: (&str, &str) = ("The citation does not refer to an assistant response", "The selected text is still saved in your citation.");
+const NOT_OPENED: (&str, &str) = ("Could not open the cited response", "Click the citation to try again.");
+const CHANGED: (&str, &str) = ("The quoted text has changed", "Showing the source response. The saved quote is unchanged.");
+
+/// The cited message as the loaded thread holds it.
+#[derive(Debug, PartialEq)]
+struct Cited {
+    assistant: bool,
+    /// Its row's key, when the timeline shows one for it.
+    row: Option<String>,
+    /// Whether the quote is still in its text.
+    quoted: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    Page,
+    Open { row: String, changed: bool },
+    Fail((&'static str, &'static str)),
+}
+
+/// One turn of loadCitedHistory: what the citation does with the thread as it stands.
+fn step(message: Option<Cited>, more: bool, loading: bool, failed: bool, pages: u32) -> Step {
+    if loading {
+        return Step::Wait;
     }
+    if failed {
+        return Step::Fail(COULD_NOT_LOAD);
+    }
+    match message {
+        Some(Cited { assistant: false, .. }) => Step::Fail(NOT_ASSISTANT),
+        Some(Cited { row: None, .. }) => Step::Fail(NOT_OPENED),
+        Some(Cited { row: Some(row), quoted, .. }) => Step::Open { row, changed: !quoted },
+        None if !more => Step::Fail(UNAVAILABLE),
+        None if pages >= MAX_PAGES => Step::Fail(COULD_NOT_LOAD),
+        None => Step::Page,
+    }
+}
+
+/// Whether `quote` is still in `source`, a reply's Markdown, ignoring whitespace and the
+/// emphasis and code marks a rendered selection leaves out.
+fn still_quoted(source: &str, quote: &str) -> bool {
+    let plain = |v: &str| normalized(&v.replace(['*', '_', '`', '~'], ""));
+    normalized(source).contains(&normalized(quote)) || plain(source).contains(&plain(quote))
+}
+
+/// Moves the pending citation on; true when it settled.
+fn advance(app: &mut App, tx: &mut Tx) -> bool {
+    let Some((c, pages)) = app.ui.chat.timeline.md_links.citing.clone() else { return false };
+    if !matches!(app.frame_route(), Route::Thread(id) if *id == c.thread_id) {
+        app.ui.chat.timeline.md_links.citing = None;
+        return true;
+    }
+    let loading = super::history::loading(app, &c.thread_id);
+    let failed = pages > 0 && app.ui.chat.timeline.history.errors.contains_key(&c.thread_id);
+    let Some(view) = app.state().thread_views.get(&c.thread_id) else { return false };
+    let message = items(&view.projection).find(|i| s(i, "messageId") == c.message_id).map(|i| {
+        let key = format!("timeline-row-{}", s(i, "id"));
+        let rows = super::row_keys(&super::rows::derive(&view.projection, app.now_ms));
+        Cited { assistant: s(i, "type") == "assistant_message", row: rows.contains(&key).then_some(key), quoted: still_quoted(s(i, "text"), &c.text) }
+    });
+    let next = step(message, view.has_more_history, loading, failed, pages);
+    let warn = |app: &mut App, (title, description): (&str, &str)| crate::shell::palette::toast_warning(app, title, Some(description), Vec::new(), false);
+    match next {
+        Step::Wait => return false,
+        Step::Page => {
+            if super::history::load(app, &c.thread_id) {
+                app.ui.chat.timeline.md_links.citing = Some((c, pages + 1));
+                return false;
+            }
+            warn(app, UNAVAILABLE);
+        }
+        Step::Open { row, changed } => {
+            tx.scroll_center(row);
+            if changed {
+                warn(app, CHANGED);
+            }
+        }
+        Step::Fail(toast) => warn(app, toast),
+    }
+    app.ui.chat.timeline.md_links.citing = None;
+    true
+}
+
+pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
+    app.ui.chat.timeline.md_links.citing.is_some() && advance(app, tx)
 }
 
 /// The open chip's popover (ContextChipPopover with AssistantCitationQuote), over its block.
@@ -358,6 +446,22 @@ pub fn card(t: &T, c: &Citation, edit: Option<El>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_citation_pages_toward_its_response_and_warns_how_it_failed() {
+        let cited = |assistant, row: Option<&str>, quoted| Some(Cited { assistant, row: row.map(str::to_owned), quoted });
+        assert_eq!(step(None, true, true, false, 3), Step::Wait);
+        assert_eq!(step(None, true, false, false, 0), Step::Page);
+        assert_eq!(step(None, true, false, false, MAX_PAGES), Step::Fail(COULD_NOT_LOAD));
+        assert_eq!(step(None, true, false, true, 2), Step::Fail(COULD_NOT_LOAD));
+        assert_eq!(step(None, false, false, false, 2), Step::Fail(UNAVAILABLE));
+        assert_eq!(step(cited(false, Some("r"), true), false, false, false, 0), Step::Fail(NOT_ASSISTANT));
+        assert_eq!(step(cited(true, None, true), false, false, false, 0), Step::Fail(NOT_OPENED));
+        assert_eq!(step(cited(true, Some("r"), true), true, false, false, 1), Step::Open { row: "r".into(), changed: false });
+        assert_eq!(step(cited(true, Some("r"), false), true, false, false, 1), Step::Open { row: "r".into(), changed: true });
+        assert!(still_quoted("Use **the  cache**\nfirst.", "the cache first."));
+        assert!(!still_quoted("Use the cache first.", "the index first."));
+    }
 
     fn sample() -> Citation {
         Citation {

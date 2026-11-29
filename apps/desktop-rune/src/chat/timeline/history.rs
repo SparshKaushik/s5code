@@ -28,19 +28,21 @@ struct Work {
 /// How many of the first rows already shown may anchor a landed page.
 const ANCHORS: usize = 50;
 
-fn loading(app: &App, thread: &str) -> bool {
+pub(super) fn loading(app: &App, thread: &str) -> bool {
     app.ui.chat.timeline.history.pending.values().any(|(t, _)| t == thread)
 }
 
-pub fn load(app: &mut App, thread: &str) {
+/// Asks for the page before the thread's window; false when there is none to ask for.
+pub fn load(app: &mut App, thread: &str) -> bool {
     if loading(app, thread) {
-        return;
+        return true;
     }
-    let Some(net) = app.src.net() else { return };
-    let Some((rpc, cursor)) = net.load_earlier(thread) else { return };
+    let Some(net) = app.src.net() else { return false };
+    let Some((rpc, cursor)) = net.load_earlier(thread) else { return false };
     let state = &mut app.ui.chat.timeline.history;
     state.errors.remove(thread);
     state.pending.insert(rpc, (thread.to_owned(), cursor));
+    true
 }
 
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
@@ -218,7 +220,9 @@ pub fn view(app: &App, thread: &str, t: &T) -> Option<El> {
             .child(line());
         if !busy {
             let id = thread.to_owned();
-            control = control.focusable(true).cursor(rune::Cursor::Pointer).on_press(move |app: &mut App| load(app, &id));
+            control = control.focusable(true).cursor(rune::Cursor::Pointer).on_press(move |app: &mut App| {
+                load(app, &id);
+            });
         }
         out = out.child(control);
     }

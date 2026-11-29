@@ -190,6 +190,13 @@ pub fn overlay(app: &App, t: &T, out: &mut Vec<El>) {
     };
     let mut entries = vec![];
     if let Target::Markdown { path: absolute, relative, .. } = &path {
+        if crate::chat::timeline::media::previewable_file(app, absolute) {
+            let target = absolute.clone();
+            entries.push(MenuEntry::item(MenuItem::new("Preview media").on_select(move |s: &mut App| {
+                close(s);
+                crate::chat::timeline::media::preview_file(s, &target);
+            })));
+        }
         if let Some(editor) = editors.first() {
             entries.push(MenuEntry::item(MenuItem::new(format!("Open in {}", label(editor))).on_select_tx(act(Action::With(editor.clone())))));
         }

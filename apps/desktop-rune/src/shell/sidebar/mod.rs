@@ -1243,22 +1243,34 @@ pub fn dragged_ids(s: &App, model: &Model, key: &str) -> Vec<String> {
 }
 
 /// A sidebar drag dropped on the composer: each thread joins the draft as a context chip.
+/// A thread from another machine the composer's agents can't read comes in as its transcript.
 pub fn add_thread_contexts(s: &mut App, ids: &[String]) {
-    let environment = s.state().config.as_ref().map(|c| crate::data::s(&c["environment"], "environmentId").to_string()).unwrap_or_default();
     let model = Model::build(s);
-    let records: Vec<Value> = ids
-        .iter()
-        .filter_map(|id| model.thread(id))
-        .map(|th| {
-            json!({
-                "version": 1, "kind": "thread", "contextId": crate::chat::composer::chips::context_id("thread", &th.id),
-                "label": crate::chat::composer::chips::sanitize_label(&th.title, "thread"),
-                "title": th.title, "environmentId": environment, "threadId": th.id,
-            })
-        })
-        .collect();
+    let target = crate::chat::composer::env_key(s);
+    let linked = crate::chat::composer::linked_environment_ids(s);
+    let environment_id = |key: &str| {
+        let config = crate::env::source(s, key).and_then(|src| src.state().config.as_ref());
+        config.map(|c| crate::data::s(&c["environment"], "environmentId").to_string()).unwrap_or_default()
+    };
+    let (mut records, mut imports) = (Vec::new(), Vec::new());
+    for th in ids.iter().filter_map(|id| model.thread(id)) {
+        let key = th.env.clone().unwrap_or_else(|| s.ui.env.active.clone());
+        let environment = environment_id(&key);
+        if key != target && !linked.contains(&environment) {
+            imports.push((key, environment, th.id.clone()));
+            continue;
+        }
+        records.push(json!({
+            "version": 1, "kind": "thread", "contextId": crate::chat::composer::chips::context_id("thread", &th.id),
+            "label": crate::chat::composer::chips::sanitize_label(&th.title, "thread"),
+            "title": th.title, "environmentId": environment, "threadId": th.id,
+        }));
+    }
     for record in records {
         crate::chat::composer::add_context(s, record);
+    }
+    for (key, environment, thread) in imports {
+        crate::chat::composer::import_thread(s, &key, environment, &thread);
     }
 }
 

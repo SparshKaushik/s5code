@@ -216,6 +216,8 @@ impl TypingGuard {
 struct Outgoing {
     key: String,
     draft: Value,
+    /// Implements a proposed plan; its failure reads as the plan follow-up's.
+    plan: bool,
 }
 
 /// The draft key for a route: the thread id, or `home` for the new-thread draft.
@@ -453,7 +455,7 @@ fn save_queued_edit(s: &mut App, thread: String, run: &str) {
         let request = net.dispatch(payload);
         composer.queued_saves.push((request, revision, thread));
     } else {
-        let outgoing = Outgoing { key: thread.clone(), draft: Value::Null };
+        let outgoing = Outgoing { key: thread.clone(), draft: Value::Null, plan: false };
         let upload = attachments::start(net, &thread, "", staged, payload, None, outgoing);
         composer.queued_uploads.push((revision, upload));
     }
@@ -635,10 +637,53 @@ const REASONING_IDS: [&str; 7] = ["reasoningEffort", "effort", "reasoning", "var
 /// The selected model's option descriptors.
 pub fn descriptors(s: &App) -> Vec<Value> {
     let Some((instance, slug)) = selection(s) else { return Vec::new() };
-    let all = provider(s, &instance)
-        .and_then(|p| p["models"].as_array()?.iter().find(|m| data::s(m, "slug") == slug)?["capabilities"]["optionDescriptors"].as_array().cloned())
-        .unwrap_or_default();
+    let Some(p) = provider(s, &instance) else { return Vec::new() };
+    let model = p["models"].as_array().and_then(|models| models.iter().find(|m| data::s(m, "slug") == slug));
+    let all = match model {
+        Some(m) => m["capabilities"]["optionDescriptors"].as_array().cloned().unwrap_or_default(),
+        // buildUnavailableModelOptionDescriptors: an OpenCode model gone from the catalog keeps
+        // its saved options in view.
+        None if data::s(p, "driver") == "opencode" => {
+            let mut saved = source_options(s);
+            for picked in draft(s).map(|d| d.options.clone()).unwrap_or_default() {
+                saved.retain(|o| o["id"] != picked["id"]);
+                saved.push(picked);
+            }
+            saved.iter().map(unavailable_descriptor).collect()
+        }
+        None => Vec::new(),
+    };
     if crate::settings::value(s, "planModeEnabled") == true { all } else { without_plan_agent(all) }
+}
+
+/// A saved option of a model the provider no longer lists, as a descriptor.
+fn unavailable_descriptor(saved: &Value) -> Value {
+    let (id, value) = (data::s(saved, "id"), &saved["value"]);
+    let label = saved_option_label(id);
+    if value.is_boolean() {
+        return json!({"id": id, "label": label, "type": "boolean", "currentValue": value});
+    }
+    let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    json!({"id": id, "label": label, "type": "select", "options": [{"id": value, "label": value}], "currentValue": value})
+}
+
+/// savedOptionLabel: a known option's name, else its id spaced at camel humps and capitalized.
+fn saved_option_label(id: &str) -> String {
+    let known = [("agent", "Agent"), ("effort", "Effort"), ("reasoningEffort", "Reasoning effort"), ("variant", "Reasoning")];
+    if let Some((_, label)) = known.iter().find(|(k, _)| *k == id) {
+        return (*label).to_owned();
+    }
+    let mut out = String::with_capacity(id.len() + 4);
+    let mut prev: Option<char> = None;
+    for c in id.chars() {
+        if c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit()) {
+            out.push(' ');
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    let mut chars = out.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// `withoutPlanAgentOption`: with plan mode off, an `agent` select loses its Plan option.
@@ -1261,7 +1306,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
                     let Some(net) = s.src.net() else { return };
                     for command in commands {
                         let request = net.dispatch(command);
-                        s.ui.chat.composer.sends.push((request, Outgoing { key: key.clone(), draft: Value::Null }));
+                        s.ui.chat.composer.sends.push((request, Outgoing { key: key.clone(), draft: Value::Null, plan: false }));
                     }
                     // Feedback is the whole reply; otherwise the declines go first, then the steer.
                     if requests::takes_feedback(&pending) {
@@ -1272,7 +1317,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
             }
         }
     }
-    let mut plan_ref = None;
+    let (mut plan_ref, mut implementing) = (None, false);
     if text.is_empty()
         && uploads.is_empty()
         && contexts.is_empty()
@@ -1281,6 +1326,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         // resolvePlanFollowUpSubmission: implementing leaves plan mode.
         text = format!("{}{}", plan::IMPLEMENTATION_PREFIX, markdown.trim());
         plan_ref = Some(json!({"threadId": id, "planId": plan_id}));
+        implementing = true;
         set_interaction_mode(s, "default");
     }
     if text.is_empty() && uploads.is_empty() && contexts.is_empty() {
@@ -1352,13 +1398,13 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         .then(|| crate::chat::timeline::pending::message(&message_id, &text, &contexts, pending_attachments(s, &contexts), mode == "steer"));
     s.ui.chat.composer.length_error = None;
     crate::chat::timeline::error_banner::set_local(s, &key, None);
-    let outgoing = Outgoing { key, draft: snapshot };
+    let outgoing = Outgoing { key, draft: snapshot, plan: implementing };
     let Some(net) = s.src.net() else { return };
     let composer = &mut s.ui.chat.composer;
     if let Some(mut compact) = compact {
         compact["threadId"] = json!(thread_id);
         let request = net.dispatch(compact);
-        composer.sends.push((request, Outgoing { key: thread_id.clone(), draft: Value::Null }));
+        composer.sends.push((request, Outgoing { key: thread_id.clone(), draft: Value::Null, plan: false }));
     }
     if uploads.is_empty() {
         deliver(net, composer, payload, launch, json!([]), outgoing);
@@ -1466,6 +1512,30 @@ fn fold_paste(s: &mut App, text: &str, as_text: bool) -> bool {
     true
 }
 
+/// folderDropTarget: the composer's server shares this computer's files, so a dropped folder's
+/// path means the same there. SSH forwards and WSL do not.
+fn on_this_computer(s: &App) -> bool {
+    let env = env_key(s);
+    crate::env::ssh::open_mode(s, &env) == crate::env::ssh::OpenMode::Local && crate::env::wsl_distro(s, &env).is_none()
+}
+
+/// The environment the open route's composer sends to.
+pub(crate) fn env_key(s: &App) -> String {
+    let c = ctx(s);
+    c.thread.or(c.project).map_or_else(|| s.ui.env.active.clone(), |row| crate::env::of(s, row))
+}
+
+/// A thread dropped from another machine that this one doesn't link to: its transcript joins
+/// the draft as a file, since the agent can't read it there.
+pub(crate) fn import_thread(s: &mut App, env: &str, environment_id: String, thread: &str) {
+    acting(s, None, |s| imports::start_thread(s, env, environment_id, thread));
+}
+
+/// The environment ids the composer's agents can read threads on (linked machines).
+pub(crate) fn linked_environment_ids(s: &App) -> Vec<String> {
+    menu::linked_environment_ids(s)
+}
+
 /// Queues files in the open route's draft; the route's banner says why one was refused. A folder
 /// becomes an @ mention instead, relative to the workspace it sits in.
 pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
@@ -1475,7 +1545,11 @@ pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
     }
     let key = active_key(s);
     let root = menu::search_root(s);
-    let (folders, files): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| std::path::Path::new(p).is_dir());
+    let (mut folders, files): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| std::path::Path::new(p).is_dir());
+    if !folders.is_empty() && !on_this_computer(s) {
+        crate::shell::palette::toast_error_brief(s, "Folders can only be referenced on a server running on this computer", None);
+        folders.clear();
+    }
     let d = draft_mut(s);
     for folder in folders {
         let path = std::path::Path::new(&folder);
@@ -1635,7 +1709,7 @@ fn stop(s: &mut App) {
     } else {
         net.dispatch(json!({"type": "run.interrupt", "commandId": s5_net::uuid(), "threadId": id, "runId": run}))
     };
-    s.ui.chat.composer.sends.push((request, Outgoing { key: id, draft: Value::Null }));
+    s.ui.chat.composer.sends.push((request, Outgoing { key: id, draft: Value::Null, plan: false }));
 }
 
 /// Decodes the thumbnails views asked for; drops those of images no draft holds any more.
@@ -1802,13 +1876,14 @@ fn stored_draft(d: &Draft) -> Value {
 
 /// Shows a command's failure in the banner of `key`'s route.
 fn watch(s: &mut App, request: u64, key: &str) {
-    s.ui.chat.composer.sends.push((request, Outgoing { key: key.to_owned(), draft: Value::Null }));
+    s.ui.chat.composer.sends.push((request, Outgoing { key: key.to_owned(), draft: Value::Null, plan: false }));
 }
 
 /// A failed send shows in its route's banner, and its draft comes back unless a new one was started.
 /// `launch` is set for a new thread's launch: whether it went to the background.
 fn send_failed(s: &mut App, outgoing: Outgoing, error: &Value, launch: Option<bool>) {
-    let message = crate::shell::palette::error_message(error, "Failed to send message.");
+    let fallback = if outgoing.plan { "Failed to send plan follow-up." } else { "Failed to send message." };
+    let message = crate::shell::palette::error_message(error, fallback);
     crate::chat::timeline::error_banner::set_local(s, &outgoing.key, Some(&message));
     if let Some(background) = launch
         && (background || draft_key(s, s.frame_route()) != outgoing.key)
@@ -4248,21 +4323,36 @@ mod tests {
     }
 
     #[test]
+    fn an_unavailable_model_keeps_its_saved_options_under_readable_labels() {
+        assert_eq!(saved_option_label("reasoningEffort"), "Reasoning effort");
+        assert_eq!(saved_option_label("variant"), "Reasoning");
+        assert_eq!(saved_option_label("thinkingBudget2K"), "Thinking Budget2 K");
+        assert_eq!(saved_option_label("fast"), "Fast");
+        let select = unavailable_descriptor(&json!({"id": "reasoningEffort", "value": "high"}));
+        assert_eq!(select, json!({"id": "reasoningEffort", "label": "Reasoning effort", "type": "select", "options": [{"id": "high", "label": "high"}], "currentValue": "high"}));
+        let toggle = unavailable_descriptor(&json!({"id": "fastMode", "value": true}));
+        assert_eq!(toggle, json!({"id": "fastMode", "label": "Fast Mode", "type": "boolean", "currentValue": true}));
+    }
+
+    #[test]
     fn a_launch_that_fails_out_of_sight_toasts_like_the_web() {
         let mut s = App::new();
         let project = s.state().projects.iter().map(|p| data::s(p, "id").to_owned()).next().unwrap();
         let thread = s.state().threads.iter().map(|t| data::s(t, "id").to_owned()).next().unwrap();
-        let draft = Outgoing { key: home_key(&project), draft: json!({"prompt": "ship it"}) };
+        let draft = Outgoing { key: home_key(&project), draft: json!({"prompt": "ship it"}), plan: false };
         let error = json!({"message": "Provider is not ready"});
         let toast = |s: &App| crate::shell::palette::toast_title(s).map(str::to_owned);
         s.navigate(Route::Home { project_id: Some(project.clone()) });
 
-        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone() }, &error, Some(false));
+        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), plan: false }, &error, Some(false));
         assert_eq!(toast(&s), None, "FAILED: a failed launch on its own draft shows only the banner");
-        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null }, &error, None);
+        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, plan: false }, &error, None);
         assert_eq!(toast(&s), None, "FAILED: a failed message to a thread shows only the banner");
+        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, plan: true }, &json!({}), None);
+        let banner = s.ui.chat.timeline.errors.local.get(&thread).map(String::as_str);
+        assert_eq!(banner, Some("Failed to send plan follow-up."), "FAILED: a plan follow-up fails as one");
 
-        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone() }, &error, Some(true));
+        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), plan: false }, &error, Some(true));
         assert_eq!(toast(&s).as_deref(), Some("Background task failed"), "FAILED: a background launch failure toasts");
 
         s.navigate(Route::Thread(thread.clone()));

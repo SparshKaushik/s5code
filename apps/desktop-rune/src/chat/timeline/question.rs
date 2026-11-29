@@ -213,6 +213,7 @@ fn choose(app: &mut App, value: &str, tx: &mut Tx) {
         edit.clear();
         if !typed.is_empty() {
             crate::chat::composer::append_to_draft(app, &typed);
+            crate::shell::palette::toast(app, "Your typed text was set aside", Some("It will be back in the composer once the question is answered."));
         }
     }
     let values = app.ui.chat.timeline.answers.entry(request.clone()).or_default().entry(qid).or_default();
