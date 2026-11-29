@@ -1358,6 +1358,22 @@ fn scene_from_thread(s: &mut App) {
 }
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("settings-access-wsl", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, false);
+    }),
+    ("settings-access-wsl-distros", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, false);
+        s.ui.settings.connections.wsl.open = true;
+    }),
+    ("settings-access-wsl-confirm", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, true);
+    }),
     ("settings-connections-add-remote", |s| {
         scene(s, "connections");
         connections::scene(s, "add-remote");

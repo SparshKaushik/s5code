@@ -27,7 +27,6 @@ pub mod activation;
 pub mod signals;
 pub mod single;
 pub mod updates;
-#[cfg(any(windows, test))]
 pub mod wsl;
 #[cfg(target_os = "linux")]
 mod url_handler;
@@ -76,7 +75,6 @@ pub struct Ui {
     menu_bar: menu_bar::Ui,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
-    #[cfg(windows)]
     pub wsl_error: Option<String>,
     #[cfg(windows)]
     pub wsl_only_pending: Option<u64>,

@@ -182,14 +182,19 @@ fn write(path: &std::path::Path, saved: &[Saved], off: &[String], alternates: &H
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("{}.tmp", s5_net::uuid()));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut file, serde_json::to_string_pretty(&encode(saved, off, alternates, outdated)).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&temporary, path).map_err(|e| e.to_string())
+    let written = std::io::Write::write_all(&mut file, serde_json::to_string_pretty(&encode(saved, off, alternates, outdated)).unwrap_or_default().as_bytes());
+    drop(file);
+    let result = written.and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 fn connect(s: &App, env: &Saved) -> Source {
@@ -351,6 +356,13 @@ fn managed_wsl_is_discoverable_but_never_saved_as_a_paired_environment() {
 #[cfg(windows)]
 pub fn wsl_running(s: &App) -> bool {
     s.ui.env.managed_wsl.is_some()
+}
+
+#[cfg(windows)]
+pub fn wsl_maintainable(s: &App) -> bool {
+    s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| {
+        crate::settings::permissions::can_on(s, key, "environment:maintain")
+    })
 }
 
 #[cfg(windows)]
