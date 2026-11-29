@@ -122,7 +122,9 @@ pub const MONO_SM: TextStyle = mono(TEXT_SM);
 
 /// Layout constants from index.css `:root`.
 pub mod layout {
-    pub const TOPBAR_H: f32 = 52.0;
+    /// `--workspace-topbar-height`; off macOS the window-controls overlay's
+    /// `max(40px, titlebar-area-height)`, Electron's 40 pt `titleBarOverlay`.
+    pub const TOPBAR_H: f32 = if cfg!(target_os = "macos") { 52.0 } else { crate::desktop::caption::HEIGHT };
     pub const SIDEBAR_W: f32 = 256.0;
     pub const CHAT_MAX_W: f32 = 736.0;
     pub const THREAD_DETAILS_W: f32 = 280.0;

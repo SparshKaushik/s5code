@@ -1229,6 +1229,12 @@ fn sheet_width(viewport: f32) -> Option<f32> {
     }
 }
 
+/// `inlineRightPanelOwnsTitleBar`: an open panel beside the content, not the narrow window's
+/// sheet, reaches the window's top-right corner and makes room for its caption buttons.
+pub fn owns_title_bar(app: &App, cx: &mut Cx<App>) -> bool {
+    app.ui.shell.panel_open && cx.layout_with("shell", |r| r[2]).is_some_and(|w| sheet_width(w).is_none())
+}
+
 /// `rightPanelMaximized`: the thread's open panel, inline (not the narrow window's sheet),
 /// maximized over the chat column.
 pub fn maximized(app: &App, viewport: Option<f32>) -> bool {
@@ -1372,7 +1378,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         } else { tab };
         tabs = tabs.child(tabs::dragged(app, surface, tab));
     }
-    let tabs = row().h(51.).gap(4.).pl(8.).pr(12.).center_y()
+    let tabs = row().h(theme::layout::TOPBAR_H - 1.).gap(4.).pl(8.).pr(crate::desktop::caption::bar_pr(app, 12., sheet.is_none())).center_y()
         .child(tabs::strip(app, tabs, strip_width, max_scroll))
         .children(tabs::overflow(app, t, max_scroll))
         .child(
@@ -1447,7 +1453,8 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
             panel
                 .role("dialog")
                 .label("Right panel")
-                .pin(None, Some(0.), Some(0.), Some(0.))
+                // `wco:mt-(--workspace-topbar-height)`: the sheet starts under the caption buttons.
+                .pin(None, Some(if crate::desktop::caption::active() { theme::layout::TOPBAR_H } else { 0. }), Some(0.), Some(0.))
                 .shadow(16., 48., rune::Color::BLACK.alpha(0.24))
                 .modal(true, close_panel),
         )
