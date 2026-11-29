@@ -3,6 +3,7 @@ mod large_text;
 mod notebook;
 mod office;
 mod scenes;
+mod served;
 mod sqlite;
 
 use std::io::Read;
@@ -363,20 +364,31 @@ pub(crate) fn local_text(app: &App) -> Option<&str> {
     }
 }
 
-/// A local file's viewer content: its bytes from disk, with the browser formats carried in the
-/// page itself, since the file is on this machine and the server may be on another.
+/// A local file's viewer content, read from this machine since the server may be on another.
+/// The browser formats ride in the page when small and stream from loopback when not.
 fn read_local(mode: Mode, path: &str) -> Result<Content, String> {
     let (max, limit) = mode.limit();
     let file = std::fs::File::open(path).map_err(|_| "The file could not be read.")?;
-    if file.metadata().is_ok_and(|m| m.len() > max as u64) {
+    let size = file.metadata().map_or(0, |m| m.len());
+    if size > max as u64 {
         return Err(limit.to_owned());
+    }
+    let name = fp::file_name(path);
+    if matches!(mode, Mode::Pdf | Mode::Html | Mode::Audio | Mode::Video) && !served::inline(size) {
+        let mime = if matches!(mode, Mode::Pdf) { "application/pdf" } else { crate::chat::composer::attachments::mime_type(name) };
+        let served = served::Served::start(Path::new(path), mime)?;
+        let url = match mode {
+            Mode::Pdf => served.url.clone(),
+            Mode::Html => html_url(&served.url, name),
+            _ => media_url(mode, &served.url, name),
+        };
+        return Ok(Content::Browser(Frame { served: Some(served), ..Frame::new(mode, url) }));
     }
     let mut bytes = Vec::new();
     file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| "The file could not be read.")?;
     if bytes.len() > max {
         return Err(limit.to_owned());
     }
-    let name = fp::file_name(path);
     let embed = |mime: &str, bytes: &[u8]| {
         use base64::Engine;
         format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -512,6 +524,8 @@ struct Frame {
     url: String,
     /// Run in the page before its own scripts (pdf.js for a PDF whose bytes are in the page).
     script: Option<String>,
+    /// The loopback server a large local file streams from, for as long as the frame lives.
+    served: Option<served::Served>,
     live: Option<Live>,
     still: Option<rune::Pixels>,
     size: [u32; 2],
@@ -520,7 +534,7 @@ struct Frame {
 
 impl Frame {
     fn new(mode: Mode, url: String) -> Self {
-        Self { mode, url, script: None, live: None, still: None, size: [0; 2], error: None }
+        Self { mode, url, script: None, served: None, live: None, still: None, size: [0; 2], error: None }
     }
 
     fn poll(&mut self) -> bool {
@@ -714,6 +728,12 @@ mod tests {
         let pdf = file("report.pdf", b"%PDF-1.4 fixture");
         let Ok(Content::Browser(frame)) = read_local(local_mode("report.pdf", true).unwrap(), &pdf) else { panic!("FAILED: a PDF opens in the browser") };
         assert!(frame.url.starts_with("data:text/html;base64,") && frame.script.is_some(), "FAILED: the PDF's bytes ride in its viewer page, with pdf.js");
+        let mut large = b"%PDF-1.4 ".to_vec();
+        large.resize(served::INLINE_LIMIT as usize + 1, b' ');
+        let large = file("manual.pdf", &large);
+        let Ok(Content::Browser(frame)) = read_local(Mode::Pdf, &large) else { panic!("FAILED: a large PDF opens in the browser") };
+        assert!(frame.url.starts_with("http://127.0.0.1:") && frame.url.ends_with("/manual.pdf") && frame.served.is_some() && frame.script.is_none(),
+            "FAILED: a large PDF streams from loopback, as the Files panel's PDFs stream from the server: {}", frame.url);
         let page = file("index.html", b"<h1>Hi</h1>");
         assert!(matches!(read_local(local_mode("index.html", true).unwrap(), &page), Ok(Content::Browser(_))), "FAILED: a page renders");
         assert!(matches!(read_local(local_mode("index.html", false).unwrap(), &page), Ok(Content::Large(_))), "FAILED: its source is text");

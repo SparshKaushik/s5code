@@ -3802,7 +3802,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         let line = "2026-03-10T12:00:00Z INFO server: request handled in 4ms path=/api/threads status=200\n";
         file_preview_scene(s, "server.log", line.repeat(1024 * 1024 / line.len() + 2));
     }),
-    ("composer-file-preview-pdf", |s| file_preview_scene(s, "build-report.pdf", crate::panel::file_viewers::fixture_pdf())),
+    ("composer-file-preview-pdf", |s| file_preview_scene(s, "build-report.pdf", crate::panel::file_viewers::fixture_pdf(0))),
+    ("composer-file-preview-pdf-large", |s| file_preview_scene(s, "build-archive.pdf", crate::panel::file_viewers::fixture_pdf(3 * 1024 * 1024))),
     ("composer-skill-popover", |s| {
         menu::skill_pill_scene(s);
         let d = draft_mut(s);
