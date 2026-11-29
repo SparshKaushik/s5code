@@ -622,8 +622,12 @@ fn open_comment(s: &mut App, start: usize, pill: &str) {
 }
 
 /// citeAssistantText: the quote goes in at the caret as a chip, a space before it unless one is
-/// there and one after, and its comment editor opens.
-pub fn cite(s: &mut App, quote: &Citation) {
+/// there and one after, and its comment editor opens. False while a question holds the composer
+/// or a new thread still needs its project.
+pub fn cite(s: &mut App, quote: &Citation) -> bool {
+    if super::asking(s) || super::project_required(s) {
+        return false;
+    }
     let d = super::draft_mut(s);
     d.edit.set_caret(d.edit.focus);
     let at = d.edit.range().1;
@@ -640,6 +644,7 @@ pub fn cite(s: &mut App, quote: &Citation) {
     }
     open_comment(s, start, &pill);
     s.ui.chat.composer.citation.remove_on_cancel = Some((before, after));
+    true
 }
 
 /// The chip at `pill` taken back out with the spaces its citing inserted.
@@ -1026,11 +1031,16 @@ mod tests {
         assert!(d.edit.focused, "FAILED: the caret goes back to the prompt");
         assert_eq!((d.edit.text.as_str(), d.edit.pills().count()), (prompt.as_str(), 1), "FAILED: a chip already there keeps its place");
 
-        cite(&mut s, &quote(Some("Why?")));
+        assert!(cite(&mut s, &quote(Some("Why?"))));
         assert!(s.ui.chat.composer.citation.target.is_some(), "FAILED: citing opens the comment editor");
         assert_eq!(super::super::draft(&s).unwrap().edit.text, format!("{prompt} Why? "));
         assert!(comment_key(&mut s, &escape, &mut Tx::default()));
         assert!(s.ui.chat.composer.citation.target.is_none());
         assert_eq!(super::super::draft(&s).unwrap().edit.text, prompt, "FAILED: cancelling a fresh cite takes the chip and its spaces back out");
+
+        if let crate::data::Source::Fixture(local) = crate::env::local_mut(&mut s) {
+            local.projects.clear();
+        }
+        assert!(!cite(&mut s, &quote(Some("Why?"))), "FAILED: a draft with no project has nowhere to put the quote");
     }
 }

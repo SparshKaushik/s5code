@@ -182,7 +182,7 @@ pub(super) fn send(s: &mut App) -> bool {
         if !contexts.is_empty() {
             payload["initialMessage"]["context"] = json!({"version": 1, "records": contexts});
         }
-        let outgoing = Outgoing { key: format!("{KEY}{id}:{n}"), draft: Value::Null, plan: false };
+        let outgoing = Outgoing { key: format!("{KEY}{id}:{n}"), draft: Value::Null, fallback: super::SEND_FAILED };
         threads.push(thread_id.clone());
         models.push((pick, None));
         messages.push((payload, Some(thread_id), outgoing, message_id));

@@ -333,8 +333,25 @@ fn compaction_view(app: &App, item: &Value, t: &T) -> El {
 fn handoff_view(app: &App, item: &Value, t: &T) -> El {
     let runs = route_projection(app).map_or(&[][..], |p| array(p, "runs"));
     let (from, to) = lifecycle::handoff_endpoints(item, runs);
+    handoff_row(app, &from, &to, s(item, "status") == "failed", false, t)
+}
+
+/// The handoff the next send will make, at the end of the timeline (ChatView's pendingHandoff):
+/// the composer's model when its provider is usable, else the thread's.
+fn pending_handoff_view(app: &App, thread: &str, t: &T) -> Option<El> {
+    let view = app.state().thread_views.get(thread)?;
     let providers = crate::chat::composer::providers(app);
-    let failed = s(item, "status") == "failed";
+    let selection = crate::chat::composer::selection(app);
+    let usable = selection.as_ref().is_some_and(|(i, _)| {
+        providers.iter().any(|p| s(p, "instanceId") == i.as_str() && p["enabled"] == true && p["availability"] != "unavailable")
+    });
+    let selection = selection.filter(|_| usable);
+    let (from, to) = lifecycle::pending_handoff(&view.projection, selection.as_ref().map(|(i, m)| (i.as_str(), m.as_str())), providers)?;
+    Some(handoff_row(app, &[from], &to, false, true, t))
+}
+
+fn handoff_row(app: &App, from: &[(String, String)], to: &(String, String), failed: bool, pending: bool, t: &T) -> El {
+    let providers = crate::chat::composer::providers(app);
     let color = if failed { t.c.destructive } else { t.c.muted_foreground };
     let endpoint = |(instance, model): &(String, String)| {
         let driver = providers.iter().find(|p| s(p, "instanceId") == instance.as_str()).map_or(instance.as_str(), |p| s(p, "driver"));
@@ -355,8 +372,9 @@ fn handoff_view(app: &App, item: &Value, t: &T) -> El {
     if !from.is_empty() {
         detail = detail.child(icon(&icons::ARROW_RIGHT, 12.0).color(color));
     }
-    detail = detail.child(endpoint(&to));
-    divider(t, Some(&icons::ARROW_RIGHT_LEFT), "Context handoff".into(), color, Some(detail), None)
+    detail = detail.child(endpoint(to));
+    let label = if pending { "Context handoff pending" } else { "Context handoff" };
+    divider(t, Some(&icons::ARROW_RIGHT_LEFT), label.into(), color, Some(detail), None)
 }
 
 /// The divider above a thread that another one started (MessagesTimeline's parentThreadLink):
@@ -792,7 +810,7 @@ fn respond(app: &mut App, thread: &str, request: &str, fields: Value) {
     send(app, request, requests::command(thread, request, fields));
 }
 
-fn responding(app: &App, request: &str) -> bool {
+pub(crate) fn responding(app: &App, request: &str) -> bool {
     app.ui.chat.timeline.responding.contains_key(request)
 }
 
@@ -1323,6 +1341,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
     }
     if let Some(setup) = worktree_setup::view(app, thread_id, t) {
         stack = stack.child(col().key("timeline-row-worktree-setup").w_full().py(3.0).child(setup));
+    }
+    if let Some(handoff) = pending_handoff_view(app, thread_id, t) {
+        stack = stack.child(col().key("timeline-row-pending-handoff").w_full().py(3.0).child(handoff));
     }
     if let Some(present) = now::view(app, thread_id, t) {
         stack = stack.child(col().key("timeline-row-now").w_full().pt(3.0).child(present));

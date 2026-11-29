@@ -1274,6 +1274,9 @@ pub fn dragged_ids(s: &App, model: &Model, key: &str) -> Vec<String> {
 /// A sidebar drag dropped on the composer: each thread joins the draft as a context chip.
 /// A thread from another machine the composer's agents can't read comes in as its transcript.
 pub fn add_thread_contexts(s: &mut App, ids: &[String]) {
+    if !crate::chat::composer::takes_threads(s) {
+        return;
+    }
     let model = Model::build(s);
     let target = crate::chat::composer::env_key(s);
     let linked = crate::chat::composer::linked_environment_ids(s);

@@ -375,6 +375,11 @@ pub fn wsl_distro<'a>(s: &'a App, key: &str) -> Option<&'a str> {
     s.ui.env.managed_wsl.as_ref().filter(|(id, _)| id == key).map(|(_, distro)| distro.as_str())
 }
 
+/// The `environmentId` the server at `key` reports.
+pub fn environment_id(s: &App, key: &str) -> Option<String> {
+    source(s, key)?.state().config.as_ref()?["environment"]["environmentId"].as_str().map(str::to_owned)
+}
+
 pub fn local_id(s: &App) -> Option<String> {
     source(s, LOCAL)?.state().config.as_ref()?["environment"]["environmentId"].as_str().map(str::to_owned)
 }
@@ -688,6 +693,10 @@ pub fn set_enabled(s: &mut App, id: &str, enabled: bool) {
 
 pub(crate) fn set_enabled_for_composer(s: &mut App, id: &str, enabled: bool) {
     let title = if enabled { "Could not reconnect environment" } else { "Could not disconnect server" };
+    if !s.ui.env.saved.iter().any(|e| e.id == id) {
+        let fallback = if enabled { "Failed to reconnect." } else { "Failed to disconnect." };
+        return crate::shell::palette::toast_error_brief(s, title, Some(fallback));
+    }
     set_enabled_with_error(s, id, enabled, title);
 }
 
