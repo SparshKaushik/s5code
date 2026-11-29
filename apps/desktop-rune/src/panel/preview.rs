@@ -54,12 +54,7 @@ static ERROR_ICON: rune::Icon = rune::Icon {
 
 struct Tab {
     pixels: Pixels,
-    fn page_input_available(app: &App, tab: TabId) -> bool {
-    app.ui.panel.browser.tabs.get(&tab).and_then(|t| t.stream.as_ref())
-        .is_none_or(|stream| stream.state().controller.as_deref() == Some("you"))
-}
-
-/// The address bar draft; it follows the page's URL while unfocused.
+    /// The address bar draft; it follows the page's URL while unfocused.
     bar: TextEdit,
     focused: bool,
     device: Device,
@@ -712,6 +707,11 @@ fn host(url: &str) -> Option<&str> {
 
 fn bar(app: &mut App, tab: TabId) -> &mut TextEdit {
     &mut app.ui.panel.browser.tabs.entry(tab).or_insert_with(|| Tab::new(Pixels::new())).bar
+}
+
+fn page_input_available(app: &App, tab: TabId) -> bool {
+    app.ui.panel.browser.tabs.get(&tab).and_then(|t| t.stream.as_ref())
+        .is_none_or(|stream| stream.state().controller.as_deref() == Some("you"))
 }
 
 /// The address bar `workspace.focusNext` lands on in a browser surface.
