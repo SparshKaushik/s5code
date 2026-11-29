@@ -796,7 +796,7 @@ pub fn block(app: &App, block: &str, t: &T) -> Option<El> {
         let loaded = entry.and_then(|e| e.loaded.as_ref());
         let failed = entry.is_some_and(|e| e.failed);
         let shown = match media.kind {
-            Kind::Image => picture(&key, &media, loaded, failed, framed, &gallery, t),
+            Kind::Image => picture(&key, &media, loaded, failed, framed, MAX_SIDE, &gallery, t),
             Kind::Video => {
                 let original = match &media.reference {
                     Some(Reference::Url(url)) => Some(url.as_str()),
@@ -849,24 +849,31 @@ pub fn inline(app: &App, block: &str, font: rune::tok::TextStyle, ink: Color, t:
     super::inline::paragraph(block, Vec::new(), &image, font, ink, t)
 }
 
-/// `ChatMarkdownImage` standalone: the picture at its size within 30rem, a muted frame while it
+/// `ChatMarkdownImage` standalone: the picture at its size within 30rem and `tallest`, a muted frame while it
 /// loads, and "Image unavailable" when it can't.
-fn picture(key: &str, media: &Media, loaded: Option<&Loaded>, failed: bool, framed: bool, gallery: &[String], t: &T) -> El {
+fn picture(key: &str, media: &Media, loaded: Option<&Loaded>, failed: bool, framed: bool, tallest: f32, gallery: &[String], t: &T) -> El {
+    // An aspect-ratio box takes its height from the width before `max_w`, so the cap sits on a
+    // wrapper and the box fills it.
+    let capped = |width: f32, e: El| col().w_full().max_w(width).child(e.w_full());
+    let widest = MAX_SIDE.min(tallest * 16.0 / 9.0);
     let frame = |e: El| e.radius(8.0).border(1.0, t.c.border.alpha_mul(0.4));
     let size = loaded.map(|l| l.pixels.size()).filter(|(w, h)| *w > 0 && *h > 0);
     if failed || loaded.is_some_and(Loaded::failed) {
-        return frame(col().w_full().max_w(MAX_SIDE).aspect_ratio(16.0 / 9.0).center().padding(8.0).fill(t.c.muted.alpha_mul(0.6)))
-            .role("alert")
-            .child(unavailable_label("Image unavailable", &media.name, theme::TEXT_XS, t));
+        return capped(
+            widest,
+            frame(col().aspect_ratio(16.0 / 9.0).center().padding(8.0).fill(t.c.muted.alpha_mul(0.6)))
+                .role("alert")
+                .child(unavailable_label("Image unavailable", &media.name, theme::TEXT_XS, t)),
+        );
     }
     let (Some(loaded), Some((w, h))) = (loaded, size) else {
-        return frame(el().w_full().max_w(MAX_SIDE).aspect_ratio(16.0 / 9.0).fill(t.c.muted.alpha_mul(0.6))).role("status").label("Loading image");
+        return capped(widest, frame(el().aspect_ratio(16.0 / 9.0).fill(t.c.muted.alpha_mul(0.6))).role("status").label("Loading image"));
     };
     let ratio = w as f32 / h as f32;
-    let shown = el().w_full().max_w((w as f32).min(MAX_SIDE).min(MAX_SIDE * ratio)).aspect_ratio(ratio).pixels_fit(&loaded.pixels, SurfaceFit::Fit);
+    let shown = el().aspect_ratio(ratio).pixels_fit(&loaded.pixels, SurfaceFit::Fit);
     let shown = if framed { frame(shown).clip_rounded(8.0) } else { shown };
     let (open, gallery) = (key.to_owned(), gallery.to_vec());
-    shown
+    let shown = shown
         .focusable(true)
         .role("button")
         .cursor(rune::Cursor::Pointer)
@@ -875,7 +882,8 @@ fn picture(key: &str, media: &Media, loaded: Option<&Loaded>, failed: bool, fram
             let assets = &mut app.ui.chat.timeline.assets;
             assets.open = Some(open.clone());
             assets.gallery = gallery.clone();
-        })
+        });
+    capped((w as f32).min(MAX_SIDE).min(tallest * ratio), shown)
 }
 
 /// `ChatMarkdownMediaUnavailableLabel`.
@@ -956,8 +964,8 @@ pub fn tool_image(app: &App, key: &str, resource: &Value, gallery: &[String], t:
     if entry.is_none() {
         want(app, key, &media, Access::Asset { resource: resource.clone(), env: None, fallback: None });
     }
-    let shown = picture(key, &media, entry.and_then(|e| e.loaded.as_ref()), entry.is_some_and(|e| e.failed), false, gallery, t);
-    col().max_w(MAX_SIDE).max_h(256.0).child(shown)
+    // Web's `maxHeightRem={16}`: the picture scales down to fit rather than spilling past its box.
+    picture(key, &media, entry.and_then(|e| e.loaded.as_ref()), entry.is_some_and(|e| e.failed), false, 256.0, gallery, t)
 }
 
 /// Whether the media under `key` has finished loading, either way.
@@ -1019,7 +1027,7 @@ pub fn linked(app: &App, url: &str, name: &str, kind: Kind, host: Option<&Host>,
     let shown = match kind {
         // Pull requests only link pictures and videos; the player also plays sound.
         Kind::Video | Kind::Audio => col().w_full().max_w(MAX_SIDE).child(video(&key, name, loaded, failed, Some(url), t)),
-        Kind::Image => picture(&key, &media, loaded, failed, false, gallery, t),
+        Kind::Image => picture(&key, &media, loaded, failed, false, MAX_SIDE, gallery, t),
     };
     with_actions(shown, &key, &media, true)
 }

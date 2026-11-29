@@ -390,7 +390,7 @@ pub fn notebook_view(
 
 /// AttachmentFilePreview's unsupported state, or OfficeViewer's with the reason it failed;
 /// Rune adds the way out web's browser has built in: open it in another app, or save it.
-pub fn no_preview(name: &str, reason: Option<&str>, t: &T, open: impl Fn(&mut App) + 'static, save: impl Fn(&mut App, &mut rune::Tx) + 'static) -> El {
+pub fn no_preview(name: &str, reason: Option<&str>, t: &T, open: impl Fn(&mut App, &mut rune::Tx) + 'static, save: impl Fn(&mut App, &mut rune::Tx) + 'static) -> El {
     let ext = name.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.is_empty()).unwrap_or("this format");
     let detail = match reason {
         Some(reason) => format!("{reason} Save it or open it in another app."),
@@ -409,7 +409,7 @@ pub fn no_preview(name: &str, reason: Option<&str>, t: &T, open: impl Fn(&mut Ap
             row()
                 .pt(12.)
                 .gap(8.)
-                .child(kit::Button::new("Open externally").icon(&crate::icons::EXTERNAL_LINK).variant("outline").size("xs").on_press(open).build(t))
+                .child(kit::Button::new("Open externally").icon(&crate::icons::EXTERNAL_LINK).variant("outline").size("xs").build(t).on_press_tx(open))
                 .child(kit::Button::new("Save file").icon(&crate::icons::DOWNLOAD).variant("outline").size("xs").build(t).on_press_tx(save)),
         )
 }

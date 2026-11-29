@@ -7,7 +7,7 @@ use super::{item_view, toggle};
 use crate::data::s;
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, icons};
-use rune::{El, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, Span, col, el, icon, row, text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -577,8 +577,37 @@ pub fn attempt_view(app: &App, id: &str, items: &[&Value], t: &T) -> El {
     out
 }
 
-/// WorkingTimelineRow: the turn in flight's header; compacting, behind a minimize glyph.
-pub fn working_view(label: String, compacting: bool, background: Option<El>, t: &T) -> El {
+/// ActivityShimmerOverlay's band, by character from its leading edge (its mask, 4.5rem across).
+const BAND: [f32; 9] = [0.05, 0.17, 0.4, 0.7, 1.0, 0.7, 0.4, 0.17, 0.05];
+/// The steps a sweep takes, one a second.
+const SWEEP_STEPS: i64 = 3;
+
+/// The lit characters of a `chars`-long label at clock `second`, each with how far toward bright.
+fn band(chars: usize, second: i64) -> Vec<(usize, f32)> {
+    let step = second.rem_euclid(SWEEP_STEPS);
+    let center = (2 * step + 1) * chars as i64 / (2 * SWEEP_STEPS);
+    let half = (BAND.len() / 2) as i64;
+    BAND.iter()
+        .enumerate()
+        .filter_map(|(i, w)| {
+            let at = center - half + i as i64;
+            (0..chars as i64).contains(&at).then_some((at as usize, *w))
+        })
+        .collect()
+}
+
+/// ActivityShimmerOverlay: a live label with a foreground band across it. Web sweeps the band in
+/// 30 steps every 2.2s; this steps it on the one-second clock the live timers already redraw on,
+/// so it costs no frames of its own. Off under reduced motion, as on web.
+pub fn shimmer(app: &App, label: String, ink: Color, t: &T) -> El {
+    let lit = if app.ui.chat.timeline.reduced_motion.get() { Vec::new() } else { band(label.chars().count(), app.now_ms.div_euclid(1000)) };
+    let bounds: Vec<(usize, usize)> = label.char_indices().map(|(i, c)| (i, i + c.len_utf8())).collect();
+    let spans: Vec<Span> = lit.into_iter().map(|(i, w)| Span::new(bounds[i].0, bounds[i].1).color(ink.mix(t.c.foreground, w))).collect();
+    text(label).color(ink).spans(spans)
+}
+
+/// WorkingTimelineRow: the turn in flight's header; compacting, behind a minimize glyph and lit.
+pub fn working_view(app: &App, label: String, compacting: bool, background: Option<El>, t: &T) -> El {
     let mut line = row().w_full().h(24.0).px(4.0).gap(8.0).center_y();
     if compacting {
         line = line.child(icon(&icons::MINIMIZE_2, 12.0).color(t.c.muted_foreground));
@@ -588,14 +617,14 @@ pub fn working_view(label: String, compacting: bool, background: Option<El>, t: 
         .pt(4.0)
         .pb(8.0)
         .child(
-            line.child(text(label).font(theme::TEXT_SM.lh(22.75)).color(t.c.muted_foreground))
+            line.child(if compacting { shimmer(app, label, t.c.muted_foreground, t) } else { text(label).color(t.c.muted_foreground) }.font(theme::TEXT_SM.lh(22.75)))
                 .children(background.map(|chip| row().grow(1.0).justify_end().child(chip))),
         )
         .child(el().w_full().h(1.0).fill(t.c.border.alpha_mul(0.6)))
 }
 
 /// The running turn's "Thinking" row while nothing else shows activity.
-pub fn thinking_view(t: &T) -> El {
+pub fn thinking_view(app: &App, t: &T) -> El {
     row()
         .w_full()
         .gap(8.0)
@@ -604,7 +633,7 @@ pub fn thinking_view(t: &T) -> El {
         .center_y()
         .label("Thinking")
         .child(icon(&icons::BRAIN, 16.0).color(t.c.muted_foreground))
-        .child(text("Thinking").font(theme::TEXT_SM).color(t.c.muted_foreground))
+        .child(shimmer(app, "Thinking".into(), t.c.muted_foreground, t).font(theme::TEXT_SM))
 }
 
 /// UserMessageIntentMarker's tooltip for a message that steered a running turn.
@@ -629,6 +658,14 @@ pub fn steer_marker(help: &'static str, t: &T) -> El {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_shimmer_band_steps_across_a_label_once_a_second() {
+        let peak = |second: i64| band(15, second).into_iter().find(|(_, w)| *w == 1.0).map(|(i, _)| i);
+        assert_eq!([0, 1, 2, 3].map(peak), [Some(2), Some(7), Some(12), Some(2)], "FAILED: three steps a sweep, then it starts over");
+        assert!(band(3, 0).iter().all(|(i, _)| *i < 3), "FAILED: the band stays on the label");
+        assert!(band(0, 7).is_empty());
+    }
 
     fn summarize(items: &[Value]) -> String {
         summary(&items.iter().collect::<Vec<_>>())

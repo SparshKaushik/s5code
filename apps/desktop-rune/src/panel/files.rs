@@ -2050,7 +2050,7 @@ fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
         return editor(ui, t, wrap, width, read_only(app));
     }
     let no_preview = |reason: Option<&str>| {
-        fp::no_preview(fp::file_name(&ui.selected), reason, t, |s: &mut App| use_asset(s, AssetUse::External), save_as)
+        fp::no_preview(fp::file_name(&ui.selected), reason, t, |s: &mut App, _: &mut Tx| use_asset(s, AssetUse::External), save_as)
     };
     if let Some(viewer) = &ui.viewer {
         if viewer.loading_full_text() {
