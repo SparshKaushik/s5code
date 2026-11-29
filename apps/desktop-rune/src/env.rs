@@ -294,9 +294,13 @@ pub fn park(s: &mut App, key: &str, src: Source) {
 }
 
 #[cfg(windows)]
-pub fn register_wsl(s: &mut App, distro: &str, base: &str, bearer: &str) {
-    let Some(key) = crate::desktop::wsl::instance_id(distro) else { return };
+pub fn register_wsl(s: &mut App, key: String, distro: &str, base: &str, bearer: &str) {
     let src = connect_to(s, &key, base, bearer);
+    attach_wsl(s, key, distro, src);
+}
+
+#[cfg(windows)]
+fn attach_wsl(s: &mut App, key: String, distro: &str, src: Source) {
     if let Some((old, _)) = s.ui.env.managed_wsl.take() {
         if old == key && s.ui.env.active == old {
             s.src = src;
@@ -313,6 +317,45 @@ pub fn register_wsl(s: &mut App, distro: &str, base: &str, bearer: &str) {
     park(s, &key, src);
     s.ui.env.managed_wsl = Some((key, distro.to_owned()));
     merge(s);
+}
+
+#[cfg(windows)]
+pub fn unregister_wsl(s: &mut App) {
+    let Some((key, _)) = s.ui.env.managed_wsl.take() else { return };
+    let active = s.ui.env.active == key;
+    if active { switch(s, LOCAL); }
+    s.ui.env.parked.retain(|(id, _)| id != &key);
+    merge(s);
+    if active { s.navigate(Route::Home { project_id: None }); }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn managed_wsl_is_discoverable_but_never_saved_as_a_paired_environment() {
+    let mut app = App::new();
+    let key = "wsl:default";
+    attach_wsl(&mut app, key.into(), "Ubuntu", Source::Fixture(crate::data::empty_state()));
+    assert_eq!(wsl_distro(&app, key), Some("Ubuntu"));
+    assert_eq!(label(&app, key), "WSL (Ubuntu)");
+    assert!(keys(&app).iter().any(|id| id == key));
+    assert!(source(&app, key).is_some());
+    assert!(app.ui.env.saved.iter().all(|entry| entry.id != key));
+
+    switch(&mut app, key);
+    unregister_wsl(&mut app);
+    assert_eq!(app.ui.env.active, LOCAL);
+    assert!(source(&app, key).is_none());
+    assert!(!keys(&app).iter().any(|id| id == key));
+}
+
+#[cfg(windows)]
+pub fn wsl_running(s: &App) -> bool {
+    s.ui.env.managed_wsl.is_some()
+}
+
+#[cfg(windows)]
+pub fn wsl_connected(s: &App) -> bool {
+    s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| connected(s, key))
 }
 
 #[cfg(windows)]

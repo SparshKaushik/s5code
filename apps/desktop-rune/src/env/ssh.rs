@@ -1279,7 +1279,7 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
 }
 
 /// `EXACT_ARCHIVE_VERSION`: the version names a directory the runner removes and recreates.
-fn exact_version(version: &str) -> bool {
+pub(crate) fn exact_version(version: &str) -> bool {
     let (core, pre) = match version.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
         None => (version, None),
@@ -1290,7 +1290,7 @@ fn exact_version(version: &str) -> bool {
         && pre.is_none_or(|pre| pre.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
 }
 
-fn release_base_url() -> String {
+pub(crate) fn release_base_url() -> String {
     let base = std::env::var("T3CODE_RELEASE_BASE_URL").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| RELEASE_BASE_URL.to_owned());
     base.trim().trim_end_matches('/').to_owned()
 }
