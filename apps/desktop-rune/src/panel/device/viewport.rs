@@ -164,6 +164,8 @@ pub struct Scene {
     pub eye: Option<[f32; 3]>,
     pub started: Instant,
     pub screen_size: Option<(f64, f64)>,
+    /// The Duo display shown is waiting out its shutdown blank (`DuoView::activating`).
+    pub activating: bool,
 }
 
 impl Scene {
@@ -396,7 +398,7 @@ impl Gpu {
         let screen = match scene.panel { 1 => 1, 3 => 2, _ => 0 };
         scene.pixels.read(|width, height, generation, rgba| {
             if self.generation == generation || width == 0 || height == 0 || rgba.len() != (width as usize * height as usize * 4)
-                || !frame_matches((width, height), scene.screen_size)
+                || !super::duo::accepts_frame((width, height), rgba, scene.screen_size, scene.activating)
             {
                 return;
             }
@@ -561,11 +563,6 @@ impl Gpu {
     }
 }
 
-fn frame_matches((w, h): (u32, u32), screen: Option<(f64, f64)>) -> bool {
-    let Some((width, height)) = screen else { return true };
-    (f64::from(w) / f64::from(h) - width / height).abs() <= 1. / f64::from(h) + 1. / height
-}
-
 impl Compositor<App> for Viewport {
     fn render(&mut self, f: &mut Frame<'_, App>) {
         let Some(rect) = slot(&f.rt.instances).map(|i| i.rect) else { return f.draw_ui() };
@@ -599,18 +596,6 @@ mod tests {
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{e:?}"));
-        }
-    }
-
-    #[test]
-    fn the_duo_feed_matches_the_active_display_before_replacing_its_frame() {
-        for (pixels, screen, matches) in [
-            ((852, 392), Some((2868., 1320.)), true),
-            ((852, 392), Some((1179., 2556.)), false),
-            ((393, 852), Some((1179., 2556.)), true),
-            ((393, 852), None, true),
-        ] {
-            assert_eq!(frame_matches(pixels, screen), matches);
         }
     }
 }

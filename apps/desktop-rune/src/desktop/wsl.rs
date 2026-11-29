@@ -83,12 +83,47 @@ pub fn unc_to_linux(path: &str) -> Option<(&str, String)> {
     Some((distro, format!("/{}", parts.filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/"))))
 }
 
-pub fn drive_to_linux(path: &str) -> Option<String> {
+/// A Windows drive path under the distro's automount `root`, as `wslpath -u` (Electron's
+/// `windowsToWslPath`) maps it.
+pub fn drive_to_linux(path: &str, root: &str) -> Option<String> {
     let [drive, b':', b'\\' | b'/', ..] = path.as_bytes() else { return None };
     if !drive.is_ascii_alphabetic() { return None; }
     let drive = drive.to_ascii_lowercase() as char;
     let rest = path[3..].replace('\\', "/");
-    Some(if rest.is_empty() { format!("/mnt/{drive}") } else { format!("/mnt/{drive}/{rest}") })
+    Some(if rest.is_empty() { format!("{root}{drive}") } else { format!("{root}{drive}/{rest}") })
+}
+
+/// `[automount] root` from a distro's `/etc/wsl.conf`, ending in `/`: `/mnt/` unless set to an
+/// absolute path.
+pub fn automount_root(conf: &str) -> String {
+    let mut section = "";
+    let mut root = None;
+    for line in conf.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim();
+        } else if section.eq_ignore_ascii_case("automount")
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("root")
+        {
+            root = Some(value.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_owned());
+        }
+    }
+    let root = root.filter(|r| r.starts_with('/')).unwrap_or_else(|| "/mnt/".into());
+    if root.ends_with('/') { root } else { format!("{root}/") }
+}
+
+/// The WSL settings as saved.
+#[cfg(windows)]
+pub fn saved() -> Settings {
+    windows::document().map(|doc| Settings::from_document(&doc)).unwrap_or_default()
+}
+
+/// The distro's automount root, read through its UNC share while it runs.
+#[cfg(windows)]
+pub fn distro_automount_root(distro: &str) -> String {
+    let conf = valid_distro(distro).then(|| std::fs::read_to_string(format!(r"\\wsl.localhost\{distro}\etc\wsl.conf")).ok()).flatten();
+    automount_root(conf.as_deref().unwrap_or_default())
 }
 
 pub fn linux_to_unc(distro: &str, path: &str) -> Option<String> {
@@ -304,13 +339,25 @@ mod tests {
     }
 
     #[test]
+    fn drives_mount_under_the_distros_automount_root() {
+        assert_eq!(automount_root(""), "/mnt/");
+        assert_eq!(automount_root("[automount]\nenabled = true\n"), "/mnt/");
+        assert_eq!(automount_root("[boot]\nsystemd=true\n\n[AutoMount]\nroot = /windir\n"), "/windir/");
+        assert_eq!(automount_root("[automount]\nroot=\"/\"  # drives at the top\n"), "/");
+        assert_eq!(automount_root("[network]\nroot = /elsewhere/\n[automount]\n# root = /commented/\n"), "/mnt/", "only the automount section's own key");
+        assert_eq!(automount_root("[automount]\nroot = relative\n"), "/mnt/", "wslpath needs an absolute root");
+        assert_eq!(drive_to_linux(r"E:\src\app", &automount_root("[automount]\nroot = /windir/")), Some("/windir/e/src/app".into()));
+    }
+
+    #[test]
     fn translates_absolute_paths_in_their_owning_distro() {
         assert_eq!(unc_to_linux(r"\\WSL$\Dev Distro\home\me"), Some(("Dev Distro", "/home/me".into())));
         assert_eq!(unc_to_linux(r"\\wsl.localhost\Ubuntu"), Some(("Ubuntu", "/".into())));
         assert_eq!(unc_to_linux(r"\\example\Ubuntu\home"), None);
         assert_eq!(unc_to_linux(r"\\wsl$\..\home"), None);
-        assert_eq!(drive_to_linux(r"C:\Users\me"), Some("/mnt/c/Users/me".into()));
-        assert_eq!(drive_to_linux(r"C:relative"), None);
+        assert_eq!(drive_to_linux(r"C:\Users\me", "/mnt/"), Some("/mnt/c/Users/me".into()));
+        assert_eq!(drive_to_linux(r"D:\", "/"), Some("/d".into()));
+        assert_eq!(drive_to_linux(r"C:relative", "/mnt/"), None);
         assert_eq!(linux_to_unc("Ubuntu", "/tmp/a"), Some(r"\\wsl.localhost\Ubuntu\tmp\a".into()));
         assert_eq!(instance_id(Some("Dev Distro")).as_deref(), Some("wsl:Dev Distro"));
         assert!(instance_id(Some("../Ubuntu")).is_none());

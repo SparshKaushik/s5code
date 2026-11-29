@@ -46,8 +46,8 @@ const READINESS_TIMEOUT: Duration = Duration::from_secs(180);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
 /// contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED and SERVER_EXIT_CODE_MANAGED_POLICY: never restart.
-const EXIT_STATE_DIR_OWNED: i32 = 78;
-const EXIT_MANAGED_POLICY: i32 = 77;
+pub(crate) const EXIT_STATE_DIR_OWNED: i32 = 78;
+pub(crate) const EXIT_MANAGED_POLICY: i32 = 77;
 /// Electron's STARTUP_FAILURE_RESTART_ATTEMPTS and STARTUP_FAILURE_OUTPUT_CHARS.
 const STARTUP_FAILURE_ATTEMPTS: u32 = 3;
 const STARTUP_FAILURE_OUTPUT_CHARS: usize = 4_000;

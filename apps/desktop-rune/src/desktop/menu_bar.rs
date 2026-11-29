@@ -372,9 +372,18 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
 }
 
 pub(super) fn scene(s: &mut App) {
+    scene_bar(s);
+    s.ui.desktop.menu_bar.open(Group::View);
+}
+
+pub(super) fn scene_bar(s: &mut App) {
     crate::scene_clock(s);
     s.ui.desktop.menu_bar.visible = true;
-    s.ui.desktop.menu_bar.open(Group::View);
+}
+
+pub(super) fn scene_file(s: &mut App) {
+    scene_bar(s);
+    s.ui.desktop.menu_bar.open(Group::File);
 }
 
 #[cfg(test)]
