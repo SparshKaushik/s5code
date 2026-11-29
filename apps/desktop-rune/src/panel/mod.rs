@@ -1890,29 +1890,41 @@ fn tab_menu(app: &App, t: &T, surface: Surface, at: (f32, f32), out: &mut Vec<El
             toast::add(s, Toast::new("Path copied", Some(&path), Kind::Success), Some(toast::TIMEOUT_MS));
         }));
     }
-    let close_where = move |keep: fn(usize, usize) -> bool| {
-        move |s: &mut App| {
-            done(s);
-            let doomed: Vec<Surface> = s.ui.panel.surfaces.iter().enumerate().filter(|&(i, _)| !keep(i, index)).map(|(_, &v)| v).collect();
-            let mut groups = Vec::new();
-            for surface in doomed {
-                if let Some(tabs::Target::Terminal(group)) = s.ui.panel.tabs.target(surface) {
-                    groups.push(group.clone());
-                } else {
-                    close(s, surface);
-                }
-            }
-            drawer::request_close_groups(s, groups);
-        }
-    };
     menu.item(kit::MenuItem::new("Close").on_select(move |s: &mut App| {
         done(s);
         close(s, surface);
     }))
-    .item(kit::MenuItem::new("Close others").disabled(surfaces.len() <= 1).on_select(close_where(|i, index| i == index)))
-    .item(kit::MenuItem::new("Close to the right").disabled(index + 1 >= surfaces.len()).on_select(close_where(|i, index| i <= index)))
-    .item(kit::MenuItem::new("Close all").on_select(close_where(|_, _| false)))
+    .item(kit::MenuItem::new("Close others").disabled(surfaces.len() <= 1).on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::Others)))
+    .item(kit::MenuItem::new("Close to the right").disabled(index + 1 >= surfaces.len()).on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::Right)))
+    .item(kit::MenuItem::new("Close all").on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::All)))
     .overlay(&kit::theme(t), out);
+}
+
+#[derive(Clone, Copy)]
+enum TabClose { Others, Right, All }
+
+fn close_tab_group(app: &mut App, anchor: Surface, mode: TabClose) {
+    app.ui.panel.tab_menu = None;
+    let surfaces = &app.ui.panel.surfaces;
+    let Some(index) = surfaces.iter().position(|&surface| surface == anchor) else { return };
+    let active = app.ui.panel.active;
+    let mut doomed: Vec<_> = match mode {
+        TabClose::Others => surfaces.iter().copied().filter(|surface| *surface != anchor).collect(),
+        TabClose::Right => surfaces[index + 1..].to_vec(),
+        TabClose::All => surfaces.clone(),
+    };
+    doomed.sort_by_key(|&surface| Some(surface) == active);
+    let use_anchor = !matches!(mode, TabClose::All) && active.is_none_or(|active| doomed.contains(&active));
+    let mut groups = Vec::new();
+    for surface in doomed {
+        if let Some(tabs::Target::Terminal(group)) = app.ui.panel.tabs.target(surface) {
+            groups.push(group.clone());
+        } else {
+            close(app, surface);
+        }
+    }
+    if use_anchor && app.ui.panel.active != Some(anchor) { activate(app, anchor); }
+    drawer::request_close_groups(app, groups);
 }
 
 /// One item per browser profile, each opening a tab in it.
@@ -2053,6 +2065,20 @@ mod tests {
         assert!(reopen_closed(&mut app, &mut Tx::default()));
         assert_eq!(app.ui.panel.active, Some(active));
         assert!(app.ui.shell.panel_open);
+    }
+
+    #[test]
+    fn bulk_close_keeps_the_requested_anchor_and_reopens_the_original_active_tab_first() {
+        let mut app = App::new();
+        scene(&mut app, None);
+        for path in ["a.rs", "b.rs", "c.rs", "d.rs"] { open_file(&mut app, path.into()); }
+        let tabs = app.ui.panel.surfaces.clone();
+        activate(&mut app, tabs[2]);
+        close_tab_group(&mut app, tabs[1], TabClose::Right);
+        assert_eq!(app.ui.panel.surfaces, tabs[..2]);
+        assert_eq!(app.ui.panel.active, Some(tabs[1]));
+        assert!(reopen_closed(&mut app, &mut Tx::default()));
+        assert_eq!(app.ui.panel.active, Some(tabs[2]));
     }
 
     #[test]

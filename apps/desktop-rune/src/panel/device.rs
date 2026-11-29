@@ -833,7 +833,7 @@ fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
     let camera = scene.camera(size.0 / size.1);
     let (x, y) = (d.x / size.0, d.y / size.1);
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return };
-    if stream.duo.pinch_until().is_some() { return; }
+    if stream.duo.pinching() { return; }
     let ended = d.cancelled() || matches!(d.phase, Phase::Up);
     let now = now_ms();
     let duo = scene.model.hinge.is_some();
@@ -862,6 +862,7 @@ fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
                     Some(Grab::Touch(f64::from(u), f64::from(v)))
                 }
                 None => {
+                    stream.duo.clear_hinge_anchor();
                     choosing(stream, |m, choose| m.drag_active(true, now, choose));
                     Some(Grab::Orbit(d.x, d.y))
                 }
@@ -895,7 +896,7 @@ fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
 fn wheel_3d(s: &mut App, e: rune::WheelEvent, size: (f32, f32), tx: &mut Tx) -> bool {
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
     // Turning during a touch would move the point it holds on the screen.
-    if stream.grab.is_some() || stream.duo.pinch_until().is_some() || e.mods.ctrl || e.mods.cmd {
+    if stream.grab.is_some() || stream.duo.pinching() || e.mods.ctrl || e.mods.cmd {
         return true;
     }
     if e.momentum || matches!(e.phase, rune::GesturePhase::Ended) {
@@ -908,6 +909,7 @@ fn wheel_3d(s: &mut App, e: rune::WheelEvent, size: (f32, f32), tx: &mut Tx) -> 
     if e.dx == 0. && e.dy == 0. {
         return true;
     }
+    stream.duo.clear_hinge_anchor();
     stream.motion.orbit(e.dx.clamp(-size.0 / 4., size.0 / 4.), e.dy.clamp(-size.1 / 4., size.1 / 4.), now_ms());
     stream.wheel_until = Some(Instant::now() + WHEEL_IDLE);
     tx.wake_after(Duration::ZERO);
@@ -920,12 +922,12 @@ fn pinch_3d(s: &mut App, e: rune::MagnifyEvent, size: (f32, f32), tx: &mut Tx) -
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
     let now = now_ms();
     if e.phase == rune::GesturePhase::Ended {
-        if stream.duo.pinch_until().is_none() { return false; }
+        if !stream.duo.pinching() { return false; }
         stream.duo.end_pinch();
         tx.wake_after(Duration::ZERO);
         return true;
     }
-    if stream.duo.pinch_until().is_none() {
+    if !stream.duo.pinching() {
         let camera = scene.camera(size.0 / size.1);
         if !model::on_hinge_leaf(&scene.model, &scene.parts, &scene.world, &camera, e.x / size.0, e.y / size.1) {
             return true;
@@ -936,7 +938,7 @@ fn pinch_3d(s: &mut App, e: rune::MagnifyEvent, size: (f32, f32), tx: &mut Tx) -
         }
         stream.wheel_until = None;
         stream.motion.set_pose(stream.motion.rotation, now, true);
-        stream.duo.begin_pinch(&screen, now);
+        stream.duo.begin_pinch(&screen, now, e.phase == rune::GesturePhase::Began);
     }
     if e.delta.is_finite() && e.delta > -1.
         && let Some((angle, correction)) = stream.duo.pinch(e.delta.ln_1p(), now)
@@ -982,7 +984,12 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
         if let Some(at) = stream.duo.handoff_deadline() {
             tx.wake_after(Duration::from_secs_f64(((at - now_ms()) / 1000.).max(0.)));
         }
-        moved |= stream.duo.ease(now_ms());
+        let previous_angle = stream.duo.angle;
+        moved |= stream.duo.ease(frame_time);
+        if let Some(correction) = stream.duo.hinge_correction(previous_angle) {
+            let rotation = motion::mul(stream.motion.rotation, correction);
+            stream.motion.set_pose(rotation, frame_time, true);
+        }
     }
     moved |= stream.motion.advance(now_ms());
     let mut framing = false;
