@@ -97,8 +97,10 @@ it.effect.each([
 it.effect("HTTP error detail does not split an emoji at the cutoff", () =>
   Effect.gen(function* () {
     const prefix = "a".repeat(299);
-    const upstream: typeof fetch = async () =>
-      Response.json({ error: { message: `${prefix}🚀` } }, { status: 400 });
+    const upstream: typeof fetch = Object.assign(
+      async () => Response.json({ error: { message: `${prefix}🚀` } }, { status: 400 }),
+      { preconnect: () => {} },
+    );
     const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
       .listModels({ baseUrl: "https://api.test/v1", apiKey: "", label: "Test API" })
       .pipe(
@@ -295,13 +297,18 @@ it.effect.each([
         "https://api.test/v1/?#",
       ]) {
         const seen: Array<{ pathname: string; search: string; hash: string }> = [];
-        const upstream = vi.fn<typeof fetch>(async (url, init) => {
-          const parsed = new URL(String(url));
-          seen.push({ pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
-          return (init?.method ?? "GET") === "GET"
-            ? Response.json({ data: [{ id: "some/model" }] })
-            : Response.json(api.reply);
-        });
+        const upstream = vi.fn<typeof fetch>(
+          Object.assign(
+            async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+              const parsed = new URL(String(url));
+              seen.push({ pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
+              return (init?.method ?? "GET") === "GET"
+                ? Response.json({ data: [{ id: "some/model" }] })
+                : Response.json(api.reply);
+            },
+            { preconnect: () => {} },
+          ),
+        );
         const config = yield* decodeTextGeneratorConfig({
           kind: api.kind,
           baseUrl,

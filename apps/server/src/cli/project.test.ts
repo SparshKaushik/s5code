@@ -206,10 +206,13 @@ it.effect(
         }),
       });
       let liveRequests = 0;
-      const liveFetch: typeof globalThis.fetch = async () => {
-        liveRequests++;
-        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
-      };
+      const liveFetch: typeof globalThis.fetch = Object.assign(
+        async () => {
+          liveRequests++;
+          return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+        },
+        { preconnect: () => {} },
+      );
       const localError = yield* runCli([
         "project",
         "add",
