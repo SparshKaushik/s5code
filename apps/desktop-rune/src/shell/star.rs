@@ -1,6 +1,6 @@
 //! Web's `GitHubStarPrompt`: after more than five sent prompts, asks once per session for a star
 //! until dismissed, unless the environment's GitHub account already starred the repository. It
-//! waits until the user is idle. Rune has no confetti for the thanks.
+//! waits until the user is idle. The thanks comes with a burst of confetti.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -132,6 +132,7 @@ fn open_in_browser(s: &mut App, id: u64) {
 fn thank(s: &mut App, id: u64) {
     dismiss(s);
     stack::update(s, id, stack::Toast::new("Thanks for the star!", Some("It really helps T3 Code grow."), Kind::Success), Some(5000));
+    crate::shell::confetti::burst(s);
 }
 
 pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
@@ -175,10 +176,15 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     false
 }
 
-/// Scenes: the prompt, as asked after the idle wait.
-pub(crate) fn scene(s: &mut App) {
+/// Scenes: the prompt, as asked after the idle wait, or the thanks on the burst's first frame.
+pub(crate) fn scene(s: &mut App, thanked: bool) {
     let env = s.ui.env.active.clone();
+    let id = stack::next_id(s);
     show(s, &env);
+    if thanked {
+        thank(s, id);
+        crate::shell::confetti::scene(s);
+    }
 }
 
 #[cfg(test)]

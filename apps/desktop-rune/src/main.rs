@@ -232,7 +232,11 @@ fn poll_host(s: &mut App) -> bool {
     true
 }
 
-fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
+    crash::shield(s, |s| poll_all(s, t, tx)).unwrap_or(true)
+}
+
+fn poll_all(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let mut changed = poll_host(s);
     changed |= env::drain(s);
     #[cfg(windows)]
@@ -268,6 +272,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= shell::notices::poll(s);
     changed |= shell::announcer::poll(s);
     changed |= shell::star::poll(s, tx);
+    changed |= shell::confetti::poll(s, tx);
     changed |= shell::sidebar::everything::poll(s, tx);
     changed |= shell::toast::poll(s, tx);
     changed |= onboarding::poll(s, tx);
@@ -292,6 +297,14 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    crash::shield(s, |s| keys(s, e, tx)).unwrap_or(true)
+}
+
+fn on_wheel(s: &mut App, wheel: &rune::WheelWatch, tx: &mut Tx) {
+    crash::shield(s, |s| shell::swipe::on_wheel(s, wheel, tx));
+}
+
+fn keys(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     if desktop::menu_key(s, e, tx) {
         return true;
     }
@@ -323,7 +336,7 @@ pub fn is_dark(s: &App, cx: &Cx<App>) -> bool {
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t: T = settings::apply_theme(s, theme::theme(is_dark(s, cx)));
     let app = crash::guard(s, cx, &t, |cx| shell::view(s, cx, &t));
-    desktop::frame(s, cx, app, &t)
+    crash::frame(s, cx, &t, |cx| desktop::frame(s, cx, app, &t))
 }
 
 /// Every module's scenes, gathered once.
@@ -360,7 +373,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        on_wheel: Some(shell::swipe::on_wheel),
+        on_wheel: Some(on_wheel),
         scenes: scenes(),
         ..AppSpec::new("S5 Code", desktop::initial_size(), App::new, view)
     };
@@ -376,10 +389,12 @@ fn main() {
     desktop::macos::handle_open_documents(app.handle());
     #[cfg(unix)]
     desktop::signals::install(app.handle());
-    app.run();
+    // A handler's panic ends the event loop; the app relaunches on its crash screen.
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || app.run())).err().map(crash::ended);
     notify::shutdown();
     panel::browser::shutdown();
     host::shutdown();
     env::ssh::shutdown();
     drop(instance);
+    crash::relaunch(ended);
 }
