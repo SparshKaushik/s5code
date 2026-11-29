@@ -167,6 +167,15 @@ pub fn browse_query(v: &str, os: &str) -> bool {
     ["./", "../", ".\\", "..\\", "/", "~/"].iter().any(|p| v.starts_with(p))
         || (os.to_lowercase().starts_with("win") && windows_absolute(v))
 }
+/// Electron's `resolvePickFolderDefaultPath`: `~` is this computer's home.
+fn expand_home(v: &str, home: Option<&str>) -> String {
+    let (Some(home), Some(rest)) = (home.filter(|home| !home.is_empty()), v.strip_prefix('~')) else { return v.into() };
+    match rest {
+        "" => home.into(),
+        rest if rest.starts_with(['/', '\\']) => std::path::Path::new(home).join(&rest[1..]).to_string_lossy().into_owned(),
+        _ => v.into(),
+    }
+}
 fn resolve(v: &str, cwd: Option<&str>) -> String {
     let v = v.trim();
     let (Some(cwd), true) = (cwd, relative(v)) else {
@@ -996,9 +1005,10 @@ pub fn pick_folder(s: &mut App, tx: &mut Tx) {
     let wsl = crate::env::wsl_distro(s, &target(s)).map(str::to_owned);
     #[cfg(windows)]
     let initial = wsl.as_ref().and_then(|distro| {
-        crate::desktop::wsl::linux_to_unc(distro, &initial)
-            .or_else(|| crate::desktop::wsl::linux_to_unc(distro, "/home"))
+        let home = crate::desktop::wsl::runtime::user_home(distro);
+        crate::desktop::wsl::pick_folder_default(distro, &initial, home.as_deref())
     }).unwrap_or(initial);
+    let initial = expand_home(&initial, std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok().as_deref());
     let mut options = rune::FileDialogOptions { title: "Add project".into(), ..Default::default() };
     if initial.starts_with('/') || windows_absolute(&initial) {
         options.directory = Some(initial.into());
@@ -1268,6 +1278,11 @@ mod tests {
         assert!(!browse_query("settings", "linux"));
         assert_eq!(resolve("../web", Some("/repo/apps/server")), "/repo/apps/web");
         assert_eq!(resolve("/srv/app/", None), "/srv/app");
+        let home = if cfg!(windows) { r"C:\Users\me" } else { "/home/me" };
+        assert_eq!(expand_home("~", Some(home)), home);
+        assert_eq!(expand_home("~/src", Some(home)), format!("{home}{}src", std::path::MAIN_SEPARATOR));
+        assert_eq!(expand_home("~other", Some(home)), "~other");
+        assert_eq!(expand_home("~/src", None), "~/src");
         assert_eq!(title_from_path("/home/me/my-app/"), "my-app");
         assert_eq!(compare("C:/Users/Me/"), "c:\\users\\me");
     }
