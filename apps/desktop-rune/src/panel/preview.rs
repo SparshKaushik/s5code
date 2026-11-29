@@ -4415,13 +4415,14 @@ mod tests {
         app.ui.panel.browser.tabs.get_mut(&second).unwrap().partition = "profile-b".into();
         let origin = "https://example.test";
         let mut tx = Tx::default();
+        let request = |id, image| ClipboardRequest { id, context: "frame".into(), image };
 
-        clipboard_read(&mut app, &mut tx, first, 1, origin.into());
+        clipboard_read(&mut app, &mut tx, first, request(1, false), origin.into());
         assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(first));
         answer_prompt(&mut app, &mut tx, false);
-        clipboard_read(&mut app, &mut tx, first, 2, origin.into());
+        clipboard_read(&mut app, &mut tx, first, request(2, true), origin.into());
         assert!(app.ui.panel.browser.prompt.is_none());
-        clipboard_read(&mut app, &mut tx, second, 3, origin.into());
+        clipboard_read(&mut app, &mut tx, second, request(3, true), origin.into());
         assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(second));
     }
 
