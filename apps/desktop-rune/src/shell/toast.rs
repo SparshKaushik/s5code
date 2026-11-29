@@ -66,6 +66,10 @@ pub(crate) struct Toast {
     pub notification_key: Option<String>,
     /// `hideCopyButton`: an error toast copies its description unless this is set.
     pub hide_copy: bool,
+    /// `onClose`: runs when the user closes it with its dismiss button.
+    pub on_close: Option<Rc<dyn Fn(&mut App)>>,
+    /// `actionLayout: "stacked-end"` with a ghost secondary: actions on their own row, at the end.
+    pub stacked: bool,
 }
 
 impl Toast {
@@ -86,6 +90,8 @@ impl Toast {
             thread: None,
             notification_key: None,
             hide_copy: false,
+            on_close: None,
+            stacked: false,
         }
     }
 }
@@ -280,9 +286,13 @@ fn card(toast: &Toast, t: &T) -> El {
             );
         }
     }
-    let mut content = row().w_full().pl(14.0).pr(if trailing { 24.0 } else { 14.0 }).py(12.0).gap(6.0).center_y().child(body);
+    let mut content = if toast.stacked {
+        col().w_full().pl(14.0).pr(24.0).py(12.0).gap(10.0).child(body)
+    } else {
+        row().w_full().pl(14.0).pr(if trailing { 24.0 } else { 14.0 }).py(12.0).gap(6.0).center_y().child(body)
+    };
     if trailing {
-        let mut controls = row().gap(6.0).center_y().shrink();
+        let mut controls = (if toast.stacked { row().w_full().justify_end() } else { row().shrink() }).gap(6.0).center_y();
         if let Some(text) = copy_error {
             let copied = toast.copied.iter().any(|(l, _)| l == COPY_ERROR);
             let label = if copied { "Copied error" } else { COPY_ERROR };
@@ -301,7 +311,7 @@ fn card(toast: &Toast, t: &T) -> El {
             let copied = toast.copied.iter().any(|(l, _)| l == label);
             let off = toast.disabled.contains(label);
             let button = kit::Button::new(if copied { "Copied!".to_string() } else { label.clone() })
-                .variant(if *primary { "default" } else { "outline" })
+                .variant(if *primary { "default" } else if toast.stacked { "ghost" } else { "outline" })
                 .size("xs")
                 .disabled(copied || off)
                 .build(t);
@@ -322,7 +332,13 @@ fn card(toast: &Toast, t: &T) -> El {
         .border(1.0, t.c.border.alpha_mul(0.6))
         .cursor(Cursor::Pointer)
         .child(icon(&icons::X, 12.0).color(t.c.muted_foreground))
-        .on_press(move |s: &mut App| close(s, id));
+        .on_press(move |s: &mut App| {
+            let on_close = s.ui.shell.toasts.toasts.iter().find(|t| t.id == id).and_then(|t| t.on_close.clone());
+            close(s, id);
+            if let Some(f) = on_close {
+                f(s);
+            }
+        });
     kit::motion::popup(kit::menu::glass(col().key(format!("toast-{id}")).role("status").w_full().child(content).child(dismiss), &k, false))
 }
 

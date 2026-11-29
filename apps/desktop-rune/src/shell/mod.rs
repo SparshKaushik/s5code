@@ -1,8 +1,10 @@
 //! The window's frame: sidebar, the main column the route fills, and the right panel.
 
+pub mod announcer;
 pub mod chatgpt_welcome;
 pub mod confirm;
 pub mod lifecycle;
+pub mod notices;
 pub mod sidebar;
 pub mod palette;
 pub mod quit;
@@ -28,6 +30,8 @@ pub struct Ui {
     pub chatgpt_welcome: chatgpt_welcome::Ui,
     pub lifecycle: lifecycle::Ui,
     pub slow_requests: slow_requests::Ui,
+    pub notices: notices::Ui,
+    pub announcer: announcer::Ui,
     /// The appearance last drawn, for the theme editor chord.
     pub dark: std::cell::Cell<bool>,
 }
@@ -69,6 +73,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("toasts-expanded", |s| {
         open_titled(s, "Replay showcase");
         toast::scene(s, true);
+    }),
+    ("toasts-host-freeze", |s| {
+        open_titled(s, "Replay showcase");
+        notices::scene(s, true);
+    }),
+    ("toasts-permission-update", |s| {
+        open_titled(s, "Replay showcase");
+        notices::scene(s, false);
     }),
     ("chatgpt-welcome", |s| {
         open_titled(s, "Replay showcase");

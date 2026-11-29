@@ -264,6 +264,8 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= chat::details::poll(s);
     changed |= notify::poll(s);
     changed |= shell::slow_requests::poll(s, tx);
+    changed |= shell::notices::poll(s);
+    changed |= shell::announcer::poll(s);
     changed |= shell::sidebar::everything::poll(s, tx);
     changed |= shell::toast::poll(s, tx);
     changed |= onboarding::poll(s, tx);
