@@ -326,7 +326,8 @@ pub fn header(s: &App, t: &T, d: &Draft) -> Option<El> {
 fn toggle_menu(s: &mut App) {
     let composer = &mut s.ui.chat.composer;
     composer.code_menu = !composer.code_menu;
-    composer.code_query = TextEdit { focused: composer.code_menu, ..TextEdit::default() };
+    composer.code_query = TextEdit::new("");
+    composer.code_query.focused = composer.code_menu;
 }
 
 /// The languages a search keeps (ComboboxItem's label filter), case aside.
