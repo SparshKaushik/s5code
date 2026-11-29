@@ -48,6 +48,7 @@ type Stamp = (String, [usize; 3], bool);
 pub struct State {
     /// The strip under the pointer or the keyboard, whose turn the preview shows.
     pub active: Option<usize>,
+    rail_focused: bool,
     cache: RefCell<Option<(Stamp, Rc<[Item]>)>>,
     /// The items whose prompts are in the timeline's viewport, by thread; set from the list's
     /// visible rows only when it changes.
@@ -283,7 +284,15 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 state.active = index;
             }
         })
-        .on_press_tx(move |app: &mut App, tx| jump(app, tx, &press_list, &press_items, None))
+        .on_focus_change(move |app: &mut App, focused, _: &mut Tx| {
+            let state = &mut app.ui.chat.timeline.minimap;
+            state.rail_focused = focused;
+            state.active = focused.then(|| state.active.unwrap_or(current.unwrap_or(0)));
+        })
+        .on_press_tx(move |app: &mut App, tx| {
+            jump(app, tx, &press_list, &press_items, None);
+            tx.blur();
+        })
         .on_key({
             let (items, list) = (items.clone(), list.clone());
             move |app: &mut App, e: &KeyEvent, tx: &mut Tx| {
@@ -310,10 +319,11 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
         .pin(Some(STRIP_LEFT), Some(((body_h - rail_h) / 2.0).max(0.0)), None, None)
         .w(hit)
         .h(rail_h)
-        .hover_group()
-        .on_hover_change(|app: &mut App, inside, _: &mut Tx| {
+        .hover_focus_group()
+        .on_hover_change(move |app: &mut App, inside, _: &mut Tx| {
             if !inside {
-                app.ui.chat.timeline.minimap.active = None;
+                let state = &mut app.ui.chat.timeline.minimap;
+                state.active = state.rail_focused.then(|| current.unwrap_or(0));
             }
         })
         .child(rail);
@@ -329,7 +339,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 let (list, row) = (list.clone(), items[index].key.clone());
                 button = button.on_press_tx(move |_: &mut App, tx| tx.scroll_center_in(list.clone(), row.clone()));
             }
-            root = root.child(el().key(key).absolute(-6.0, y).hover_group().child(button.group_opacity(0.0, 1.0)));
+            root = root.child(el().key(key).absolute(-6.0, y).hover_focus_group().child(button.group_opacity(0.0, 1.0)));
         }
     }
     if let Some(index) = active {

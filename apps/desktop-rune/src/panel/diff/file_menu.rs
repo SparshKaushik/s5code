@@ -7,10 +7,16 @@ use crate::{App, data, kit, theme::T};
 #[derive(Default)]
 pub struct State {
     /// The file and where the menu opened.
-    at: Option<(String, (f32, f32))>,
+    at: Option<(Target, (f32, f32))>,
     sub: bool,
     /// `shell.openInEditor` requests and the toast title and path a failure shows.
     pending: Vec<(u64, String, String)>,
+}
+
+#[derive(Clone)]
+enum Target {
+    Diff(String),
+    Markdown { path: String, relative: Option<String>, line: Option<usize> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +118,14 @@ pub fn resolve_diff_path(file: &str, workspace: Option<&str>, repository: Option
 }
 
 pub fn open(app: &mut App, path: String, at: (f32, f32)) {
+    open_target(app, Target::Diff(path), at);
+}
+
+pub(crate) fn open_markdown(app: &mut App, path: String, relative: Option<String>, line: Option<usize>, at: (f32, f32)) {
+    open_target(app, Target::Markdown { path, relative, line }, at);
+}
+
+fn open_target(app: &mut App, path: Target, at: (f32, f32)) {
     let ui = &mut app.ui.panel.diff.file_menu;
     (ui.at, ui.sub) = (Some((path, at)), false);
 }
@@ -120,17 +134,26 @@ fn close(app: &mut App) {
     app.ui.panel.diff.file_menu.at = None;
 }
 
-fn run(app: &mut App, path: &str, action: Action) {
+fn run(app: &mut App, path: &Target, action: Action) {
     close(app);
-    let Some((_, cwd)) = crate::panel::diff_context(app) else { return };
-    let Some(relative) = crate::panel::workspace_path(app, path) else { return };
-    let absolute = format!("{}/{relative}", cwd.trim_end_matches('/'));
+    let absolute = match path {
+        Target::Markdown { path, .. } => path.clone(),
+        Target::Diff(path) => {
+            let Some((_, cwd)) = crate::panel::diff_context(app) else { return };
+            let Some(relative) = crate::panel::workspace_path(app, path) else { return };
+            format!("{}/{relative}", cwd.trim_end_matches('/'))
+        }
+    };
     let (editor, title) = match &action {
         Action::Open => ("file-manager".to_string(), "Could not open file".to_string()),
         Action::Reveal => ("file-manager".to_string(), "Unable to reveal file".to_string()),
         Action::With(id) => (id.clone(), format!("Could not open in {}", label(id))),
     };
-    let mut request = json!({"cwd": absolute, "editor": editor});
+    let destination = match (path, &action) {
+        (Target::Markdown { line: Some(line), .. }, Action::With(_)) => format!("{absolute}:{line}"),
+        _ => absolute.clone(),
+    };
+    let mut request = json!({"cwd": destination, "editor": editor});
     if action == Action::Reveal {
         request["reveal"] = json!(true);
     }
@@ -166,19 +189,46 @@ pub fn overlay(app: &App, t: &T, out: &mut Vec<El>) {
         move |s: &mut App, _: &mut Tx| run(s, &path, action.clone())
     };
     let mut entries = vec![];
-    if open {
-        entries.push(MenuEntry::item(MenuItem::new("Open").on_select_tx(act(Action::Open))));
-    }
-    if let Some(reveal) = reveal {
-        entries.push(MenuEntry::item(MenuItem::new(reveal).on_select_tx(act(Action::Reveal))));
-    }
-    if !editors.is_empty() {
-        let with = editors.iter().map(|id| MenuEntry::item(MenuItem::new(label(id)).on_select_tx(act(Action::With(id.clone()))))).collect();
-        entries.push(MenuEntry::item(
-            MenuItem::new("Open with")
-                .submenu(with, app.ui.panel.diff.file_menu.sub)
-                .on_submenu_change(|s: &mut App, on| s.ui.panel.diff.file_menu.sub = on),
-        ));
+    if let Target::Markdown { path: absolute, relative, .. } = &path {
+        if let Some(editor) = editors.first() {
+            entries.push(MenuEntry::item(MenuItem::new(format!("Open in {}", label(editor))).on_select_tx(act(Action::With(editor.clone())))));
+        }
+        if crate::panel::previewable_file(absolute) {
+            let target = absolute.clone();
+            entries.push(MenuEntry::item(MenuItem::new("Open in integrated browser").on_select(move |s: &mut App| {
+                close(s);
+                crate::panel::open_file_in_preview(s, &target);
+            })));
+        }
+        if let Some(reveal) = reveal {
+            entries.push(MenuEntry::item(MenuItem::new(reveal).on_select_tx(act(Action::Reveal))));
+        }
+        if let Some(relative) = relative.clone() {
+            entries.push(MenuEntry::item(MenuItem::new("Copy relative path").on_select_tx(move |s: &mut App, tx| {
+                close(s);
+                tx.copy(relative.clone());
+            })));
+        }
+        let absolute = absolute.clone();
+        entries.push(MenuEntry::item(MenuItem::new("Copy full path").on_select_tx(move |s: &mut App, tx| {
+            close(s);
+            tx.copy(absolute.clone());
+        })));
+    } else {
+        if open {
+            entries.push(MenuEntry::item(MenuItem::new("Open").on_select_tx(act(Action::Open))));
+        }
+        if let Some(reveal) = reveal {
+            entries.push(MenuEntry::item(MenuItem::new(reveal).on_select_tx(act(Action::Reveal))));
+        }
+        if !editors.is_empty() {
+            let with = editors.iter().map(|id| MenuEntry::item(MenuItem::new(label(id)).on_select_tx(act(Action::With(id.clone()))))).collect();
+            entries.push(MenuEntry::item(
+                MenuItem::new("Open with")
+                    .submenu(with, app.ui.panel.diff.file_menu.sub)
+                    .on_submenu_change(|s: &mut App, on| s.ui.panel.diff.file_menu.sub = on),
+            ));
+        }
     }
     if entries.is_empty() {
         return;
