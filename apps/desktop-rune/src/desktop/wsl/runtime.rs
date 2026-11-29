@@ -227,6 +227,16 @@ fn start_backend(generation: u64, distro: &str, version: &str, ip: Ipv4Addr, por
     }
 }
 
+/// The backend's exit code, once it has exited.
+fn exit_code(generation: u64) -> Option<i32> {
+    let mut slot = BACKEND.lock().unwrap();
+    let backend = slot.as_mut().filter(|backend| backend.generation == generation)?;
+    backend.child.try_wait().ok().flatten()?.code()
+}
+
+/// Electron's `onStateDirOwned` reason for the WSL backend.
+const STATE_DIR_OWNED: &str = "Another S5 Code server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try `t3 update` in the distro. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI in the distro. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command.";
+
 fn running(generation: u64) -> bool {
     BACKEND.lock().unwrap().as_mut().is_some_and(|backend| {
         backend.generation == generation && matches!(backend.child.try_wait(), Ok(None))
@@ -281,8 +291,15 @@ fn supervise(generation: u64, native_binary: &Path, config: Settings, send: &dyn
             }
             std::thread::sleep(POLL);
         }
+        let code = exit_code(generation);
         stop_backend();
         if !current(generation) { break; }
+        // The server refuses for good: another one owns its T3 home, or policy forbids it.
+        match code {
+            Some(crate::host::EXIT_STATE_DIR_OWNED) => return Err(STATE_DIR_OWNED.into()),
+            Some(crate::host::EXIT_MANAGED_POLICY) => return Err("Your organization's policy refused to start the WSL backend.".into()),
+            _ => {}
+        }
         failures += 1;
         if failures >= 3 {
             return Err(authentication_error.map_or_else(
