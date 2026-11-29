@@ -167,16 +167,17 @@ impl LargeText {
             let viewport = if wrap { viewport.scroll(scrolling) } else { viewport.scroll_xy() };
             viewport.child(list)
         };
-        let full = bar(t).child(note("Full file", t).grow(1.0))
+        // The composer's file preview dialog has its own copy and save.
+        let full = (!super::local(app)).then(|| bar(t).child(note("Full file", t).grow(1.0))
             .child(kit::icon_button(&icons::COPY, "Copy contents").variant("ghost").size("icon-xs").build(t)
                 .on_press_tx(super::super::files::copy_contents).help("Copy contents"))
             .child(kit::icon_button(&icons::DOWNLOAD, "Save file").variant("ghost").size("icon-xs").build(t)
-                .on_press_tx(super::super::files::save_as).help("Save file"));
+                .on_press_tx(super::super::files::save_as).help("Save file")));
         let view = col().grow(1.0).min_h(0.0).min_w(0.0)
-            .child(full).child(super::divider(t))
+            .children(full.map(|full| col().w_full().child(full).child(super::divider(t))))
             .child(bar(t).child(note(summary, t)).role("status")).child(super::divider(t))
             .child(content);
-        if !app.ui.panel.files.reveal || super::on_attachment(app) {
+        if !app.ui.panel.files.reveal || super::on_attachment(app) || super::local(app) {
             return view;
         }
         // An initial jump can precede Rune's virtual track measurement.

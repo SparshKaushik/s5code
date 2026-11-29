@@ -8,7 +8,7 @@ pub(crate) mod diff;
 pub mod drawer;
 mod favicon;
 pub(crate) mod file_preview;
-mod file_viewers;
+pub(crate) mod file_viewers;
 pub const FILE_VIEWER_SCENES: &[(&str, fn(&mut App))] = file_viewers::SCENES;
 mod files;
 pub(crate) use files::{EXPLORER_OPEN_KEY, EXPLORER_WIDTH_KEY, menu_edit, menu_editor};
@@ -77,6 +77,8 @@ pub struct Ui {
     files: files::Ui,
     /// The open attachment tab's format-aware viewer.
     attachment: Option<(String, file_viewers::Viewer)>,
+    /// The composer file preview dialog's viewer for a local file, by its path.
+    local: Option<(String, file_viewers::Viewer)>,
     device: device::Ui,
     terminal: terminal::Ui,
     drawer: drawer::Ui,
@@ -123,6 +125,7 @@ impl Default for Ui {
             pull_requests: Default::default(),
             files: Default::default(),
             attachment: None,
+            local: None,
             device: Default::default(),
             terminal: Default::default(),
             drawer: Default::default(),

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use rune::{El, Tx, col, el, row, text};
 pub(super) use scenes::SCENES;
+pub(crate) use scenes::{fixture_pdf, local as local_scene};
 use serde_json::json;
 
 use self::{archive::Archive, large_text::LargeText, sqlite::Database};
@@ -141,19 +142,31 @@ fn on_attachment(app: &App) -> bool {
     matches!(super::active_target(app), Some(super::tabs::Target::Attachment(_)))
 }
 
-/// The viewer on screen: the active attachment tab's, otherwise the open file's.
+/// A local file's viewer is open in the composer's file preview dialog, over everything else.
+fn local(app: &App) -> bool {
+    app.ui.panel.local.is_some()
+}
+
+/// The viewer on screen: the dialog's, then the active attachment tab's, otherwise the open file's.
 fn active(app: &App) -> Option<&Content> {
-    let viewer = if on_attachment(app) { app.ui.panel.attachment.as_ref().map(|(_, viewer)| viewer) } else { app.ui.panel.files.viewer.as_ref() };
+    let viewer = if let Some((_, viewer)) = app.ui.panel.local.as_ref() {
+        Some(viewer)
+    } else if on_attachment(app) { app.ui.panel.attachment.as_ref().map(|(_, viewer)| viewer) } else { app.ui.panel.files.viewer.as_ref() };
     viewer?.content.as_ref()?.as_ref().ok()
 }
 
 fn active_mut(app: &mut App) -> Option<&mut Content> {
-    let viewer = if on_attachment(app) { app.ui.panel.attachment.as_mut().map(|(_, viewer)| viewer) } else { app.ui.panel.files.viewer.as_mut() };
+    let viewer = if local(app) {
+        app.ui.panel.local.as_mut().map(|(_, viewer)| viewer)
+    } else if on_attachment(app) { app.ui.panel.attachment.as_mut().map(|(_, viewer)| viewer) } else { app.ui.panel.files.viewer.as_mut() };
     viewer?.content.as_mut()?.as_mut().ok()
 }
 
 /// The shown file's name, for labels inside a viewer.
 fn shown_name(app: &App) -> &str {
+    if let Some((path, _)) = &app.ui.panel.local {
+        return fp::file_name(path);
+    }
     match super::active_target(app) {
         Some(super::tabs::Target::Attachment(id)) => crate::chat::timeline::attachments::panel_name(app, id).unwrap_or_default(),
         _ => app.ui.panel.files.selected.as_str(),
@@ -162,7 +175,7 @@ fn shown_name(app: &App) -> &str {
 
 /// The line a search or link marked, which only workspace files have.
 fn shown_line(app: &App) -> Option<usize> {
-    if on_attachment(app) { None } else { app.ui.panel.files.line }
+    if on_attachment(app) || local(app) { None } else { app.ui.panel.files.line }
 }
 
 pub(super) fn full_text(app: &App) -> Option<&str> {
@@ -192,6 +205,9 @@ pub(super) fn poll(app: &mut App) -> bool {
         changed |= hide_frame(app, true);
     }
     if let Some((_, viewer)) = app.ui.panel.attachment.as_mut() {
+        changed |= viewer.settle() | viewer.poll_content();
+    }
+    if let Some((_, viewer)) = app.ui.panel.local.as_mut() {
         changed |= viewer.settle() | viewer.poll_content();
     }
     let Some(viewer) = app.ui.panel.files.viewer.as_mut() else { return changed };
@@ -299,6 +315,83 @@ pub(super) fn attachment_view(app: &App, id: &str, t: &T) -> Option<El> {
     Some(col().grow(1.0).min_h(0.0).w_full().child(controls).child(divider(t)).child(body))
 }
 
+/// The mode for a local file: its attachment mode, or its source while an HTML page shows code.
+fn local_mode(name: &str, rendered: bool) -> Option<Mode> {
+    if !rendered && fp::kind(name) == Kind::Html {
+        return Some(Mode::Large(None));
+    }
+    attachment_mode(name)
+}
+
+/// Opens a local file (a composer draft's queued file) in its format's viewer, for the composer's
+/// file preview dialog. False when no viewer draws its format.
+pub(crate) fn open_local(app: &mut App, path: &str, rendered: bool) -> bool {
+    close_local(app);
+    let Some(mode) = local_mode(fp::file_name(path), rendered) else { return false };
+    start_local(app, path.to_owned(), mode);
+    true
+}
+
+fn start_local(app: &mut App, path: String, mode: Mode) {
+    let file = path.clone();
+    let job = Job::spawn(app.ui.panel.waker.clone(), move || read_local(mode, &file));
+    app.ui.panel.local = Some((path, Viewer { mode, pending: None, job: Some(job), content: None, rendered: true, wrap: None }));
+}
+
+/// Closes the dialog's viewer and the live browser behind it.
+pub(crate) fn close_local(app: &mut App) {
+    let live = match app.ui.panel.local.as_mut().and_then(|(_, viewer)| viewer.content.as_mut()) {
+        Some(Ok(Content::Browser(frame))) => frame.live.take(),
+        _ => None,
+    };
+    if let Some(live) = live {
+        super::preview::inline_frame_cmd(app, Cmd::LiveClose(live.id));
+    }
+    app.ui.panel.local = None;
+}
+
+/// The dialog's viewer, as the Files panel draws it (a spinner while it reads).
+pub(crate) fn local_view(app: &App, rendered: bool, wrap: bool, t: &T) -> Option<El> {
+    app.ui.panel.local.as_ref().map(|(_, viewer)| viewer.view(app, rendered, wrap, t))
+}
+
+/// The dialog's whole text once it has read, for the text formats.
+pub(crate) fn local_text(app: &App) -> Option<&str> {
+    match app.ui.panel.local.as_ref()?.1.content.as_ref()? {
+        Ok(Content::Large(file)) => Some(file.contents()),
+        _ => None,
+    }
+}
+
+/// A local file's viewer content: its bytes from disk, with the browser formats carried in the
+/// page itself, since the file is on this machine and the server may be on another.
+fn read_local(mode: Mode, path: &str) -> Result<Content, String> {
+    let (max, limit) = mode.limit();
+    let file = std::fs::File::open(path).map_err(|_| "The file could not be read.")?;
+    if file.metadata().is_ok_and(|m| m.len() > max as u64) {
+        return Err(limit.to_owned());
+    }
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|_| "The file could not be read.")?;
+    if bytes.len() > max {
+        return Err(limit.to_owned());
+    }
+    let name = fp::file_name(path);
+    let embed = |mime: &str, bytes: &[u8]| {
+        use base64::Engine;
+        format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    };
+    Ok(match mode {
+        Mode::Pdf => {
+            let page = super::html_frame::data_url(&super::browser::file_pdf_viewer(name, Some(&bytes)));
+            Content::Browser(Frame { script: Some(super::browser::file_pdf_fixture_script()), ..Frame::new(mode, page) })
+        }
+        Mode::Html => Content::Browser(Frame::new(mode, html_url(&embed("text/html", &bytes), name))),
+        Mode::Audio | Mode::Video => Content::Browser(Frame::new(mode, media_url(mode, &embed(crate::chat::composer::attachments::mime_type(name), &bytes), name))),
+        _ => decode(mode, bytes, name)?,
+    })
+}
+
 fn open(mode: Mode, url: &str, name: &str) -> Result<Content, String> {
     match mode {
         Mode::Pdf => return Ok(Content::Browser(Frame::new(mode, url.to_owned()))),
@@ -307,7 +400,11 @@ fn open(mode: Mode, url: &str, name: &str) -> Result<Content, String> {
         _ => {}
     }
     let (max, limit) = mode.limit();
-    let bytes = download(url, max, limit)?;
+    decode(mode, download(url, max, limit)?, name)
+}
+
+/// A downloaded or read file's viewer content, for the modes drawn from its bytes.
+fn decode(mode: Mode, bytes: Vec<u8>, name: &str) -> Result<Content, String> {
     Ok(match mode {
         Mode::Large(delimiter) => Content::Large(LargeText::new(bytes, delimiter)?),
         Mode::Archive => Content::Archive(Archive::open(fp::file_name(name), bytes)?),
@@ -413,6 +510,8 @@ fn run(program: &str, flags: &[&str], path: &Path, args: &[&str], max: usize) ->
 struct Frame {
     mode: Mode,
     url: String,
+    /// Run in the page before its own scripts (pdf.js for a PDF whose bytes are in the page).
+    script: Option<String>,
     live: Option<Live>,
     still: Option<rune::Pixels>,
     size: [u32; 2],
@@ -421,7 +520,7 @@ struct Frame {
 
 impl Frame {
     fn new(mode: Mode, url: String) -> Self {
-        Self { mode, url, live: None, still: None, size: [0; 2], error: None }
+        Self { mode, url, script: None, live: None, still: None, size: [0; 2], error: None }
     }
 
     fn poll(&mut self) -> bool {
@@ -472,11 +571,11 @@ fn layout(app: &mut App, size: [f32; 2], dark: bool) -> bool {
         let id = live.id;
         super::preview::inline_frame_cmd(app, Cmd::LiveResize(id, size[0], size[1]));
     } else {
-        let url = frame.url.clone();
+        let (url, before) = (frame.url.clone(), frame.script.clone().unwrap_or_default());
         let is_pdf = matches!(frame.mode, Mode::Pdf);
         let mut live = Live::new(url, size[0], size[1], dark);
         live.file_pdf = is_pdf;
-        live.script = Some("addEventListener('error', event => { if (event.target instanceof HTMLMediaElement) window.__s5Frame?.('file-preview-error'); }, true); addEventListener('DOMContentLoaded', () => { document.fonts?.load('24px preview').catch(() => window.__s5Frame?.('file-preview-error')); });".into());
+        live.script = Some(before + "addEventListener('error', event => { if (event.target instanceof HTMLMediaElement) window.__s5Frame?.('file-preview-error'); }, true); addEventListener('DOMContentLoaded', () => { document.fonts?.load('24px preview').catch(() => window.__s5Frame?.('file-preview-error')); });");
         let live = super::preview::inline_frame_cmd(app, Cmd::LiveOpen(live.clone())).then_some(live);
         if let Some(Content::Browser(frame)) = active_mut(app) {
             frame.live = live;
@@ -535,7 +634,10 @@ fn failure(error: &str, t: &T) -> El {
         .child(text(error.to_owned()).font(theme::TEXT_XS).color(t.c.destructive).wrap())
         .child(kit::Button::new("Try again").variant("outline").size("xs")
             .on_press(|app: &mut App| {
-                if on_attachment(app) {
+                if let Some((path, viewer)) = app.ui.panel.local.as_ref() {
+                    let (path, mode) = (path.clone(), viewer.mode);
+                    start_local(app, path, mode);
+                } else if on_attachment(app) {
                     close_attachment(app);
                     sync_attachment(app);
                 } else {
@@ -595,6 +697,30 @@ pub(super) fn show_more_cells(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_files_read_whole_into_their_viewers() {
+        let dir = std::env::temp_dir().join(format!("s5-local-viewer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.display().to_string()
+        };
+        let log = "2026-03-10 INFO request handled\n".repeat(64 * 1024);
+        let big = file("server.log", log.as_bytes());
+        let Ok(Content::Large(text)) = read_local(local_mode("server.log", true).unwrap(), &big) else { panic!("FAILED: a log opens as text") };
+        assert_eq!(text.contents().len(), log.len(), "FAILED: a text file past a megabyte reads whole, as web streams it");
+        let pdf = file("report.pdf", b"%PDF-1.4 fixture");
+        let Ok(Content::Browser(frame)) = read_local(local_mode("report.pdf", true).unwrap(), &pdf) else { panic!("FAILED: a PDF opens in the browser") };
+        assert!(frame.url.starts_with("data:text/html;base64,") && frame.script.is_some(), "FAILED: the PDF's bytes ride in its viewer page, with pdf.js");
+        let page = file("index.html", b"<h1>Hi</h1>");
+        assert!(matches!(read_local(local_mode("index.html", true).unwrap(), &page), Ok(Content::Browser(_))), "FAILED: a page renders");
+        assert!(matches!(read_local(local_mode("index.html", false).unwrap(), &page), Ok(Content::Large(_))), "FAILED: its source is text");
+        assert!(matches!(local_mode("photo.png", true), None));
+        assert!(read_local(Mode::Large(None), &dir.join("gone.txt").display().to_string()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn markdown_attachments_switch_to_their_own_source() {
