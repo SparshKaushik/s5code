@@ -254,6 +254,10 @@ mod windows {
         }
 
         pub fn save(&mut self, settings: Settings) {
+            if self.scene {
+                self.settings = settings;
+                return;
+            }
             let result = document().and_then(|mut doc| {
                 settings.write_to(&mut doc);
                 crate::settings::client::write(&settings_path(), &doc).map_err(|error| error.to_string())

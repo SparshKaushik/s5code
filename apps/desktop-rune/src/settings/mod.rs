@@ -1363,6 +1363,12 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         s.ui.settings.connections.page = Some("access".into());
         crate::desktop::wsl::scene(s, false);
     }),
+    ("settings-access-wsl-distros", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, false);
+        s.ui.settings.connections.wsl.open = true;
+    }),
     ("settings-access-wsl-confirm", |s| {
         scene(s, "access");
         s.ui.settings.connections.page = Some("access".into());
