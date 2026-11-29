@@ -2190,6 +2190,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
         let key = q.key.clone();
         text_input(&q.edit, t.prompt)
             .key("composer-editor")
+            .on_secondary_press(crate::desktop::text_menu("composer-editor"))
             .w_full()
             .color(t.c.foreground)
             .placeholder(q.placeholder, t.c.placeholder)
@@ -2201,6 +2202,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
     } else {
         text_input(&d.edit, t.prompt)
             .key("composer-editor")
+            .on_secondary_press(crate::desktop::text_menu("composer-editor"))
             .w_full()
             .color(t.c.foreground)
             .placeholder(placeholder(s), t.c.placeholder)
