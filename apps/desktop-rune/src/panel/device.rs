@@ -167,7 +167,6 @@ fn start_video(video: &mut IosVideo, feeds: Vec<Option<u32>>, stream: (&Pixels, 
         let avcc = helper_url(&video.base, &video.device, &video.host, &video.ticket, feed, "avcc");
         let mjpeg = helper_url(&video.base, &video.device, &video.host, &video.ticket, None, "mjpeg");
         let signal = ios_signal(&video.base, &video.device, &video.host, &video.ticket);
-        let base = video.base.clone();
         let fallback = video.fallback && feed.is_none();
         let webrtc_only = video.webrtc && feed.is_none();
         let (pixels, shared, stop, state, wake) = (stream.0.clone(), stream.1.clone(), video.stop.clone(), stream.2.cloned(), wake.clone());
@@ -187,7 +186,7 @@ fn start_video(video: &mut IosVideo, feeds: Vec<Option<u32>>, stream: (&Pixels, 
             let switch = |locked: bool| -> Option<Result<(), String>> {
                 let settings = signal.probe().or_else(|| locked.then(webrtc::Settings::default))?;
                 let sink = webrtc::Sink { pixels: &pixels, shared: &shared, stop: &stop, wake: &wake };
-                Some(webrtc::run(&signal, &settings, &webrtc::toward(&base), &sink))
+                Some(webrtc::run(&signal, &settings, &sink))
             };
             if fallback {
                 video::prime(&mjpeg);

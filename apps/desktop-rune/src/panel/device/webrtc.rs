@@ -3,7 +3,7 @@
 //! decoded and painted like the AVCC and serve-emu feeds.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +18,10 @@ use str0m::{Candidate, CandidateKind, Event, IceConnectionState, Input, Output, 
 use super::h264::{self, Feed};
 use super::{Shared, video};
 
+mod net;
 mod turn;
+
+use net::{Link, Net, Origin};
 
 /// Web's `ICE_GATHERING_TIMEOUT_MS` and `ICE_GATHERING_MAX_TIMEOUT_MS`.
 pub const GATHER: Duration = Duration::from_secs(2);
@@ -32,6 +35,7 @@ const RETRY: Duration = Duration::from_secs(1);
 const KEYFRAME_EVERY: Duration = Duration::from_secs(1);
 const STUN_RESEND: Duration = Duration::from_millis(500);
 const STUN_PORT: u16 = 3478;
+const TURNS_PORT: u16 = 5349;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
@@ -84,10 +88,18 @@ fn ice_server(server: &Value) -> Option<IceServer> {
 #[derive(Debug, PartialEq)]
 pub enum IceUrl {
     Stun(String),
-    Turn(String),
+    Turn(String, Via),
 }
 
-/// A `stun:` or UDP `turn:` URL's `host:port`; TURN over TCP or TLS isn't spoken here.
+/// How a TURN server is reached: `turn:` over UDP or `?transport=tcp`, `turns:` over TLS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Via {
+    Udp,
+    Tcp,
+    Tls,
+}
+
+/// A `stun:`, `turn:` or `turns:` URL's `host:port` and, for TURN, its transport.
 pub fn ice_url(url: &str) -> Option<IceUrl> {
     let (scheme, rest) = url.split_once(':')?;
     let (address, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -98,11 +110,15 @@ pub fn ice_url(url: &str) -> Option<IceUrl> {
         Some(end) => address[end..].contains(':'),
         None => address.contains(':'),
     };
-    let address = if has_port { address.to_owned() } else { format!("{address}:{STUN_PORT}") };
-    let udp = query.split('&').all(|p| p.strip_prefix("transport=").is_none_or(|t| t.eq_ignore_ascii_case("udp")));
-    match scheme.to_ascii_lowercase().as_str() {
-        "stun" => Some(IceUrl::Stun(address)),
-        "turn" if udp => Some(IceUrl::Turn(address)),
+    let scheme = scheme.to_ascii_lowercase();
+    let port = if scheme == "turns" { TURNS_PORT } else { STUN_PORT };
+    let address = if has_port { address.to_owned() } else { format!("{address}:{port}") };
+    let transport = query.split('&').find_map(|p| p.strip_prefix("transport=")).map(str::to_ascii_lowercase);
+    match (scheme.as_str(), transport.as_deref()) {
+        ("stun", _) => Some(IceUrl::Stun(address)),
+        ("turn", None | Some("udp")) => Some(IceUrl::Turn(address, Via::Udp)),
+        ("turn", Some("tcp")) => Some(IceUrl::Turn(address, Via::Tcp)),
+        ("turns", None | Some("tcp")) => Some(IceUrl::Turn(address, Via::Tls)),
         _ => None,
     }
 }
@@ -281,17 +297,20 @@ mod stun {
         let kind = u16::from_be_bytes([data[0], data[1]]);
         let length = u16::from_be_bytes([data[2], data[3]]) as usize;
         let tid: [u8; 12] = data[8..20].try_into().ok()?;
-        let body = data.get(20..20 + length)?;
-        let mut attributes = vec![];
+        Some((kind, tid, attributes(data.get(20..20 + length)?)?))
+    }
+
+    /// A message body's attributes, each padded to four bytes.
+    pub fn attributes(body: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+        let mut out = vec![];
         let mut at = 0;
         while at + 4 <= body.len() {
             let key = u16::from_be_bytes([body[at], body[at + 1]]);
             let len = u16::from_be_bytes([body[at + 2], body[at + 3]]) as usize;
-            let value = body.get(at + 4..at + 4 + len)?;
-            attributes.push((key, value));
+            out.push((key, body.get(at + 4..at + 4 + len)?));
             at += 4 + len.div_ceil(4) * 4;
         }
-        Some((kind, tid, attributes))
+        Some(out)
     }
 
     /// An address attribute's IPv4 address, undoing the XOR for the `XOR-` kinds.
@@ -319,120 +338,152 @@ mod stun {
 
 /// The local address the OS sends to `to` from; connecting a UDP socket sends nothing.
 fn route(to: SocketAddr) -> Option<IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let any: IpAddr = if to.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
     socket.connect(to).ok()?;
     Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified())
 }
 
+/// A server's address, IPv4 first as browsers try it.
 fn resolve(address: &str) -> Option<SocketAddr> {
-    address.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)
+    address.to_socket_addrs().ok()?.min_by_key(SocketAddr::is_ipv6)
 }
 
-/// The places worth a host candidate: the server's machine and the internet.
-pub fn toward(base: &str) -> Vec<SocketAddr> {
-    let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let authority = authority.rsplit('@').next().unwrap_or_default();
-    let port = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
-    let has_port = match authority.rfind(']') {
-        Some(end) => authority[end..].contains(':'),
-        None => authority.contains(':'),
-    };
-    let address = if has_port { authority.to_owned() } else { format!("{authority}:{port}") };
-    resolve(&address).into_iter().chain([SocketAddr::from(([8, 8, 8, 8], 53))]).collect()
+fn link_local(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
+/// A browser's host candidates: every interface's address but loopback and link-local, or
+/// loopback alone when nothing else is up.
+pub fn host_ips(addresses: &[IpAddr]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = vec![];
+    for ip in addresses.iter().filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !link_local(ip)) {
+        if !out.contains(ip) {
+            out.push(*ip);
+        }
+    }
+    if out.is_empty() {
+        out.push(addresses.iter().copied().find(IpAddr::is_loopback).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+    out
+}
+
+fn interfaces() -> Vec<IpAddr> {
+    let up = |i: &if_addrs::Interface| !matches!(i.oper_status, if_addrs::IfOperStatus::Down | if_addrs::IfOperStatus::NotPresent);
+    if_addrs::get_if_addrs().map(|list| list.iter().filter(|i| up(i)).map(if_addrs::Interface::ip).collect()).unwrap_or_default()
+}
+
+/// A TURN server: its client state and how it's reached.
+struct Server {
+    relay: turn::Relay,
+    link: Link,
+}
+
+impl Server {
+    fn deliver(&self, net: &Net, messages: impl IntoIterator<Item = Vec<u8>>) {
+        for message in messages {
+            self.link.send(net, self.relay.server, &message);
+        }
+    }
+
+    /// Whether a datagram from `origin` is this server's.
+    fn sent(&self, id: usize, origin: Origin) -> bool {
+        match origin {
+            Origin::Udp(from) => !self.link.reliable() && from == self.relay.server,
+            Origin::Relay(i) => i == id,
+        }
+    }
 }
 
 struct Gathered {
     candidates: Vec<Candidate>,
     complete: bool,
-    /// The TURN allocations that came through, which the feed then sends through.
-    relays: Vec<turn::Relay>,
+    /// Every TURN server, by its `Origin::Relay` index; those allocated carry the relayed traffic.
+    servers: Vec<Server>,
 }
 
-fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadline: Duration, stop: &dyn Fn() -> bool) -> Gathered {
-    let port = socket.local_addr().map_or(0, |a| a.port());
-    let urls: Vec<IceUrl> = settings.servers.iter().flat_map(|s| &s.urls).filter_map(|u| ice_url(u)).collect();
-    let stuns: Vec<SocketAddr> = urls
-        .iter()
-        .filter_map(|u| match u {
-            IceUrl::Stun(address) => resolve(address),
-            IceUrl::Turn(_) => None,
-        })
-        .collect();
-    let turns: Vec<(SocketAddr, &str, &str)> = settings
-        .servers
-        .iter()
-        .flat_map(|s| {
-            s.urls.iter().filter_map(move |u| match ice_url(u)? {
-                IceUrl::Turn(address) => Some((resolve(&address)?, s.username.as_deref()?, s.credential.as_deref()?)),
-                IceUrl::Stun(_) => None,
-            })
-        })
-        .collect();
-    let mut relays: Vec<turn::Relay> = turns.iter().map(|(server, username, password)| turn::Relay::new(*server, username, password).0).collect();
-    let mut hosts: Vec<IpAddr> = vec![];
-    for to in toward.iter().chain(&stuns).chain(turns.iter().map(|(server, ..)| server)) {
-        if let Some(ip) = route(*to)
-            && !hosts.contains(&ip)
-        {
-            hosts.push(ip);
+fn gather(net: &Net, settings: &Settings, deadline: Duration, stop: &dyn Fn() -> bool) -> Gathered {
+    let mut stuns: Vec<SocketAddr> = vec![];
+    let mut servers: Vec<Server> = vec![];
+    for server in &settings.servers {
+        for url in server.urls.iter().filter_map(|u| ice_url(u)) {
+            match url {
+                IceUrl::Stun(address) => stuns.extend(resolve(&address)),
+                IceUrl::Turn(address, via) => {
+                    let (Some(at), Some(username), Some(password)) = (resolve(&address), server.username.as_deref(), server.credential.as_deref()) else { continue };
+                    let name = address.rsplit_once(':').map_or(address.as_str(), |(host, _)| host).trim_matches(['[', ']']);
+                    let link = match via {
+                        Via::Udp => Some(Link::Udp),
+                        Via::Tcp => net.connect(servers.len(), at, None),
+                        Via::Tls => net.connect(servers.len(), at, Some(name)),
+                    };
+                    if let Some(link) = link {
+                        servers.push(Server { relay: turn::Relay::new(at, username, password).0, link });
+                    }
+                }
+            }
         }
     }
     let mut candidates = vec![];
     if !settings.relay {
-        candidates.extend(hosts.iter().filter_map(|ip| Candidate::host(SocketAddr::new(*ip, port), "udp").ok()));
+        candidates.extend(host_ips(&interfaces()).into_iter().filter_map(|ip| Candidate::host(SocketAddr::new(ip, net.port(ip)?), "udp").ok()));
     }
     let mut asked: Vec<([u8; 12], SocketAddr)> = stuns.iter().map(|to| (random::<12>(), *to)).collect();
+    for server in servers.iter().filter(|s| s.link.reliable()) {
+        server.deliver(net, server.relay.unanswered());
+    }
     let until = Instant::now() + deadline;
     let mut resend = Instant::now();
-    let mut buf = [0u8; 1500];
-    while (!asked.is_empty() || relays.iter().any(|r| !r.settled())) && !stop() {
+    while (!asked.is_empty() || servers.iter().any(|s| !s.relay.settled())) && !stop() {
         let now = Instant::now();
         if now >= until {
             break;
         }
         if now >= resend {
             for (tid, to) in &asked {
-                let _ = socket.send_to(&stun::binding(tid), to);
+                net.send(*to, &stun::binding(tid));
             }
-            for relay in relays.iter().filter(|r| !r.settled()) {
-                for request in relay.unanswered() {
-                    let _ = socket.send_to(&request, relay.server);
-                }
+            for server in servers.iter().filter(|s| !s.link.reliable() && !s.relay.settled()) {
+                server.deliver(net, server.relay.unanswered());
             }
             resend = now + STUN_RESEND;
         }
-        let _ = socket.set_read_timeout(Some(until.min(resend).saturating_duration_since(now).max(Duration::from_millis(1))));
-        let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
-        let binding = stun::mapped(&buf[..n]).and_then(|(tid, mapped)| Some((asked.iter().position(|(t, to)| *t == tid && *to == from)?, mapped)));
-        let Some((at, mapped)) = binding else {
-            if let Some(relay) = relays.iter_mut().find(|r| r.server == from) {
+        let Some((origin, data)) = net.recv(until.min(resend).saturating_duration_since(now).max(Duration::from_millis(1))) else { continue };
+        let binding = match origin {
+            Origin::Udp(from) => stun::mapped(&data).and_then(|(tid, mapped)| Some((asked.iter().position(|(t, to)| *t == tid && *to == from)?, from, mapped))),
+            Origin::Relay(_) => None,
+        };
+        let Some((at, from, mapped)) = binding else {
+            if let Some((_, server)) = servers.iter_mut().enumerate().find(|(id, s)| s.sent(*id, origin)) {
                 let mut out = vec![];
-                relay.handle(&buf[..n], Instant::now(), &mut out);
-                for request in out {
-                    let _ = socket.send_to(&request, from);
-                }
+                server.relay.handle(&data, Instant::now(), &mut out);
+                server.deliver(net, out);
             }
             continue;
         };
         asked.remove(at);
-        let base = SocketAddr::new(route(from).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
+        let base = route(from).and_then(|ip| Some(SocketAddr::new(ip, net.port(ip)?)));
         if !settings.relay
+            && let Some(base) = base
             && let Ok(candidate) = Candidate::server_reflexive(mapped, base, "udp")
         {
             candidates.push(candidate);
         }
     }
-    let complete = asked.is_empty() && relays.iter().all(turn::Relay::settled);
-    relays.retain(|r| r.relayed.is_some());
-    for relay in &relays {
-        let base = SocketAddr::new(route(relay.server).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
-        candidates.extend(relay.relayed.and_then(|relayed| Candidate::relayed(relayed, base, "udp").ok()));
+    let complete = asked.is_empty() && servers.iter().all(|s| s.relay.settled());
+    for server in &servers {
+        let Some(relayed) = server.relay.relayed else { continue };
+        let ip = route(server.relay.server).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let base = SocketAddr::new(ip, net.port(ip).unwrap_or(0));
+        candidates.extend(Candidate::relayed(relayed, base, "udp").ok());
         if !settings.relay {
-            candidates.extend(relay.mapped.and_then(|mapped| Candidate::server_reflexive(mapped, base, "udp").ok()));
+            candidates.extend(server.relay.mapped.and_then(|mapped| Candidate::server_reflexive(mapped, base, "udp").ok()));
         }
     }
-    Gathered { candidates, complete, relays }
+    Gathered { candidates, complete, servers }
 }
 
 /// Where a feed paints, and when it should let go.
@@ -460,10 +511,10 @@ enum Ended {
 
 /// Runs the WebRTC feed until the panel lets go, reconnecting as web's `readWebRtc` does; its
 /// error is what the panel shows.
-pub fn run(signal: &Signal, settings: &Settings, toward: &[SocketAddr], sink: &Sink) -> Result<(), String> {
+pub fn run(signal: &Signal, settings: &Settings, sink: &Sink) -> Result<(), String> {
     let mut deadline = GATHER;
     loop {
-        match session(signal, settings, toward, &mut deadline, sink) {
+        match session(signal, settings, &mut deadline, sink) {
             Ended::Done => return Ok(()),
             Ended::Refused => return Err(super::STREAM_FAILED.to_owned()),
             Ended::Decoder(e) => return Err(e),
@@ -481,21 +532,21 @@ pub fn run(signal: &Signal, settings: &Settings, toward: &[SocketAddr], sink: &S
     }
 }
 
-fn session(signal: &Signal, settings: &Settings, toward: &[SocketAddr], deadline: &mut Duration, sink: &Sink) -> Ended {
-    let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { return Ended::Retry };
-    let gathered = gather(&socket, settings, toward, *deadline, &|| sink.done());
+fn session(signal: &Signal, settings: &Settings, deadline: &mut Duration, sink: &Sink) -> Ended {
+    let Some(net) = Net::open() else { return Ended::Retry };
+    let gathered = gather(&net, settings, *deadline, &|| sink.done());
     if sink.done() {
         return Ended::Done;
     }
     let kinds: Vec<CandidateKind> = gathered.candidates.iter().map(Candidate::kind).collect();
-    let mut relays = gathered.relays;
+    let mut servers = gathered.servers;
     let ended = if let Some(longer) = gather_longer(gathered.complete, &kinds, *deadline) {
         *deadline = longer;
         Ended::Retry
     } else if let Ok((mut peer, sdp)) = Peer::offer(Instant::now(), gathered.candidates) {
         let id = session_id();
         let ended = match signal.offer(&sdp, &id) {
-            Offered::Answer(answer) if peer.answer(&answer).is_ok() => pump(&mut peer, &socket, &mut relays, sink, deadline),
+            Offered::Answer(answer) if peer.answer(&answer).is_ok() => pump(&mut peer, &net, &mut servers, sink, deadline),
             Offered::Refused => Ended::Refused,
             _ => Ended::Retry,
         };
@@ -504,18 +555,17 @@ fn session(signal: &Signal, settings: &Settings, toward: &[SocketAddr], deadline
     } else {
         Ended::Retry
     };
-    for relay in &mut relays {
-        let _ = socket.send_to(&relay.release(), relay.server);
+    for server in servers.iter_mut().filter(|s| s.relay.relayed.is_some()) {
+        let release = server.relay.release();
+        server.deliver(&net, [release]);
     }
     ended
 }
 
-fn pump(peer: &mut Peer, socket: &UdpSocket, relays: &mut [turn::Relay], sink: &Sink, deadline: &mut Duration) -> Ended {
-    let port = socket.local_addr().map_or(0, |a| a.port());
+fn pump(peer: &mut Peer, net: &Net, servers: &mut [Server], sink: &Sink, deadline: &mut Duration) -> Ended {
     let mut routes: HashMap<SocketAddr, SocketAddr> = HashMap::new();
     let mut feed = Feed::default();
     let (mut asked, mut shown, mut connected) = (None::<Instant>, None::<Instant>, false);
-    let mut buf = vec![0u8; 2048];
     let mut out = vec![];
     loop {
         if sink.done() {
@@ -525,24 +575,18 @@ fn pump(peer: &mut Peer, socket: &UdpSocket, relays: &mut [turn::Relay], sink: &
         if shown.is_some_and(|at| now - at >= STALL) {
             return Ended::Retry;
         }
-        for relay in relays.iter_mut() {
-            relay.maintain(now, &mut out);
-            for message in out.drain(..) {
-                let _ = socket.send_to(&message, relay.server);
-            }
+        for server in servers.iter_mut().filter(|s| s.relay.relayed.is_some()) {
+            server.relay.maintain(now, &mut out);
+            server.deliver(net, out.drain(..));
         }
         let wait = match peer.poll() {
             Step::Send { source, destination, data } => {
-                match relays.iter_mut().find(|r| r.relayed == Some(source)) {
-                    Some(relay) => {
-                        relay.send(destination, &data, now, &mut out);
-                        for message in out.drain(..) {
-                            let _ = socket.send_to(&message, relay.server);
-                        }
+                match servers.iter_mut().find(|s| s.relay.relayed == Some(source)) {
+                    Some(server) => {
+                        server.relay.send(destination, &data, now, &mut out);
+                        server.deliver(net, out.drain(..));
                     }
-                    None => {
-                        let _ = socket.send_to(&data, destination);
-                    }
+                    None => net.send(destination, &data),
                 }
                 continue;
             }
@@ -578,26 +622,24 @@ fn pump(peer: &mut Peer, socket: &UdpSocket, relays: &mut [turn::Relay], sink: &
             peer.tick(now);
             continue;
         }
-        let _ = socket.set_read_timeout(Some(timeout));
-        match socket.recv_from(&mut buf) {
-            Ok((n, source)) => match relays.iter_mut().find(|r| r.server == source) {
-                Some(relay) => {
-                    let relayed = relay.relayed;
-                    if let Some((from, data)) = relay.handle(&buf[..n], Instant::now(), &mut out)
-                        && let Some(relayed) = relayed
-                    {
-                        peer.receive(Instant::now(), from, relayed, &data);
-                    }
-                    for message in out.drain(..) {
-                        let _ = socket.send_to(&message, source);
-                    }
-                }
-                None => {
-                    let destination = *routes.entry(source).or_insert_with(|| SocketAddr::new(route(source).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port));
-                    peer.receive(Instant::now(), source, destination, &buf[..n]);
-                }
-            },
-            Err(_) => peer.tick(Instant::now()),
+        let Some((origin, data)) = net.recv(timeout) else {
+            peer.tick(Instant::now());
+            continue;
+        };
+        if let Some((_, server)) = servers.iter_mut().enumerate().find(|(id, s)| s.sent(*id, origin)) {
+            let relayed = server.relay.relayed;
+            if let Some((from, payload)) = server.relay.handle(&data, Instant::now(), &mut out)
+                && let Some(relayed) = relayed
+            {
+                peer.receive(Instant::now(), from, relayed, &payload);
+            }
+            server.deliver(net, out.drain(..));
+        } else if let Origin::Udp(source) = origin {
+            let destination = *routes.entry(source).or_insert_with(|| {
+                let ip = route(source).unwrap_or(if source.is_ipv4() { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) });
+                SocketAddr::new(ip, net.port(ip).unwrap_or(0))
+            });
+            peer.receive(Instant::now(), source, destination, &data);
         }
     }
 }
@@ -627,9 +669,12 @@ mod tests {
         assert_eq!(ice_url("stun:stun.l.google.com:19302"), Some(IceUrl::Stun("stun.l.google.com:19302".into())));
         assert_eq!(ice_url("stun:stun.example.com"), Some(IceUrl::Stun("stun.example.com:3478".into())));
         assert_eq!(ice_url("stun:[2001:db8::1]"), Some(IceUrl::Stun("[2001:db8::1]:3478".into())));
-        assert_eq!(ice_url("TURN:turn.example.com:5349?transport=udp"), Some(IceUrl::Turn("turn.example.com:5349".into())));
-        assert_eq!(ice_url("turn:turn.example.com?transport=tcp"), None, "TURN over TCP");
-        assert_eq!(ice_url("turns:turn.example.com"), None, "TURN over TLS");
+        assert_eq!(ice_url("TURN:turn.example.com:5349?transport=udp"), Some(IceUrl::Turn("turn.example.com:5349".into(), Via::Udp)));
+        assert_eq!(ice_url("turn:turn.example.com"), Some(IceUrl::Turn("turn.example.com:3478".into(), Via::Udp)));
+        assert_eq!(ice_url("turn:turn.example.com?transport=tcp"), Some(IceUrl::Turn("turn.example.com:3478".into(), Via::Tcp)));
+        assert_eq!(ice_url("turns:turn.example.com"), Some(IceUrl::Turn("turn.example.com:5349".into(), Via::Tls)));
+        assert_eq!(ice_url("turns:turn.example.com:443?transport=tcp"), Some(IceUrl::Turn("turn.example.com:443".into(), Via::Tls)));
+        assert_eq!(ice_url("turns:turn.example.com?transport=udp"), None, "TURN over DTLS");
         assert_eq!(ice_url("stun:"), None);
         assert_eq!(ice_url("http://example.com"), None);
     }
@@ -657,11 +702,12 @@ mod tests {
     }
 
     #[test]
-    fn the_server_address_comes_from_the_base_url() {
-        assert_eq!(toward("http://127.0.0.1:3773")[0], SocketAddr::from(([127, 0, 0, 1], 3773)));
-        assert_eq!(toward("https://127.0.0.1/")[0], SocketAddr::from(([127, 0, 0, 1], 443)));
-        assert_eq!(toward("http://127.0.0.1")[0], SocketAddr::from(([127, 0, 0, 1], 80)));
-        assert_eq!(toward("not a url").len(), 1, "only the internet");
+    fn host_candidates_come_from_every_interface_as_a_browser_gathers_them() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let all = [ip("127.0.0.1"), ip("192.168.1.20"), ip("169.254.3.4"), ip("100.101.102.103"), ip("::1"), ip("fe80::1"), ip("2001:db8::20"), ip("fd00::5"), ip("192.168.1.20")];
+        assert_eq!(host_ips(&all), vec![ip("192.168.1.20"), ip("100.101.102.103"), ip("2001:db8::20"), ip("fd00::5")], "no loopback, link-local or repeats; IPv6 too");
+        assert_eq!(host_ips(&[ip("127.0.0.1"), ip("fe80::1")]), vec![ip("127.0.0.1")], "loopback when nothing else is up");
+        assert_eq!(host_ips(&[]), vec![ip("127.0.0.1")]);
     }
 
     #[test]
