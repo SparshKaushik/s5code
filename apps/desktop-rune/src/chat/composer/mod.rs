@@ -1516,7 +1516,11 @@ fn fold_paste(s: &mut App, text: &str, as_text: bool) -> bool {
 /// path means the same there. SSH forwards and WSL do not.
 fn on_this_computer(s: &App) -> bool {
     let env = env_key(s);
-    crate::env::ssh::open_mode(s, &env) == crate::env::ssh::OpenMode::Local && crate::env::wsl_distro(s, &env).is_none()
+    #[cfg(windows)]
+    let wsl = crate::env::wsl_distro(s, &env).is_some();
+    #[cfg(not(windows))]
+    let wsl = false;
+    crate::env::ssh::open_mode(s, &env) == crate::env::ssh::OpenMode::Local && !wsl
 }
 
 /// The environment the open route's composer sends to.
