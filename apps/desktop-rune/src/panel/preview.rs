@@ -3951,14 +3951,16 @@ fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool, mov
                 .w_full(),
         );
     if details {
-        let mut tips = col().gap(4.).pl(20.);
+        let mut tips = col().gap(4.).pl(8.);
         let mut list = vec!["Checking your connection", "Confirming the dev server is running"];
         if move_to.is_some() {
             list.push("Opening it in the environment\u{2019}s browser, which reaches its network");
         }
         list.push("Checking the proxy and the firewall");
         for tip in list {
-            tips = tips.child(text(format!("•  {tip}")).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full());
+            // Web's `list-disc`: a wrapped line hangs under the text, not the bullet.
+            let bullet = text("•").font(theme::TEXT_SM).color(t.c.muted_foreground);
+            tips = tips.child(row().gap(7.).w_full().child(bullet).child(text(tip).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().grow(1.).shrink().min_w(0.)));
         }
         body = body.child(
             col()
