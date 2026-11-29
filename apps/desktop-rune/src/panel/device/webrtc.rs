@@ -18,6 +18,8 @@ use str0m::{Candidate, CandidateKind, Event, IceConnectionState, Input, Output, 
 use super::h264::{self, Feed};
 use super::{Shared, video};
 
+mod turn;
+
 /// Web's `ICE_GATHERING_TIMEOUT_MS` and `ICE_GATHERING_MAX_TIMEOUT_MS`.
 pub const GATHER: Duration = Duration::from_secs(2);
 const GATHER_MAX: Duration = Duration::from_secs(4);
@@ -343,6 +345,8 @@ pub fn toward(base: &str) -> Vec<SocketAddr> {
 struct Gathered {
     candidates: Vec<Candidate>,
     complete: bool,
+    /// The TURN allocations that came through, which the feed then sends through.
+    relays: Vec<turn::Relay>,
 }
 
 fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadline: Duration, stop: &dyn Fn() -> bool) -> Gathered {
@@ -355,8 +359,19 @@ fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadli
             IceUrl::Turn(_) => None,
         })
         .collect();
+    let turns: Vec<(SocketAddr, &str, &str)> = settings
+        .servers
+        .iter()
+        .flat_map(|s| {
+            s.urls.iter().filter_map(move |u| match ice_url(u)? {
+                IceUrl::Turn(address) => Some((resolve(&address)?, s.username.as_deref()?, s.credential.as_deref()?)),
+                IceUrl::Stun(_) => None,
+            })
+        })
+        .collect();
+    let mut relays: Vec<turn::Relay> = turns.iter().map(|(server, username, password)| turn::Relay::new(*server, username, password).0).collect();
     let mut hosts: Vec<IpAddr> = vec![];
-    for to in toward.iter().chain(&stuns) {
+    for to in toward.iter().chain(&stuns).chain(turns.iter().map(|(server, ..)| server)) {
         if let Some(ip) = route(*to)
             && !hosts.contains(&ip)
         {
@@ -371,7 +386,7 @@ fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadli
     let until = Instant::now() + deadline;
     let mut resend = Instant::now();
     let mut buf = [0u8; 1500];
-    while !asked.is_empty() && !stop() {
+    while (!asked.is_empty() || relays.iter().any(|r| !r.settled())) && !stop() {
         let now = Instant::now();
         if now >= until {
             break;
@@ -380,12 +395,26 @@ fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadli
             for (tid, to) in &asked {
                 let _ = socket.send_to(&stun::binding(tid), to);
             }
+            for relay in relays.iter().filter(|r| !r.settled()) {
+                for request in relay.unanswered() {
+                    let _ = socket.send_to(&request, relay.server);
+                }
+            }
             resend = now + STUN_RESEND;
         }
         let _ = socket.set_read_timeout(Some(until.min(resend).saturating_duration_since(now).max(Duration::from_millis(1))));
         let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
-        let Some((tid, mapped)) = stun::mapped(&buf[..n]) else { continue };
-        let Some(at) = asked.iter().position(|(t, to)| *t == tid && *to == from) else { continue };
+        let binding = stun::mapped(&buf[..n]).and_then(|(tid, mapped)| Some((asked.iter().position(|(t, to)| *t == tid && *to == from)?, mapped)));
+        let Some((at, mapped)) = binding else {
+            if let Some(relay) = relays.iter_mut().find(|r| r.server == from) {
+                let mut out = vec![];
+                relay.handle(&buf[..n], Instant::now(), &mut out);
+                for request in out {
+                    let _ = socket.send_to(&request, from);
+                }
+            }
+            continue;
+        };
         asked.remove(at);
         let base = SocketAddr::new(route(from).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
         if !settings.relay
@@ -394,7 +423,16 @@ fn gather(socket: &UdpSocket, settings: &Settings, toward: &[SocketAddr], deadli
             candidates.push(candidate);
         }
     }
-    Gathered { candidates, complete: asked.is_empty() }
+    let complete = asked.is_empty() && relays.iter().all(turn::Relay::settled);
+    relays.retain(|r| r.relayed.is_some());
+    for relay in &relays {
+        let base = SocketAddr::new(route(relay.server).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port);
+        candidates.extend(relay.relayed.and_then(|relayed| Candidate::relayed(relayed, base, "udp").ok()));
+        if !settings.relay {
+            candidates.extend(relay.mapped.and_then(|mapped| Candidate::server_reflexive(mapped, base, "udp").ok()));
+        }
+    }
+    Gathered { candidates, complete, relays }
 }
 
 /// Where a feed paints, and when it should let go.
@@ -450,27 +488,35 @@ fn session(signal: &Signal, settings: &Settings, toward: &[SocketAddr], deadline
         return Ended::Done;
     }
     let kinds: Vec<CandidateKind> = gathered.candidates.iter().map(Candidate::kind).collect();
-    if let Some(longer) = gather_longer(gathered.complete, &kinds, *deadline) {
+    let mut relays = gathered.relays;
+    let ended = if let Some(longer) = gather_longer(gathered.complete, &kinds, *deadline) {
         *deadline = longer;
-        return Ended::Retry;
-    }
-    let Ok((mut peer, sdp)) = Peer::offer(Instant::now(), gathered.candidates) else { return Ended::Retry };
-    let id = session_id();
-    let ended = match signal.offer(&sdp, &id) {
-        Offered::Answer(answer) if peer.answer(&answer).is_ok() => pump(&mut peer, &socket, sink, deadline),
-        Offered::Refused => Ended::Refused,
-        _ => Ended::Retry,
+        Ended::Retry
+    } else if let Ok((mut peer, sdp)) = Peer::offer(Instant::now(), gathered.candidates) {
+        let id = session_id();
+        let ended = match signal.offer(&sdp, &id) {
+            Offered::Answer(answer) if peer.answer(&answer).is_ok() => pump(&mut peer, &socket, &mut relays, sink, deadline),
+            Offered::Refused => Ended::Refused,
+            _ => Ended::Retry,
+        };
+        signal.close(&id);
+        ended
+    } else {
+        Ended::Retry
     };
-    signal.close(&id);
+    for relay in &mut relays {
+        let _ = socket.send_to(&relay.release(), relay.server);
+    }
     ended
 }
 
-fn pump(peer: &mut Peer, socket: &UdpSocket, sink: &Sink, deadline: &mut Duration) -> Ended {
+fn pump(peer: &mut Peer, socket: &UdpSocket, relays: &mut [turn::Relay], sink: &Sink, deadline: &mut Duration) -> Ended {
     let port = socket.local_addr().map_or(0, |a| a.port());
     let mut routes: HashMap<SocketAddr, SocketAddr> = HashMap::new();
     let mut feed = Feed::default();
     let (mut asked, mut shown, mut connected) = (None::<Instant>, None::<Instant>, false);
     let mut buf = vec![0u8; 2048];
+    let mut out = vec![];
     loop {
         if sink.done() {
             return Ended::Done;
@@ -479,9 +525,25 @@ fn pump(peer: &mut Peer, socket: &UdpSocket, sink: &Sink, deadline: &mut Duratio
         if shown.is_some_and(|at| now - at >= STALL) {
             return Ended::Retry;
         }
+        for relay in relays.iter_mut() {
+            relay.maintain(now, &mut out);
+            for message in out.drain(..) {
+                let _ = socket.send_to(&message, relay.server);
+            }
+        }
         let wait = match peer.poll() {
-            Step::Send { destination, data, .. } => {
-                let _ = socket.send_to(&data, destination);
+            Step::Send { source, destination, data } => {
+                match relays.iter_mut().find(|r| r.relayed == Some(source)) {
+                    Some(relay) => {
+                        relay.send(destination, &data, now, &mut out);
+                        for message in out.drain(..) {
+                            let _ = socket.send_to(&message, relay.server);
+                        }
+                    }
+                    None => {
+                        let _ = socket.send_to(&data, destination);
+                    }
+                }
                 continue;
             }
             Step::Frame(unit, contiguous) => {
@@ -518,10 +580,23 @@ fn pump(peer: &mut Peer, socket: &UdpSocket, sink: &Sink, deadline: &mut Duratio
         }
         let _ = socket.set_read_timeout(Some(timeout));
         match socket.recv_from(&mut buf) {
-            Ok((n, source)) => {
-                let destination = *routes.entry(source).or_insert_with(|| SocketAddr::new(route(source).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port));
-                peer.receive(Instant::now(), source, destination, &buf[..n]);
-            }
+            Ok((n, source)) => match relays.iter_mut().find(|r| r.server == source) {
+                Some(relay) => {
+                    let relayed = relay.relayed;
+                    if let Some((from, data)) = relay.handle(&buf[..n], Instant::now(), &mut out)
+                        && let Some(relayed) = relayed
+                    {
+                        peer.receive(Instant::now(), from, relayed, &data);
+                    }
+                    for message in out.drain(..) {
+                        let _ = socket.send_to(&message, source);
+                    }
+                }
+                None => {
+                    let destination = *routes.entry(source).or_insert_with(|| SocketAddr::new(route(source).unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), port));
+                    peer.receive(Instant::now(), source, destination, &buf[..n]);
+                }
+            },
             Err(_) => peer.tick(Instant::now()),
         }
     }
