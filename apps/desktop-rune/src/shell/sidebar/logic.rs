@@ -359,6 +359,80 @@ pub fn hidden_tags(settings: &Value) -> Option<Vec<String>> {
     (!tags.is_empty()).then_some(tags)
 }
 
+/// A request a hidden child raises on its parent's row (`PendingSubagentRequest`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildRequest {
+    Approval,
+    Input,
+}
+
+/// `pendingSubagentRequestsByThread`, by [`thread_key`]: a live subagent's approval flags each
+/// parent up its subagent and side-chat chain, and a side chat's approval or question flags its
+/// parent. Provider-native subagents ask on their parent already, and coordinators answer their
+/// subagents' questions, so neither flags anything.
+pub fn child_requests(rows: &[(&str, &Value)]) -> HashMap<String, ChildRequest> {
+    fn kind(v: &Value) -> Option<ChildRequest> {
+        match v["pendingRuntimeRequest"]["kind"].as_str()? {
+            "auth_refresh" => None,
+            "user_input" => Some(ChildRequest::Input),
+            _ => Some(ChildRequest::Approval),
+        }
+    }
+    fn live(v: &Value) -> bool {
+        match v.get("activityRunStatus") {
+            Some(status) => !status.is_null(),
+            None => matches!(v["status"].as_str(), Some("preparing" | "starting" | "running" | "waiting")),
+        }
+    }
+    let by_key: HashMap<String, &Value> = rows.iter().map(|(env, v)| (thread_key(env, v["id"].as_str().unwrap_or_default()), *v)).collect();
+    let mut out: HashMap<String, ChildRequest> = HashMap::new();
+    let set = |out: &mut HashMap<String, ChildRequest>, key: String, request: ChildRequest| {
+        if out.get(&key) != Some(&ChildRequest::Approval) {
+            out.insert(key, request);
+        }
+    };
+    for (env, child) in rows {
+        let lineage = &child["lineage"];
+        let Some(parent) = lineage["parentThreadId"].as_str() else { continue };
+        if lineage["sideChat"] == true {
+            if let Some(request) = kind(child) {
+                set(&mut out, thread_key(env, parent), request);
+            }
+            continue;
+        }
+        let provider_native = child["creationSource"] == "provider";
+        if lineage["relationshipToParent"] != "subagent" || provider_native || !live(child) || kind(child) != Some(ChildRequest::Approval) {
+            continue;
+        }
+        let mut seen: HashSet<String> = HashSet::from([thread_key(env, child["id"].as_str().unwrap_or_default())]);
+        let mut next = Some(thread_key(env, parent));
+        while let Some(key) = next.take() {
+            if !seen.insert(key.clone()) {
+                break;
+            }
+            set(&mut out, key.clone(), ChildRequest::Approval);
+            let Some(up) = by_key.get(&key) else { break };
+            let lineage = &up["lineage"];
+            if lineage["relationshipToParent"] == "subagent" || lineage["sideChat"] == true {
+                next = lineage["parentThreadId"].as_str().map(|p| thread_key(env, p));
+            }
+        }
+    }
+    out
+}
+
+impl Thread {
+    /// Folds a hidden child's request into this row's status, as web's shell does.
+    pub fn with_child_request(mut self, request: Option<ChildRequest>) -> Thread {
+        match request {
+            Some(ChildRequest::Approval) => self.pending_approval = true,
+            Some(ChildRequest::Input) => self.pending_input = true,
+            None => {}
+        }
+        self
+    }
+}
+
 /// `hiddenThreadKeys`: threads whose environment hides one of their tags. Subagents and side chats
 /// follow their parent, and while any environment hides tags one whose parent is not loaded stays
 /// hidden. `tags` holds only the environments that hide.
@@ -1366,6 +1440,31 @@ pub fn handed_off_from(thread: &Value, current: &str, providers: &[Value]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_children_flag_their_parents_like_web() {
+        use serde_json::json;
+        let rows = [
+            json!({"id": "top", "lineage": {"parentThreadId": null}}),
+            json!({"id": "mid", "status": "running", "lineage": {"parentThreadId": "top", "relationshipToParent": "subagent"}}),
+            json!({"id": "leaf", "status": "running", "pendingRuntimeRequest": {"kind": "command"}, "lineage": {"parentThreadId": "mid", "relationshipToParent": "subagent"}}),
+            json!({"id": "asks", "status": "running", "pendingRuntimeRequest": {"kind": "user_input"}, "lineage": {"parentThreadId": "solo", "relationshipToParent": "subagent"}}),
+            json!({"id": "native", "status": "running", "creationSource": "provider", "pendingRuntimeRequest": {"kind": "command"}, "lineage": {"parentThreadId": "solo", "relationshipToParent": "subagent"}}),
+            json!({"id": "stale", "activityRunStatus": null, "status": "running", "pendingRuntimeRequest": {"kind": "command"}, "lineage": {"parentThreadId": "solo", "relationshipToParent": "subagent"}}),
+            json!({"id": "side", "pendingRuntimeRequest": {"kind": "user_input"}, "lineage": {"parentThreadId": "chat", "sideChat": true}}),
+            json!({"id": "auth", "pendingRuntimeRequest": {"kind": "auth_refresh"}, "lineage": {"parentThreadId": "other", "sideChat": true}}),
+        ];
+        let pairs: Vec<(&str, &Value)> = rows.iter().map(|v| ("env", v)).collect();
+        let requests = child_requests(&pairs);
+        let key = |id: &str| thread_key("env", id);
+        assert_eq!(requests.get(&key("mid")), Some(&ChildRequest::Approval));
+        assert_eq!(requests.get(&key("top")), Some(&ChildRequest::Approval), "the approval climbs the subagent chain");
+        assert_eq!(requests.get(&key("solo")), None, "questions, provider-native and finished subagents flag nothing");
+        assert_eq!(requests.get(&key("chat")), Some(&ChildRequest::Input), "a side chat's question reaches its parent");
+        assert_eq!(requests.get(&key("other")), None);
+        let parent = Thread::from_shell(&rows[0]).with_child_request(requests.get(&key("top")).copied());
+        assert_eq!(status(&parent), Status::Approval);
+    }
     use serde_json::json;
 
     #[test]

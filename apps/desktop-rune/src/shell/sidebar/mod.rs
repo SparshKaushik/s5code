@@ -283,6 +283,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         s.ui.shell.sidebar.expanded.extend([Shelf::Snoozed, Shelf::Settled]);
     }),
+    ("sidebar-child-approval", |s| {
+        scene_home(s);
+        scene_child_approval(s);
+    }),
     ("sidebar-search", |s| {
         scene_home(s);
         let ui = &mut s.ui.shell.sidebar;
@@ -375,6 +379,20 @@ fn scene_drafts(s: &mut App) {
 }
 
 /// The web's `/` redirects to the newest thread; the reference shots open on "New thread".
+/// Scene: a live hidden subagent of "Docs site navigation ideas" waiting on an approval.
+pub fn scene_child_approval(s: &mut App) {
+    let Some(parent) = s.state().threads.iter().find(|t| t["title"] == "Docs site navigation ideas").cloned() else { return };
+    let crate::data::Source::Fixture(state) = &mut s.src else { return };
+    let mut child = parent.clone();
+    child["id"] = serde_json::json!("child-approval-subagent");
+    child["title"] = serde_json::json!("Check the docs links");
+    child["status"] = serde_json::json!("running");
+    child["activityRunStatus"] = serde_json::json!("running");
+    child["lineage"] = serde_json::json!({"parentThreadId": parent["id"], "relationshipToParent": "subagent"});
+    child["pendingRuntimeRequest"] = serde_json::json!({"kind": "command"});
+    state.threads.push(child);
+}
+
 fn scene_home(s: &mut App) {
     scene_on(s, "New thread");
 }
@@ -434,17 +452,28 @@ pub fn boring(s: &App) -> bool {
     crate::settings::value(s, "boringSidebarEnabled") == true || crate::settings::value(s, "legacySidebarEnabled") == true
 }
 
+/// Hidden children's requests by parent [`logic::thread_key`], across every loaded environment.
+pub fn child_requests(s: &App) -> std::collections::HashMap<String, logic::ChildRequest> {
+    let envs: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
+    let rows: Vec<(&str, &serde_json::Value)> = envs.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
+    logic::child_requests(&rows)
+}
+
 impl Model {
     pub fn build(s: &App) -> Model {
         let state = s.state();
         let ui = &s.ui.shell.sidebar;
         let scope = &ui.project_scope;
         let (hidden, _) = tag_hidden(s);
+        let requests = child_requests(s);
         let threads = state
             .threads
             .iter()
             .filter(|v| hidden.is_empty() || !hidden.contains(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))))
-            .map(|v| patched(Thread::from_shell(v), &ui.patches))
+            .map(|v| {
+                let request = requests.get(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))).copied();
+                patched(Thread::from_shell(v).with_child_request(request), &ui.patches)
+            })
             .filter(|t| scope.is_empty() || scope.contains(&t.project_id))
             .collect::<Vec<_>>();
         let config = state.config.as_ref();

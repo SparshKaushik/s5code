@@ -149,6 +149,12 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         decorate_threads(s);
         open(s);
     }),
+    ("palette-thread-child-approval", |s| {
+        open_thread(s);
+        decorate_threads(s);
+        crate::shell::sidebar::scene_child_approval(s);
+        open(s);
+    }),
     ("palette-thread-pr", |s| {
         open_thread(s);
         decorate_threads(s);
