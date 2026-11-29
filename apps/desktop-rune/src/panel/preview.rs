@@ -2493,7 +2493,7 @@ fn annotated(app: &mut App, tab: TabId, image: Option<Vec<u8>>) {
     send(app, Cmd::Mark(tab, "clear()".into()));
     attach(app, (&status.url, &status.title), &a.targets, image, &comment, send_now);
     if send_now {
-        crate::chat::composer::submit(app);
+        crate::chat::composer::submit_annotation(app);
     }
 }
 

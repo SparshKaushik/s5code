@@ -817,7 +817,7 @@ pub fn banner(s: &App, t: &T, detached: bool) -> Option<El> {
     let (p, k) = (project.clone(), key.clone());
     if failed_copy {
         actions.push(
-            kit::icon_button(&icons::X, "Dismiss")
+            kit::icon_button(&icons::X, "Dismiss warning")
                 .size("icon-xs")
                 .on_press(move |s: &mut App| {
                     s.ui.add_to_machine.copy_failed.remove(&p);

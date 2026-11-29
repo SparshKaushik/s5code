@@ -216,8 +216,8 @@ impl TypingGuard {
 struct Outgoing {
     key: String,
     draft: Value,
-    /// Implements a proposed plan; its failure reads as the plan follow-up's.
-    plan: bool,
+    /// The banner's message when the failure carries none.
+    fallback: &'static str,
 }
 
 /// The draft key for a route: the thread id, or `home` for the new-thread draft.
@@ -366,24 +366,65 @@ pub fn edit_queued(s: &mut App, thread: &str, run: &str, text: &str) {
 /// Leaves a queued-message edit (recoverQueuedMessageEdit): a changed edit moves into the thread's
 /// draft when that is empty, so nothing typed is lost; otherwise the edit goes.
 pub fn cancel_queued_edit(s: &mut App) {
-    let Some(thread) = s.ui.chat.composer.editing.as_ref().map(|(thread, _)| thread.clone()) else { return };
     if editing_run(s).is_none() {
         return;
     }
-    let key = active_key(s);
+    end_queued_edit(s);
+    draft_mut(s).edit.focused = true;
+}
+
+/// What leaving a queued-message edit did with it (resolveQueuedEditExit).
+#[derive(Debug, PartialEq)]
+enum EditExit {
+    Clean,
+    Kept,
+    Discarded,
+}
+
+fn edit_exit(changed: bool, thread_empty: bool) -> EditExit {
+    match (changed, thread_empty) {
+        (false, _) => EditExit::Clean,
+        (true, true) => EditExit::Kept,
+        (true, false) => EditExit::Discarded,
+    }
+}
+
+fn end_queued_edit(s: &mut App) -> EditExit {
     let composer = &mut s.ui.chat.composer;
-    let edit = composer.drafts.remove(&key);
-    composer.editing = None;
+    let Some((thread, run)) = composer.editing.take() else { return EditExit::Clean };
+    let edit = composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
     composer.editing_attachments.clear();
     composer.editing_records.clear();
     let changed = edit.as_ref().is_some_and(|d| d.edit.text != composer.editing_original || !d.attachments.is_empty());
     let thread_empty = composer.drafts.get(&thread).is_none_or(|d| d.edit.text.trim().is_empty() && d.attachments.is_empty());
-    if let Some(edit) = edit.filter(|_| changed && thread_empty) {
+    let exit = edit_exit(changed, thread_empty);
+    if let Some(edit) = edit.filter(|_| exit == EditExit::Kept) {
         let d = composer.drafts.entry(thread).or_default();
         d.edit = edit.edit;
         d.attachments = edit.attachments;
     }
-    draft_mut(s).edit.focused = true;
+    exit
+}
+
+/// The edited run started or was cancelled elsewhere (onRunLeftQueue): the edit ends, and a
+/// changed one says where it went, naming the thread since the user may be anywhere by now.
+fn watch_queued_edit(s: &mut App) -> bool {
+    let Some((thread, run)) = s.ui.chat.composer.editing.clone() else { return false };
+    let Some(runs) = s.state().thread_views.get(&thread).and_then(|v| v.projection["runs"].as_array()) else { return false };
+    if runs.iter().any(|r| r["id"] == run.as_str() && r["status"] == "queued") {
+        return false;
+    }
+    let title = s.state().threads.iter().find(|t| data::s(t, "id") == thread).map(|t| data::s(t, "title").to_owned());
+    let place = title.filter(|t| !t.is_empty()).map_or_else(String::new, |t| format!(" in \u{201c}{t}\u{201d}"));
+    const TITLE: &str = "Queued message is no longer queued";
+    match end_queued_edit(s) {
+        EditExit::Clean => {}
+        EditExit::Kept => crate::shell::palette::toast_info(s, TITLE, Some(&format!("Your unsaved edit{place} was kept in the composer."))),
+        EditExit::Discarded => {
+            crate::shell::palette::toast_warning(s, TITLE, Some(&format!("Your unsaved edit{place} was discarded.")), Vec::new(), false);
+        }
+    }
+    true
 }
 
 fn finish_queued_save(s: &mut App, revision: u64, thread: &str, result: Result<Value, Value>) {
@@ -455,7 +496,7 @@ fn save_queued_edit(s: &mut App, thread: String, run: &str) {
         let request = net.dispatch(payload);
         composer.queued_saves.push((request, revision, thread));
     } else {
-        let outgoing = Outgoing { key: thread.clone(), draft: Value::Null, plan: false };
+        let outgoing = Outgoing { key: thread.clone(), draft: Value::Null, fallback: SEND_FAILED };
         let upload = attachments::start(net, &thread, "", staged, payload, None, outgoing);
         composer.queued_uploads.push((revision, upload));
     }
@@ -1112,7 +1153,7 @@ fn resume(s: &mut App) {
         requests.push(net.dispatch(json!({"type": "queue.resume", "commandId": s5_net::uuid(), "threadId": id})));
     }
     for request in requests {
-        watch(s, request, &id);
+        watch(s, request, &id, "Could not resume thread.");
     }
 }
 
@@ -1158,6 +1199,16 @@ pub fn submit(s: &mut App) {
     send(s, false);
 }
 
+/// A browser annotation sent with Cmd/Ctrl+Enter: it is in the draft already, and sends when
+/// the composer can (notifyDirectAnnotationAttached otherwise).
+pub fn submit_annotation(s: &mut App) {
+    if send_busy(s) || send_block(s).is_some() || asking(s) || no_provider(s) {
+        let description = "Sending is unavailable right now. Finish the current action, then send.";
+        return crate::shell::palette::toast_info(s, "Annotation attached to draft", Some(description));
+    }
+    send(s, false);
+}
+
 pub fn has_attachments(s: &App) -> bool {
     draft(s).is_some_and(|d| !d.attachments.is_empty())
 }
@@ -1188,6 +1239,19 @@ fn length_error(s: &App) -> Option<String> {
     }
     let d = draft(s)?;
     prompt_length_message(&outgoing(d).0)
+}
+
+/// The thread contexts the open draft's prompt still links to (referencedThreadContexts).
+pub(crate) fn attached_threads(s: &App) -> Vec<Value> {
+    draft(s).map(|d| outgoing(d).1).unwrap_or_default().into_iter().filter(|r| data::s(r, "kind") == "thread").collect()
+}
+
+/// threadContextsOutsideEnvironment: the first attached thread on a machine `here` doesn't link to.
+fn stranded(threads: Vec<Value>, here: &str, linked: &[String]) -> Option<Value> {
+    threads.into_iter().find(|t| {
+        let at = data::s(t, "environmentId");
+        at != here && !linked.iter().any(|l| l == at)
+    })
 }
 
 /// The draft as it is sent: chips as links with their records, code blocks fenced.
@@ -1233,6 +1297,18 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
     // A send now would leave a picture still being prepared behind.
     if draft(s).is_some_and(|d| s.ui.chat.composer.preparing.iter().any(|(p, _)| d.attachments.contains(p))) {
         crate::shell::palette::toast(s, "Still compressing a pasted image.", Some("Send again once its thumbnail appears."));
+        return;
+    }
+    if imports::pending(s, &active_key(s)) {
+        crate::shell::palette::toast(s, "Still bringing attached context into this message.", Some("Send again once its chip resolves."));
+        return;
+    }
+    if let Some(thread) = crate::env::environment_id(s, &env_key(s)).and_then(|here| stranded(attached_threads(s), &here, &linked_environment_ids(s))) {
+        let at = data::s(&thread, "environmentId");
+        let owner = crate::env::keys(s).into_iter().find(|k| crate::env::environment_id(s, k).as_deref() == Some(at)).map(|k| crate::env::label(s, &k)).filter(|l| !l.is_empty());
+        let owner = owner.unwrap_or_else(|| "its machine".into());
+        let description = format!("This machine's agent can't read \"{}\". Remove it, or switch back to {owner} to send.", data::s(&thread, "title"));
+        crate::shell::palette::toast_warning(s, "Attached thread is on another machine", Some(&description), Vec::new(), false);
         return;
     }
     if rewinding(s) || send_busy(s) || send_block(s).is_some() {
@@ -1297,16 +1373,24 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         if !pending.is_empty() {
             use crate::chat::timeline::requests;
             let pending: Vec<&Value> = pending.iter().collect();
+            // An answer already on its way leaves the draft be (approvalRedirectNotice).
+            if pending.iter().any(|r| crate::chat::timeline::responding(s, data::s(r, "id"))) {
+                if !requests::takes_feedback(&pending) {
+                    let notice = "An approval is already being answered, so your message wasn't sent.";
+                    crate::shell::palette::toast_info(s, notice, Some("Send again when it's ready."));
+                }
+                return;
+            }
             match requests::redirect(&thread, &pending, &text, !uploads.is_empty() || !contexts.is_empty()) {
                 Err(message) => {
-                    crate::shell::palette::toast(s, message, None);
+                    crate::chat::timeline::error_banner::set_local(s, &key, Some(message));
                     return;
                 }
                 Ok(commands) => {
                     let Some(net) = s.src.net() else { return };
                     for command in commands {
                         let request = net.dispatch(command);
-                        s.ui.chat.composer.sends.push((request, Outgoing { key: key.clone(), draft: Value::Null, plan: false }));
+                        s.ui.chat.composer.sends.push((request, Outgoing { key: key.clone(), draft: Value::Null, fallback: SEND_FAILED }));
                     }
                     // Feedback is the whole reply; otherwise the declines go first, then the steer.
                     if requests::takes_feedback(&pending) {
@@ -1398,13 +1482,13 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         .then(|| crate::chat::timeline::pending::message(&message_id, &text, &contexts, pending_attachments(s, &contexts), mode == "steer"));
     s.ui.chat.composer.length_error = None;
     crate::chat::timeline::error_banner::set_local(s, &key, None);
-    let outgoing = Outgoing { key, draft: snapshot, plan: implementing };
+    let outgoing = Outgoing { key, draft: snapshot, fallback: if implementing { "Failed to send plan follow-up." } else { SEND_FAILED } };
     let Some(net) = s.src.net() else { return };
     let composer = &mut s.ui.chat.composer;
     if let Some(mut compact) = compact {
         compact["threadId"] = json!(thread_id);
         let request = net.dispatch(compact);
-        composer.sends.push((request, Outgoing { key: thread_id.clone(), draft: Value::Null, plan: false }));
+        composer.sends.push((request, Outgoing { key: thread_id.clone(), draft: Value::Null, fallback: SEND_FAILED }));
     }
     if uploads.is_empty() {
         deliver(net, composer, payload, launch, json!([]), outgoing);
@@ -1664,6 +1748,15 @@ pub fn add_context(s: &mut App, record: Value) {
     d.contexts.push(record);
 }
 
+/// Dropped threads join the draft, not a question's answer (which takes text only here).
+pub(crate) fn takes_threads(s: &mut App) -> bool {
+    if asking(s) {
+        crate::shell::palette::toast_error_brief(s, "Unable to add thread", Some("The composer is busy; try again once it is ready."));
+        return false;
+    }
+    true
+}
+
 /// "Add to chat" from a thread's terminal: the selection joins that thread's draft.
 pub fn add_terminal_context(s: &mut App, thread: &str, terminal_id: &str, terminal_label: &str, line_start: usize, line_end: usize, text: &str) {
     add_thread_context(s, thread, chips::terminal(terminal_id, terminal_label, line_start, line_end, text));
@@ -1713,7 +1806,7 @@ fn stop(s: &mut App) {
     } else {
         net.dispatch(json!({"type": "run.interrupt", "commandId": s5_net::uuid(), "threadId": id, "runId": run}))
     };
-    s.ui.chat.composer.sends.push((request, Outgoing { key: id, draft: Value::Null, plan: false }));
+    s.ui.chat.composer.sends.push((request, Outgoing { key: id, draft: Value::Null, fallback: "Failed to interrupt the current turn." }));
 }
 
 /// Decodes the thumbnails views asked for; drops those of images no draft holds any more.
@@ -1730,7 +1823,7 @@ pub fn poll(s: &mut App) -> bool {
     if s.src.net().is_none() {
         return local;
     }
-    let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s);
+    let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s) | watch_queued_edit(s);
     let Some(net) = s.src.net() else { return false };
     let composer = &mut s.ui.chat.composer;
     let mut queued_results = Vec::new();
@@ -1878,16 +1971,17 @@ fn stored_draft(d: &Draft) -> Value {
     })
 }
 
+const SEND_FAILED: &str = "Failed to send message.";
+
 /// Shows a command's failure in the banner of `key`'s route.
-fn watch(s: &mut App, request: u64, key: &str) {
-    s.ui.chat.composer.sends.push((request, Outgoing { key: key.to_owned(), draft: Value::Null, plan: false }));
+fn watch(s: &mut App, request: u64, key: &str, fallback: &'static str) {
+    s.ui.chat.composer.sends.push((request, Outgoing { key: key.to_owned(), draft: Value::Null, fallback }));
 }
 
 /// A failed send shows in its route's banner, and its draft comes back unless a new one was started.
 /// `launch` is set for a new thread's launch: whether it went to the background.
 fn send_failed(s: &mut App, outgoing: Outgoing, error: &Value, launch: Option<bool>) {
-    let fallback = if outgoing.plan { "Failed to send plan follow-up." } else { "Failed to send message." };
-    let message = crate::shell::palette::error_message(error, fallback);
+    let message = crate::shell::palette::error_message(error, outgoing.fallback);
     crate::chat::timeline::error_banner::set_local(s, &outgoing.key, Some(&message));
     if let Some(background) = launch
         && (background || draft_key(s, s.frame_route()) != outgoing.key)
@@ -2898,6 +2992,11 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
             attachments::Status::Reattach => (t.c.destructive, path.clone()),
             attachments::Status::Remove(why) => (t.c.destructive, why.clone()),
         };
+        // Web's "Preview video" chip opens a player; Rune has none for local files, so every chip is a file.
+        let size = match status {
+            attachments::Status::Ready(bytes) => format!(", {}", attachments::format_size(bytes)),
+            _ => String::new(),
+        };
         let mut detail = text(attachments::status_label(&status)).font(theme::TEXT_XS).color(ink);
         if status == attachments::Status::Reattach {
             let at = drawing(s);
@@ -2914,6 +3013,7 @@ fn attachment_chips(s: &App, t: &T, paths: &[String]) -> El {
                 .radius(theme::layout::CONTROL_RADIUS)
                 .fill(t.c.foreground.alpha_mul(0.06))
                 .help(help)
+                .label(format!("File attachment, {name}{size}"))
                 .child(icon(&icons::FILE, 14.0).color(ink))
                 .child(text(name.clone()).font(theme::XS_MEDIUM).color(t.c.foreground.alpha_mul(0.8)).truncate().max_w(180.0))
                 .child(detail)
@@ -3732,6 +3832,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_attached_thread_strands_only_on_an_unlinked_machine() {
+        let thread = |env: &str| json!({"kind": "thread", "environmentId": env, "title": env});
+        let linked = vec!["peer".to_string()];
+        assert_eq!(stranded(vec![thread("here"), thread("peer")], "here", &linked), None);
+        assert_eq!(stranded(vec![thread("here"), thread("box")], "here", &linked), Some(thread("box")));
+    }
+
+    #[test]
     fn removing_a_context_takes_its_pill_and_trailing_space() {
         let mut s = App::new();
         let record = chips::terminal("term-1", "Terminal 1", 1, 2, "ls");
@@ -3851,6 +3959,21 @@ mod tests {
         cancel_queued_edit(&mut s);
         assert_eq!(s.ui.chat.composer.drafts[&id].edit.text, "rewritten");
         assert!(!s.ui.chat.composer.drafts.keys().any(|k| k.starts_with("queued-edit:")));
+
+        // The run leaves the queue elsewhere: the edit ends and says what became of it.
+        let set_status = |s: &mut App, status: &str| {
+            if let crate::data::Source::Fixture(local) = crate::env::local_mut(s) {
+                local.thread_views.entry(id.clone()).or_default().projection["runs"] = json!([{"id": "run-1", "status": status}]);
+            }
+        };
+        edit_queued(&mut s, &id, "run-1", "original");
+        set_text(&mut s, "late");
+        set_status(&mut s, "queued");
+        assert!(!watch_queued_edit(&mut s));
+        set_status(&mut s, "running");
+        assert!(watch_queued_edit(&mut s) && s.ui.chat.composer.editing.is_none());
+        assert_eq!(crate::shell::palette::toast_title(&s), Some("Queued message is no longer queued"));
+        assert!(crate::shell::palette::toast_description(&s).is_some_and(|d| d.ends_with("was discarded.")), "FAILED: the thread's own draft wins");
     }
 
     #[test]
@@ -4343,20 +4466,20 @@ mod tests {
         let mut s = App::new();
         let project = s.state().projects.iter().map(|p| data::s(p, "id").to_owned()).next().unwrap();
         let thread = s.state().threads.iter().map(|t| data::s(t, "id").to_owned()).next().unwrap();
-        let draft = Outgoing { key: home_key(&project), draft: json!({"prompt": "ship it"}), plan: false };
+        let draft = Outgoing { key: home_key(&project), draft: json!({"prompt": "ship it"}), fallback: SEND_FAILED };
         let error = json!({"message": "Provider is not ready"});
         let toast = |s: &App| crate::shell::palette::toast_title(s).map(str::to_owned);
         s.navigate(Route::Home { project_id: Some(project.clone()) });
 
-        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), plan: false }, &error, Some(false));
+        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), fallback: SEND_FAILED }, &error, Some(false));
         assert_eq!(toast(&s), None, "FAILED: a failed launch on its own draft shows only the banner");
-        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, plan: false }, &error, None);
+        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, fallback: SEND_FAILED }, &error, None);
         assert_eq!(toast(&s), None, "FAILED: a failed message to a thread shows only the banner");
-        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, plan: true }, &json!({}), None);
+        send_failed(&mut s, Outgoing { key: thread.clone(), draft: Value::Null, fallback: "Failed to send plan follow-up." }, &json!({}), None);
         let banner = s.ui.chat.timeline.errors.local.get(&thread).map(String::as_str);
         assert_eq!(banner, Some("Failed to send plan follow-up."), "FAILED: a plan follow-up fails as one");
 
-        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), plan: false }, &error, Some(true));
+        send_failed(&mut s, Outgoing { key: draft.key.clone(), draft: draft.draft.clone(), fallback: SEND_FAILED }, &error, Some(true));
         assert_eq!(toast(&s).as_deref(), Some("Background task failed"), "FAILED: a background launch failure toasts");
 
         s.navigate(Route::Thread(thread.clone()));
