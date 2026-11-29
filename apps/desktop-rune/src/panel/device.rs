@@ -8,6 +8,7 @@ mod input;
 mod inspect;
 mod model;
 mod motion;
+mod setup;
 mod video;
 mod viewport;
 
@@ -53,6 +54,7 @@ pub struct Ui {
     float: Option<Float>,
     /// Discovery warnings dismissed this session, by host and detail.
     dismissed: Vec<String>,
+    setup: setup::Setup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,6 +75,8 @@ struct Tools {
     push: TextEdit,
     /// Scenes open the panel scrolled to its end, where the event log is.
     to_end: bool,
+    /// The open dropdown, by its key.
+    select: Option<&'static str>,
 }
 
 struct Float {
@@ -204,6 +208,8 @@ enum Grab {
 #[derive(Default)]
 struct Shared {
     frames: u64,
+    /// Web's `connecting` after `hasFrame`: since when a shown feed has been reconnecting.
+    waiting: Option<Instant>,
     failed: Option<String>,
     capturing: bool,
     capture_failed: Option<String>,
@@ -336,9 +342,7 @@ fn read_stream(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &Atomic
             && let Ok(image) = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
         {
             let rgba = image.to_rgba8();
-            pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
-            shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
-            wake();
+            video::paint(pixels, shared, wake, rgba.width(), rgba.height(), rgba.into_raw());
         }
     }
     Ok(())
@@ -548,7 +552,47 @@ fn input(app: &App) -> Option<&input::Input> {
 /// Web's notice while the input socket reconnects under a live picture.
 fn input_lost(stream: &Stream, t: &T) -> Option<El> {
     let admitted = stream.input.as_ref()?.state.lock().unwrap_or_else(|e| e.into_inner()).admitted;
-    (!admitted).then(|| row().role("status").px(8.).py(4.).radius(6.).fill(t.c.background.alpha_mul(0.85)).child(text("Input disconnected, reconnecting\u{2026}").font(theme::TEXT_XS).color(t.c.muted_foreground)))
+    (!admitted).then(|| stage_note("Input disconnected, reconnecting\u{2026}", t))
+}
+
+fn stage_note(label: &str, t: &T) -> El {
+    row().role("status").px(8.).py(4.).radius(6.).fill(t.c.background.alpha_mul(0.85)).child(text(label.to_owned()).font(theme::TEXT_XS).color(t.c.muted_foreground))
+}
+
+/// Web `DeviceStreamView`'s choice between the screen and its loading view.
+#[derive(Debug, PartialEq)]
+enum Showing {
+    Failed(String),
+    Connecting,
+    Live,
+    /// Web's `retainingFrame`: the 3D phone keeps the last frame while its feed reconnects, with
+    /// the note once the device has been silent for `WAIT_NOTICE`.
+    Retained { notice: bool },
+}
+
+const WAIT_NOTICE: Duration = Duration::from_secs(2);
+
+/// `connected`: the input socket is admitted, which web's `retainingFrame` also asks for.
+fn showing(shared: &Shared, connected: bool, three: bool, now: Instant) -> Showing {
+    if let Some(failed) = &shared.failed {
+        return Showing::Failed(failed.clone());
+    }
+    match shared.waiting {
+        _ if shared.frames == 0 => Showing::Connecting,
+        None => Showing::Live,
+        Some(since) if three && connected => Showing::Retained { notice: now.saturating_duration_since(since) >= WAIT_NOTICE },
+        Some(_) => Showing::Connecting,
+    }
+}
+
+/// Web's `FIRST_FRAME_TIMEOUT_MS`: no first frame, or none since a shown feed dropped.
+fn gives_up(shared: &Shared, started: Instant, now: Instant) -> bool {
+    let since = match shared.waiting {
+        Some(since) => since,
+        None if shared.frames == 0 => started,
+        None => return false,
+    };
+    shared.failed.is_none() && now.saturating_duration_since(since) >= FIRST_FRAME
 }
 
 fn input_ready(app: &App) -> bool {
@@ -1249,7 +1293,7 @@ fn host_diagnostics<'a>(state: &'a Value, host_id: &str) -> Option<&'a str> {
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = setup::poll(app);
     for (id, key, booted) in std::mem::take(&mut app.ui.panel.device.opening) {
         match app.src.net().and_then(|n| n.take_reply(id)) {
             Some(reply) => {
@@ -1345,10 +1389,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         video.elected = screen.screen_id;
     }
     let mut shared = stream.shared.lock().unwrap_or_else(|e| e.into_inner());
-    if shared.frames == 0 && shared.failed.is_none() && stream.started.elapsed() >= FIRST_FRAME {
+    let now = Instant::now();
+    if gives_up(&shared, stream.started, now) {
         shared.failed = Some(NO_VIDEO.into());
     }
-    let seen = shared.frames * 4 + u64::from(shared.failed.is_some()) * 2 + u64::from(shared.capturing);
+    let mut waiting = 0;
+    if let Some(since) = shared.waiting.filter(|_| shared.failed.is_none()) {
+        let silent = now.saturating_duration_since(since);
+        waiting = 1 + u64::from(silent >= WAIT_NOTICE);
+        for at in [WAIT_NOTICE, FIRST_FRAME] {
+            if silent < at {
+                tx.wake_after(at - silent);
+            }
+        }
+    }
+    let seen = shared.frames * 16 + waiting * 4 + u64::from(shared.failed.is_some()) * 2 + u64::from(shared.capturing);
     drop(shared);
     if stream.android
         && ready
@@ -2002,6 +2057,7 @@ const ANDROID_PERMISSIONS: [(&str, &str); 8] = [
     ("notifications", "Notifications"),
     ("motion", "Physical activity"),
 ];
+const TEXT_SIZES: [(&str, &str); 4] = [("small", "Small"), ("default", "Default"), ("large", "Large"), ("extra-large", "Extra large")];
 const COLOR_FILTERS: [(&str, &str); 5] = [("none", "None"), ("grayscale", "Grayscale"), ("red-green", "Red / green (protanopia)"), ("green-red", "Green / red (deuteranopia)"), ("blue-yellow", "Blue / yellow (tritanopia)")];
 const ORIENTATIONS: [(&str, &str); 4] = [("portrait", "Portrait"), ("landscape_left", "Landscape left"), ("portrait_upside_down", "Upside down"), ("landscape_right", "Landscape right")];
 const LOCATION_PRESETS: [(&str, f64, f64); 5] = [("San Francisco", 37.7749, -122.4194), ("New York", 40.7128, -74.006), ("London", 51.5074, -0.1278), ("Stockholm", 59.3293, 18.0686), ("Tokyo", 35.6762, 139.6503)];
@@ -2015,6 +2071,53 @@ fn permissions(android: bool) -> &'static [(&'static str, &'static str)] {
 fn permission(android: bool, picked: usize) -> &'static str {
     let list = permissions(android);
     list[picked.min(list.len() - 1)].0
+}
+
+/// Web `LocationSection`'s `valid`: both fields set and in range.
+fn location_input(latitude: &str, longitude: &str) -> Option<(f64, f64)> {
+    let (latitude, longitude) = (latitude.trim().parse::<f64>().ok()?, longitude.trim().parse::<f64>().ok()?);
+    (latitude.abs() <= 90. && longitude.abs() <= 180.).then_some((latitude, longitude))
+}
+
+/// Web's `ChoiceSelect`: `(label, placeholder)` names it and shows when no option is current;
+/// choosing the current option sends nothing.
+#[allow(clippy::too_many_arguments)]
+fn tool_select(tools: &Tools, (label, placeholder): (&'static str, &str), options: &[(&str, &str)], current: Option<&str>, disabled: bool, t: &T, layers: &mut Vec<El>, choose: impl Fn(&mut App, &str) + Clone + 'static) -> El {
+    let values: Vec<&str> = options.iter().map(|o| o.0).collect();
+    let mut select = kit::Select::new(format!("device-tool-{label}"), &values)
+        .current(current)
+        .placeholder(placeholder)
+        .label(label)
+        .size("xs")
+        .width(if label == "Location preset" { 128. } else { 160. })
+        .open(tools.select == Some(label) && !disabled)
+        .disabled(disabled);
+    if label != "Location preset" {
+        select = select.align_end();
+    }
+    for &(value, name) in options {
+        select = select.option_name(value, name);
+    }
+    let current = current.map(str::to_owned);
+    select
+        .on_toggle(move |s: &mut App| {
+            let tools = s.ui.panel.device.tools.get_or_insert_with(Tools::default);
+            tools.select = if tools.select == Some(label) { None } else { Some(label) };
+        })
+        .on_close(|s: &mut App| {
+            if let Some(tools) = s.ui.panel.device.tools.as_mut() {
+                tools.select = None;
+            }
+        })
+        .on_choose(move |s: &mut App, value: &str, _: &mut Tx| {
+            if let Some(tools) = s.ui.panel.device.tools.as_mut() {
+                tools.select = None;
+            }
+            if current.as_deref() != Some(value) {
+                choose(s, value);
+            }
+        })
+        .build(&kit::theme(t), layers)
 }
 
 /// Web `EventLogSection`: collapsed by default; the log streams only while it is open.
@@ -2057,7 +2160,7 @@ fn event_log(stream: Option<&Stream>, t: &T) -> El {
 
 /// `DeviceToolsPanel`: host diagnostics, the app, the device's settings, accessibility,
 /// location, permissions, push and the event log.
-fn tools_panel(stream: Option<&Stream>, tools: &Tools, diagnostics: Option<&str>, hub_ready: bool, t: &T) -> El {
+fn tools_panel(stream: Option<&Stream>, tools: &Tools, diagnostics: Option<&str>, hub_ready: bool, t: &T, layers: &mut Vec<El>) -> El {
     let android = stream.is_some_and(|s| s.android);
     let settings = settings(stream);
     let disabled = stream.is_none_or(|s| s.detail.is_some() || s.info.is_none());
@@ -2080,38 +2183,36 @@ fn tools_panel(stream: Option<&Stream>, tools: &Tools, diagnostics: Option<&str>
     let appearance = settings.and_then(|v| v["appearance"].as_str());
     let mut device = vec![
         tool_row("Appearance", chips(&[("light", "Light"), ("dark", "Dark")], appearance, disabled, t, |v| json!({"type": "setAppearance", "value": v})), t),
-        tool_row("Text size", el(), t),
-        chips(&[("small", "Small"), ("default", "Default"), ("large", "Large"), ("extra-large", "Extra large")], settings.and_then(|v| v["textSize"].as_str()), disabled, t, |v| json!({"type": "setTextSize", "value": v})).w_full(),
+        tool_row("Text size", tool_select(tools, ("Text size", "Unknown"), &TEXT_SIZES, settings.and_then(|v| v["textSize"].as_str()), disabled, t, layers, |s, v| act(s, json!({"type": "setTextSize", "value": v}))), t),
     ];
     if android {
-        device.push(tool_row("Orientation", el(), t));
-        device.push(chips(&ORIENTATIONS, None, disabled, t, |v| json!({"type": "setOrientation", "value": v})).w_full());
+        device.push(tool_row("Orientation", tool_select(tools, ("Orientation", "Rotate to\u{2026}"), &ORIENTATIONS, None, disabled, t, layers, |s, v| act(s, json!({"type": "setOrientation", "value": v}))), t));
         device.push(tool_switch("Reduce Motion", "reduceMotion", settings, disabled, t));
         device.push(tool_switch("Network", "networkEnabled", settings, disabled, t));
     } else {
         let glass = settings.and_then(|v| v["liquidGlass"].as_str());
         device.push(tool_row("Liquid Glass", chips(&[("clear", "Clear"), ("tinted", "Tinted")], glass, disabled || glass.is_none(), t, |v| json!({"type": "setLiquidGlass", "value": v})), t));
-        device.push(tool_row("Color filter", el(), t));
-        device.push(chips(&COLOR_FILTERS, settings.and_then(|v| v["colorFilter"].as_str()), disabled, t, |v| json!({"type": "setColorFilter", "value": v})).w_full());
+        device.push(tool_row("Color filter", tool_select(tools, ("Color filter", "Unknown"), &COLOR_FILTERS, settings.and_then(|v| v["colorFilter"].as_str()), disabled, t, layers, |s, v| act(s, json!({"type": "setColorFilter", "value": v}))), t));
         for (label, setting) in [("Reduce Motion", "reduceMotion"), ("Increase Contrast", "increaseContrast"), ("Reduce Transparency", "reduceTransparency"), ("Show Borders", "showBorders"), ("VoiceOver", "voiceOver")] {
             device.push(tool_switch(label, setting, settings, disabled, t));
         }
     }
 
-    let location = settings.and_then(|v| v["location"].as_object()).map(|l| format!("{:.4}, {:.4}", l["latitude"].as_f64().unwrap_or(0.), l["longitude"].as_f64().unwrap_or(0.)));
-    let set_location = move |s: &mut App| {
-        let Some(tools) = s.ui.panel.device.tools.as_ref() else { return };
-        let (Ok(latitude), Ok(longitude)) = (tools.latitude.text.trim().parse::<f64>(), tools.longitude.text.trim().parse::<f64>()) else {
-            s.ui.panel.device.error = Some("Enter a latitude and longitude.".into());
-            return;
-        };
-        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
-            s.ui.panel.device.error = Some("Latitude is -90 to 90 and longitude -180 to 180.".into());
-            return;
+    let typed = location_input(&tools.latitude.text, &tools.longitude.text);
+    let set_location = |s: &mut App| {
+        let typed = s.ui.panel.device.tools.as_ref().and_then(|tools| location_input(&tools.latitude.text, &tools.longitude.text));
+        if let Some((latitude, longitude)) = typed {
+            act(s, json!({"type": "setLocation", "latitude": latitude, "longitude": longitude}));
         }
-        act(s, json!({"type": "setLocation", "latitude": latitude, "longitude": longitude}));
     };
-    let mut actions = row().gap(6.).child(kit::Button::new("Set location").variant("outline").size("xs").disabled(disabled).on_press(set_location).build(t));
+    let preset_names: Vec<(&str, &str)> = LOCATION_PRESETS.iter().map(|&(name, ..)| (name, name)).collect();
+    let preset = tool_select(tools, ("Location preset", "Preset\u{2026}"), &preset_names, None, disabled, t, layers, |s, name| {
+        let Some(&(_, latitude, longitude)) = LOCATION_PRESETS.iter().find(|p| p.0 == name) else { return };
+        let tools = s.ui.panel.device.tools.get_or_insert_with(Tools::default);
+        (tools.latitude, tools.longitude) = (TextEdit::new(latitude.to_string()), TextEdit::new(longitude.to_string()));
+        act(s, json!({"type": "setLocation", "latitude": latitude, "longitude": longitude}));
+    });
+    let mut actions = row().w_full().flex_wrap().gap(6.).center_y().child(preset).child(kit::Button::new("Set").variant("outline").size("xs").disabled(disabled || typed.is_none()).on_press(set_location).build(t));
     if !android {
         actions = actions.child(kit::Button::new("Clear").variant("ghost").size("xs").disabled(disabled).on_press(|s: &mut App| {
             let tools = s.ui.panel.device.tools.get_or_insert_with(Tools::default);
@@ -2119,53 +2220,49 @@ fn tools_panel(stream: Option<&Stream>, tools: &Tools, diagnostics: Option<&str>
             act(s, json!({"type": "clearLocation"}));
         }).build(t));
     }
-    let presets = row().w_full().flex_wrap().gap(4.).children(LOCATION_PRESETS.iter().map(|&(label, latitude, longitude)| {
-        kit::Button::new(label).variant("outline").size("xs").disabled(disabled).on_press(move |s: &mut App| {
-            let tools = s.ui.panel.device.tools.get_or_insert_with(Tools::default);
-            (tools.latitude, tools.longitude) = (TextEdit::new(latitude.to_string()), TextEdit::new(longitude.to_string()));
-            act(s, json!({"type": "setLocation", "latitude": latitude, "longitude": longitude}));
-        }).build(t)
-    }));
     let location = vec![
-        tool_row("Current", text(location.unwrap_or_else(|| "Not set".into())).font(theme::TEXT_XS).color(t.c.muted_foreground), t),
         row()
             .w_full()
             .gap(6.)
-            .child(kit::Input::new(&tools.latitude).placeholder("Latitude").size("sm").on_edit(|s: &mut App| tools_edit(s, |t| &mut t.latitude)).build(t).grow(1.).min_w(0.))
-            .child(kit::Input::new(&tools.longitude).placeholder("Longitude").size("sm").on_edit(|s: &mut App| tools_edit(s, |t| &mut t.longitude)).build(t).grow(1.).min_w(0.)),
-        presets,
+            .child(kit::Input::new(&tools.latitude).placeholder("Latitude").size("sm").font("mono").disabled(disabled).on_edit(|s: &mut App| tools_edit(s, |t| &mut t.latitude)).build(t).grow(1.).min_w(0.))
+            .child(kit::Input::new(&tools.longitude).placeholder("Longitude").size("sm").font("mono").disabled(disabled).on_edit(|s: &mut App| tools_edit(s, |t| &mut t.longitude)).build(t).grow(1.).min_w(0.)),
         actions,
     ];
 
-    let default_app = foreground.map_or("App ID", |fg| data::s(fg, "id"));
-    let picked = permission(android, tools.permission);
+    let default_app = foreground.map_or("", |fg| data::s(fg, "id"));
+    let resolved = !tools.permission_app.text.trim().is_empty() || !default_app.is_empty();
     let decide = move |decision: &'static str| {
         move |s: &mut App| {
             let Some(tools) = s.ui.panel.device.tools.as_ref() else { return };
             let typed = tools.permission_app.text.trim().to_owned();
             let fallback = s.ui.panel.device.stream.as_ref().and_then(|s| s.info.as_ref()).and_then(|v| v["foregroundApp"]["id"].as_str()).unwrap_or_default().to_owned();
             let app_id = if typed.is_empty() { fallback } else { typed };
-            if app_id.is_empty() {
-                s.ui.panel.device.error = Some("Enter an app ID.".into());
-                return;
-            }
             let permission = permission(android, tools.permission);
-            act(s, json!({"type": "setPermission", "appId": app_id, "permission": permission, "decision": decision}));
+            if !app_id.is_empty() {
+                act(s, json!({"type": "setPermission", "appId": app_id, "permission": permission, "decision": decision}));
+            }
         }
     };
+    let choose_permission = move |s: &mut App, value: &str| {
+        if let Some(i) = permissions(android).iter().position(|p| p.0 == value) {
+            s.ui.panel.device.tools.get_or_insert_with(Tools::default).permission = i;
+        }
+    };
+    let mut decisions = row()
+        .w_full()
+        .flex_wrap()
+        .gap(6.)
+        .center_y()
+        .child(tool_select(tools, ("Permission", "Unknown"), permissions(android), Some(permission(android, tools.permission)), disabled, t, layers, choose_permission))
+        .child(kit::Button::new("Grant").variant("outline").size("xs").disabled(disabled || !resolved).on_press(decide("grant")).build(t))
+        .child(kit::Button::new("Revoke").variant("outline").size("xs").disabled(disabled || !resolved).on_press(decide("revoke")).build(t));
+    // simctl resets a permission; adb has no such verb.
+    if !android {
+        decisions = decisions.child(kit::Button::new("Reset").variant("ghost").size("xs").disabled(disabled || !resolved).on_press(decide("reset")).build(t));
+    }
     let permissions = vec![
-        kit::Input::new(&tools.permission_app).placeholder(default_app).size("sm").on_edit(|s: &mut App| tools_edit(s, |t| &mut t.permission_app)).build(t),
-        row().w_full().flex_wrap().gap(4.).children(permissions(android).iter().enumerate().map(|(i, &(value, label))| {
-            kit::Button::new(label).variant(if value == picked { "secondary" } else { "outline" }).size("xs").on_press(move |s: &mut App| s.ui.panel.device.tools.get_or_insert_with(Tools::default).permission = i).build(t).checked(value == picked)
-        })),
-        {
-            let decisions = row()
-                .gap(6.)
-                .child(kit::Button::new("Grant").variant("outline").size("xs").disabled(disabled).on_press(decide("grant")).build(t))
-                .child(kit::Button::new("Revoke").variant("outline").size("xs").disabled(disabled).on_press(decide("revoke")).build(t));
-            // simctl resets a permission; adb has no such verb.
-            if android { decisions } else { decisions.child(kit::Button::new("Reset").variant("ghost").size("xs").disabled(disabled).on_press(decide("reset")).build(t)) }
-        },
+        kit::Input::new(&tools.permission_app).placeholder(if default_app.is_empty() { "App ID" } else { default_app }).size("sm").font("mono").disabled(disabled).on_edit(|s: &mut App| tools_edit(s, |t| &mut t.permission_app)).build(t),
+        decisions,
     ];
 
     let overlay = kit::Switch::new(stream.is_some_and(|s| s.ax.is_some()))
@@ -2189,15 +2286,16 @@ fn tools_panel(stream: Option<&Stream>, tools: &Tools, diagnostics: Option<&str>
         .child(tool_section("Permissions", permissions, t));
     if !android {
         let push_disabled = disabled || foreground.is_none();
+        // Web's `SubmitRow`; the server reads a plain string payload as the alert.
         let send = |s: &mut App| {
             let alert = s.ui.panel.device.tools.as_ref().map(|t| t.push.text.trim().to_owned()).unwrap_or_default();
             let app = s.ui.panel.device.stream.as_ref().and_then(|s| s.info.as_ref()).and_then(|v| v["foregroundApp"]["id"].as_str()).map(str::to_owned);
             if let Some(app) = app.filter(|_| !alert.is_empty()) {
-                act(s, json!({"type": "sendPush", "appId": app, "payload": {"aps": {"alert": alert}}}));
+                act(s, json!({"type": "sendPush", "appId": app, "payload": alert}));
             }
         };
-        let push = kit::Input::new(&tools.push).placeholder("Alert text").size("sm").disabled(push_disabled).on_edit(|s: &mut App| tools_edit(s, |t| &mut t.push)).on_submit(move |s: &mut App, _: &mut Tx| send(s)).build(t);
-        let mut push = vec![push, kit::Button::new("Send to foreground app").variant("outline").size("xs").disabled(push_disabled).on_press(send).build(t)];
+        let input = kit::Input::new(&tools.push).placeholder("Alert text").size("sm").disabled(push_disabled).on_edit(|s: &mut App| tools_edit(s, |t| &mut t.push)).on_submit(move |s: &mut App, _: &mut Tx| send(s)).build(t);
+        let mut push = vec![row().w_full().gap(6.).center_y().child(input.grow(1.).min_w(0.)).child(kit::Button::new("Send").variant("outline").size("xs").disabled(push_disabled).on_press(send).build(t))];
         if foreground.is_none() {
             push.push(text("Open an app first.").font(theme::TEXT_XS).color(t.c.muted_foreground));
         }
@@ -2241,18 +2339,20 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
             Some(stream) => {
                 // Before `shared` locks: `shows_3d` reads it too.
                 let three = shows_3d(app, stream);
-                let shared = stream.shared.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(failed) = shared.failed.clone() {
-                    let reconnect = kit::Button::new("Reconnect").variant("outline").size("xs").on_press(|s: &mut App| s.ui.panel.device.stream = None).build(t);
-                    loading(&name, &description, false, failed, true, Some(reconnect), t)
-                } else if shared.frames == 0 {
-                    connecting()
-                } else {
-                    let screen = screen(stream, three, stage, &name, t);
-                    match input_lost(stream, t) {
-                        Some(note) => screen.child(row().pin(Some(0.), None, Some(0.), Some(0.)).padding(8.).center().child(note)),
-                        None => screen,
+                let connected = stream.input.as_ref().is_some_and(|i| i.state.lock().unwrap_or_else(|e| e.into_inner()).admitted);
+                let showing = showing(&stream.shared.lock().unwrap_or_else(|e| e.into_inner()), connected, three, Instant::now());
+                let over = |screen: El, note: Option<El>| match note {
+                    Some(note) => screen.child(row().pin(Some(0.), None, Some(0.), Some(0.)).padding(8.).center().child(note)),
+                    None => screen,
+                };
+                match showing {
+                    Showing::Failed(failed) => {
+                        let reconnect = kit::Button::new("Reconnect").variant("outline").size("xs").on_press(|s: &mut App| s.ui.panel.device.stream = None).build(t);
+                        loading(&name, &description, false, failed, true, Some(reconnect), t)
                     }
+                    Showing::Connecting => connecting(),
+                    Showing::Live => over(screen(stream, three, stage, &name, t), input_lost(stream, t)),
+                    Showing::Retained { notice } => over(screen(stream, three, stage, &name, t), notice.then(|| stage_note("Waiting for device video\u{2026}", t))),
                 }
             }
             None => connecting(),
@@ -2265,7 +2365,7 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
             && stream.is_some_and(|s| runs_host_commands(&s.kind))
         {
             let hub_ready = app.ui.panel.device.fixture.is_some() || app.src.net_ref().is_some();
-            body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t));
+            body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t, overlays));
         }
         body
     } else {
@@ -2284,12 +2384,7 @@ pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, reduced_motion: bool, o
         return centered(vec![spinner(t), note("Finding devices\u{2026}", t)]);
     };
     if state["onboardingCompleted"] != true || state["hostStatus"] == "disabled" {
-        return centered(
-            vec![
-                text("Set up devices").font(theme::SM_MEDIUM).color(t.c.foreground),
-                kit::Button::new("Open device settings").variant("outline").size("xs").on_press(|s: &mut App| s.navigate(crate::Route::Settings("devices".into()))).build(t),
-            ],
-        );
+        return setup::view(app, state, t);
     }
     if let Some((_, pending, booted)) = ui.opening.iter().find(|(_, key, _)| ui.selected.as_ref() == Some(key)) {
         let device = state["devices"].as_array().into_iter().flatten().find(|d| &key(data::s(d, "hostId"), data::s(d, "id")) == pending);
@@ -2301,6 +2396,10 @@ pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, reduced_motion: bool, o
     let mut notices = vec![];
     if let Some(error) = &ui.error {
         notices.push(row().w_full().px(12.).py(6.).fill(t.c.destructive.alpha_mul(0.1)).child(text(error.clone()).font(theme::TEXT_XS).color(t.c.destructive_foreground).wrap().grow(1.)));
+    }
+    let updates = setup::host_updates(state, &ui.setup, t);
+    if !updates.is_empty() {
+        notices.push(col().w_full().px(12.).py(8.).gap(8.).children(updates));
     }
     let booting: Vec<&str> = state["bootingDevices"].as_array().into_iter().flatten().filter(|d| d["threadId"] == thread.as_str()).map(|d| data::s(d, "name")).collect();
     if !booting.is_empty() {
@@ -2372,6 +2471,11 @@ pub fn open_tools(app: &mut App) {
     app.ui.panel.device.tools = Some(Tools::default());
 }
 
+/// Device tools with one dropdown open, for its scene.
+pub fn open_tools_select(app: &mut App, select: &'static str) {
+    app.ui.panel.device.tools = Some(Tools { select: Some(select), ..Tools::default() });
+}
+
 /// Device tools with everything web adds past the settings: host diagnostics, element frames
 /// over the screen and an open event log, scrolled to its end.
 pub fn tools_more_fixture(app: &mut App) {
@@ -2401,15 +2505,47 @@ pub fn tools_more_fixture(app: &mut App) {
     ]));
 }
 
-/// A device whose first frame hasn't come, or whose input socket dropped under a live picture,
-/// for scenes.
-pub fn stream_state_fixture(app: &mut App, connecting: bool) {
+/// A device whose first frame hasn't come (`connecting`), whose input socket dropped under a live
+/// picture (`input-lost`), or whose feed has been reconnecting for three seconds (`waiting`), for
+/// scenes.
+pub fn stream_state_fixture(app: &mut App, state: &str) {
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
-    if connecting {
-        stream.shared.lock().unwrap_or_else(|e| e.into_inner()).frames = 0;
-    } else {
-        stream.input = Some(input::Input::channel(false).0);
+    let (input, _) = input::Input::channel(false);
+    let mut shared = stream.shared.lock().unwrap_or_else(|e| e.into_inner());
+    match state {
+        "connecting" => shared.frames = 0,
+        "waiting" => {
+            input.state.lock().unwrap_or_else(|e| e.into_inner()).admitted = true;
+            shared.waiting = Instant::now().checked_sub(Duration::from_secs(3));
+        }
+        _ => {}
     }
+    drop(shared);
+    if state != "connecting" {
+        stream.input = Some(input);
+    }
+}
+
+/// Device setup on `step`, for scenes: the hub off on the first, then this Mac with Xcode and no
+/// Android SDK beside a remote host whose tools failed to start.
+pub fn setup_fixture(app: &mut App, step: usize) {
+    let Some(state) = app.ui.panel.device.fixture.as_mut() else { return };
+    state["onboardingCompleted"] = json!(false);
+    if step == 0 {
+        state["hostStatus"] = json!("disabled");
+        state["agentAccessEnabled"] = json!(false);
+    } else {
+        state["hosts"] = json!([
+            {"id": "local", "label": "This Mac", "kind": "local", "hubInstalled": true, "agentDeviceInstalled": true, "platforms": [
+                {"platform": "ios", "available": true},
+                {"platform": "android", "available": false, "reason": "The Android SDK was not found. Install Android Studio or set ANDROID_HOME."}
+            ]},
+            {"id": "studio", "label": "Studio Mac", "kind": "ssh", "hubInstalled": true, "agentDeviceInstalled": false, "platforms": [{"platform": "ios", "available": true}]}
+        ]);
+        state["hostStatuses"] = json!({"local": {"status": "ready"}, "studio": {"status": "failed", "detail": "ssh: connect to host studio.local port 22: Connection refused"}});
+        state["supportsHostRetry"] = json!(true);
+    }
+    app.ui.panel.device.setup = setup::Setup::at(step);
 }
 
 /// A stopped device the panel is starting, for its scene.
@@ -2540,13 +2676,50 @@ mod tests {
 
     #[test]
     fn the_device_scenes_show_their_device() {
-        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo", "panel-device-duo-closed", "panel-device-duo-cover-open", "panel-device-duo-book", "panel-device-duo-open", "panel-device-duo-preview", "panel-device-connecting", "panel-device-input-lost", "panel-device-tools-android"] {
+        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo", "panel-device-duo-closed", "panel-device-duo-cover-open", "panel-device-duo-book", "panel-device-duo-open", "panel-device-duo-preview", "panel-device-connecting", "panel-device-input-lost", "panel-device-tools-android", "panel-device-waiting", "panel-device-tools-select"] {
             let mut s = App::new();
             (super::super::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
             let thread = super::super::context(&s).map(|(id, _)| id).unwrap_or_default();
             let ui = &s.ui.panel.device;
             assert!(!ui.browsing && state(&s).is_some_and(|state| session(state, &thread, ui.selected.as_deref()).is_some()), "{name} shows the list");
         }
+    }
+
+    #[test]
+    fn a_dropped_feed_keeps_its_last_frame_until_the_panel_gives_up() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let shared = Mutex::new(Shared::default());
+        let peek = |f: &dyn Fn(&Shared) -> bool| f(&shared.lock().unwrap());
+        assert!(peek(&|s| showing(s, true, true, at(0)) == Showing::Connecting));
+        assert!(peek(&|s| !gives_up(s, start, at(14)) && gives_up(s, start, at(15))), "no first frame in 15 s gives up");
+        video::lost(&shared, at(0));
+        assert!(peek(&|s| s.waiting.is_none()), "nothing to keep before the first frame");
+
+        video::paint(&fixture_screen(1, 1), &shared, &|| {}, 1, 1, vec![0; 4]);
+        assert!(peek(&|s| showing(s, true, true, at(1)) == Showing::Live && !gives_up(s, start, at(60))));
+        video::lost(&shared, at(20));
+        video::lost(&shared, at(21));
+        assert!(peek(&|s| s.waiting == Some(at(20))), "the first drop starts the wait");
+        assert!(peek(&|s| showing(s, true, true, at(21)) == Showing::Retained { notice: false }));
+        assert!(peek(&|s| showing(s, true, true, at(22)) == Showing::Retained { notice: true }), "the note shows after two silent seconds");
+        assert!(peek(&|s| showing(s, false, true, at(22)) == Showing::Connecting), "without input the loading view returns");
+        assert!(peek(&|s| showing(s, true, false, at(22)) == Showing::Connecting), "only the 3D phone keeps its frame");
+        assert!(peek(&|s| !gives_up(s, start, at(34)) && gives_up(s, start, at(35))), "15 s without a frame since the drop gives up");
+
+        video::paint(&fixture_screen(1, 1), &shared, &|| {}, 1, 1, vec![0; 4]);
+        assert!(peek(&|s| s.waiting.is_none() && showing(s, true, true, at(40)) == Showing::Live), "a frame ends the wait");
+        shared.lock().unwrap().failed = Some(NO_VIDEO.into());
+        assert!(peek(&|s| showing(s, true, true, at(40)) == Showing::Failed(NO_VIDEO.into()) && !gives_up(s, start, at(99))));
+    }
+
+    #[test]
+    fn location_needs_both_fields_in_range() {
+        assert_eq!(location_input(" 37.7749", "-122.4194 "), Some((37.7749, -122.4194)));
+        assert_eq!(location_input("", "18.0686"), None);
+        assert_eq!(location_input("90.5", "0"), None);
+        assert_eq!(location_input("0", "180.1"), None);
+        assert_eq!(location_input("north", "0"), None);
     }
 
     #[test]
