@@ -806,7 +806,7 @@ fn folded_message(app: &App, item: &Value, who: lifecycle::Attribution, words: &
     bubble
 }
 
-fn respond(app: &mut App, thread: &str, request: &str, fields: Value) {
+pub(crate) fn respond(app: &mut App, thread: &str, request: &str, fields: Value) {
     send(app, request, requests::command(thread, request, fields));
 }
 

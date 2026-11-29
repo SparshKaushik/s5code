@@ -82,7 +82,9 @@ pub fn progress(app: &App, a: &Active) -> Progress {
     let index = app.ui.chat.timeline.question_index.get(a.id()).copied().unwrap_or(0).min(questions.len().saturating_sub(1));
     let answered = |q: &Value| {
         let qid = s(q, "id");
-        requests::resolve(q, selected(app, a.id(), qid), custom_text(app, a.id(), qid).as_deref()).is_some()
+        let files = attached(app, a.id(), qid);
+        // Files the server can't take with an answer leave it unanswered (attachmentsBlocked).
+        (files == 0 || app.state().config.is_some()) && requests::resolve(q, selected(app, a.id(), qid), custom_text(app, a.id(), qid).as_deref(), files).is_some()
     };
     Progress {
         index,
@@ -99,6 +101,36 @@ fn active_question<'a>(app: &App, a: &Active<'a>) -> Option<&'a Value> {
 
 fn takes_own_answer(q: &Value) -> bool {
     q["allowCustomAnswer"].as_bool() != Some(false)
+}
+
+/// The draft holding files for one question's answer (questionAttachmentDraftId).
+pub fn attachment_key(request: &str, question: &str) -> String {
+    format!("question:{request}/{question}")
+}
+
+fn attached(app: &App, request: &str, question: &str) -> usize {
+    app.ui.chat.composer.drafts.get(&attachment_key(request, question)).map_or(0, |d| d.attachments.len())
+}
+
+/// The draft the composer's files go to while a question is open.
+pub fn files_key(app: &App) -> Option<String> {
+    let a = active(app)?;
+    let q = active_question(app, &a)?;
+    Some(attachment_key(a.id(), s(q, "id")))
+}
+
+/// Whether the open question takes files now (useComposerAttachmentIntake): it takes a typed
+/// answer, nothing is answering it, and the server is known (supportsQuestionAttachments).
+pub fn takes_files(app: &App) -> bool {
+    takes_text(app) && app.state().config.is_some()
+}
+
+/// Whether the open question's answer takes inserted text now: it takes a typed answer and
+/// isn't being sent (insertComposerText's activePendingIsResponding).
+pub fn takes_text(app: &App) -> bool {
+    let Some(a) = active(app) else { return false };
+    let answering = super::responding(app, a.id()) || crate::chat::composer::answering_with_files(app, a.id());
+    active_question(app, &a).is_some_and(takes_own_answer) && a.can_respond() && !answering
 }
 
 /// The composer's editor while a question is open: the active question's own answer.
@@ -177,9 +209,20 @@ pub fn advance(app: &mut App) {
         }
         let item = a.item.clone();
         let selected = app.ui.chat.timeline.answers.get(&request).cloned().unwrap_or_default();
-        let answers = requests::answers(&item, &selected, |qid| custom_text(app, &request, qid));
+        let answers = requests::answers(&item, &selected, |qid| custom_text(app, &request, qid), |qid| attached(app, &request, qid));
+        let files: Vec<(String, Vec<String>)> = a
+            .questions()
+            .iter()
+            .map(|q| s(q, "id"))
+            .filter_map(|qid| Some((qid.to_owned(), app.ui.chat.composer.drafts.get(&attachment_key(&request, qid))?.attachments.clone())))
+            .filter(|(_, paths)| !paths.is_empty())
+            .collect();
         app.ui.chat.timeline.auto_advance = None;
-        super::respond(app, &thread, &request, json!({"answers": answers}));
+        if files.is_empty() {
+            super::respond(app, &thread, &request, json!({"answers": answers}));
+        } else {
+            crate::chat::composer::answer_with_files(app, &thread, &request, answers, files);
+        }
     } else if p.can_advance {
         set_index(app, &request, p.index + 1);
     }
@@ -404,7 +447,7 @@ fn mark(multi: bool, on: bool, t: &T) -> El {
 pub fn actions(app: &App, t: &T, stop: Option<El>) -> Option<El> {
     let a = active(app)?;
     let p = progress(app, &a);
-    let responding = super::responding(app, a.id());
+    let responding = super::responding(app, a.id()) || crate::chat::composer::answering_with_files(app, a.id());
     let mut out = row().gap(8.0).center_y().children(stop);
     if p.index > 0 {
         let mut back = row()

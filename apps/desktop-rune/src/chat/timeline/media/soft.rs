@@ -270,6 +270,9 @@ fn keep_sound(shared: &Shared, clip: Clip) -> Clip {
 }
 
 fn read(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(path) = super::local_file(url) {
+        return super::read_local(&path, MAX_BYTES);
+    }
     if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return super::fetch(url);
     }

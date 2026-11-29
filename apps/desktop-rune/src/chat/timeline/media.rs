@@ -199,8 +199,44 @@ fn percent_decode(v: &str) -> String {
     String::from_utf8(percent_bytes(v)).unwrap_or_else(|_| v.to_owned())
 }
 
-/// A data URL's payload, or the body at an http(s) URL.
+/// A `file://` URL for a path on this machine, escaped as `NSURL` reads it.
+pub fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut url = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for c in path.chars() {
+        match c {
+            '%' => url.push_str("%25"),
+            ' ' => url.push_str("%20"),
+            '#' => url.push_str("%23"),
+            '?' => url.push_str("%3F"),
+            c => url.push(c),
+        }
+    }
+    url
+}
+
+/// The path a `file://` URL names.
+pub(super) fn local_file(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.get(..7).filter(|p| p.eq_ignore_ascii_case("file://")).map(|_| &url[7..])?;
+    let path = percent_decode(rest);
+    // `file:///C:/x` is `C:/x`.
+    let windows = path.len() > 2 && path.starts_with('/') && path.as_bytes()[2] == b':';
+    Some(std::path::PathBuf::from(if windows { &path[1..] } else { &path }))
+}
+
+/// At most `cap` bytes of a file on this machine.
+pub(super) fn read_local(path: &std::path::Path, cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(cap).read_to_end(&mut data)).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+/// A data URL's payload, a local file, or the body at an http(s) URL.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(path) = local_file(url) {
+        return read_local(&path, MAX_BYTES);
+    }
     if url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         use base64::Engine;
         let (meta, payload) = url[5..].split_once(',').ok_or("This inline media could not be decoded.")?;
@@ -722,6 +758,19 @@ pub fn preview_file(app: &mut App, path: &str) {
     assets.gallery = vec![key];
 }
 
+/// The composer's video chip (expandVideo): the file on this machine, playing in the lightbox.
+pub fn preview_local_video(app: &mut App, path: &str) {
+    let key = format!("local:{path}");
+    let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+    let media = Media { kind: Kind::Video, name, reference: None, open_file: None };
+    if !app.ui.chat.timeline.assets.media.entries.contains_key(&key) {
+        want(app, &key, &media, Access::Direct(file_url(path)));
+    }
+    let assets = &mut app.ui.chat.timeline.assets;
+    assets.open = Some(key.clone());
+    assets.gallery = vec![key];
+}
+
 /// A Markdown paragraph of nothing but images or videos, drawn as them (standalone media).
 pub fn block(app: &App, block: &str, t: &T) -> Option<El> {
     if !block.contains("![") {
@@ -1144,6 +1193,17 @@ fn checker(media: &Media) -> Loaded {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_local_file_round_trips_through_its_url() {
+        use super::{file_url, local_file};
+        use std::path::PathBuf;
+        assert_eq!(file_url("/home/me/clip #1 100%.mp4"), "file:///home/me/clip%20%231%20100%25.mp4");
+        assert_eq!(local_file(&file_url("/home/me/clip #1 100%.mp4")), Some(PathBuf::from("/home/me/clip #1 100%.mp4")));
+        assert_eq!(file_url("C:\\Users\\me\\a.mov"), "file:///C:/Users/me/a.mov");
+        assert_eq!(local_file("file:///C:/Users/me/a.mov"), Some(PathBuf::from("C:/Users/me/a.mov")));
+        assert_eq!(local_file("https://example.com/a.mp4"), None);
+    }
+
     #[test]
     fn media_reads_carry_a_bearer_only_to_its_environments_origin() {
         let credentials = vec![("https://box.example.ts.net".to_owned(), "remote".to_owned()), ("http://127.0.0.1:3773".to_owned(), "local".to_owned())];

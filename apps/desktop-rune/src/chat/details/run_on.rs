@@ -26,6 +26,97 @@ pub enum Selection {
 pub struct State {
     checking: bool,
     asked: bool,
+    /// A Scratch draft moving to a machine without a Scratch project yet: the machine, the draft
+    /// key it left from, and the step it is on.
+    preparing: Option<(String, String, Prepare)>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Prepare {
+    /// `projects.ensureScratch` in flight.
+    Request(u64),
+    /// The Scratch project it named, until its row arrives or the deadline passes.
+    Await(String, i64),
+}
+
+const SWITCH_FAILED: &str = "Could not switch machine";
+
+/// The machine's Scratch workspace root, when it can host threads without a project
+/// (`availableScratchWorkspaceRoot`).
+fn scratch_root(s: &App, key: &str) -> Option<String> {
+    let config = env::source(s, key)?.state().config.as_ref()?;
+    Some(data::s(config, "scratchWorkspaceRoot").trim_end_matches(['/', '\\']).to_owned()).filter(|root| !root.is_empty())
+}
+
+/// For a Scratch draft, each machine it can run on (useLogicalProjectEnvironments): its own, and
+/// every connected one that can host threads without a project, with that machine's Scratch
+/// project when it has one. Local first, then by name; empty unless there is somewhere to go.
+pub(crate) fn scratch_hosts(s: &App) -> Vec<(String, Option<String>)> {
+    let Some(project) = composer::ctx(s).project.filter(|_| draft_run(s).is_some()) else { return Vec::new() };
+    let here = env::of(s, project);
+    let root = |p: &serde_json::Value| data::s(p, "workspaceRoot").trim_end_matches(['/', '\\']).to_owned();
+    if scratch_root(s, &here).is_none_or(|scratch| root(project) != scratch) {
+        return Vec::new();
+    }
+    let mut hosts: Vec<(String, Option<String>)> = env::keys(s)
+        .into_iter()
+        .filter_map(|key| {
+            if key == here {
+                return Some((key, Some(data::s(project, "id").to_owned())));
+            }
+            let scratch = scratch_root(s, &key).filter(|_| env::connected(s, &key))?;
+            let rows = &s.state().projects;
+            let found = rows.iter().find(|p| env::of(s, p) == key && p["archivedAt"].is_null() && root(p) == scratch).map(|p| data::s(p, "id").to_owned());
+            Some((key, found))
+        })
+        .collect();
+    hosts.sort_by_key(|(key, _)| (key != env::LOCAL, env::label(s, key)));
+    if hosts.len() > 1 { hosts } else { Vec::new() }
+}
+
+/// Picking a machine whose Scratch project doesn't exist yet: opens it there, then moves the
+/// draft (onEnvironmentChange's openScratchProject), unless the user left that draft meanwhile.
+pub(super) fn prepare(s: &mut App, key: &str) {
+    let from = composer::draft_key(s, s.frame_route());
+    let Some(net) = env::net_of(s, key) else { return };
+    let request = net.request("projects.ensureScratch", json!({}));
+    s.ui.chat.details.run_on.preparing = Some((key.to_owned(), from, Prepare::Request(request)));
+}
+
+/// `isEnvironmentChanging`: this draft is waiting on a machine's Scratch project.
+pub fn preparing(s: &App) -> bool {
+    s.ui.chat.details.run_on.preparing.as_ref().is_some_and(|(_, from, _)| *from == composer::draft_key(s, s.frame_route()))
+}
+
+fn poll_prepare(s: &mut App) -> bool {
+    let Some((key, from, step)) = s.ui.chat.details.run_on.preparing.take() else { return false };
+    let failed = |s: &mut App, why: &str| -> Option<Prepare> {
+        palette::toast_error(s, SWITCH_FAILED, Some(why));
+        None
+    };
+    let next = match step.clone() {
+        Prepare::Request(request) => match env::net_of(s, &key).map(|net| net.take_reply(request)) {
+            None => failed(s, "The machine disconnected."),
+            Some(None) => Some(step.clone()),
+            Some(Some(Err(e))) => failed(s, &palette::error_message(&e, "An error occurred.")),
+            Some(Some(Ok(v))) => {
+                let project = data::s(&v, "projectId").to_owned();
+                env::adopt(s, &project, &key);
+                Some(Prepare::Await(project, data::now_ms() + 10_000))
+            }
+        },
+        Prepare::Await(project, _) if composer::project_by_id(s, &project).is_some() => {
+            if composer::draft_key(s, s.frame_route()) == from {
+                super::move_draft(s, &project);
+            }
+            None
+        }
+        Prepare::Await(_, deadline) if data::now_ms() >= deadline => failed(s, "The scratch project did not load."),
+        waiting => Some(waiting),
+    };
+    let changed = next.as_ref() != Some(&step);
+    s.ui.chat.details.run_on.preparing = next.map(|next| (key, from, next));
+    changed
 }
 
 /// `(environment, project)` for each machine holding the draft's project (shell's `hosts`).
@@ -138,8 +229,9 @@ fn no_machine_description(threads: &[String], candidates: &[String]) -> &'static
 /// While the draft waits on the balancer, asks the shared picker each poll (it refreshes stale
 /// snapshots) and moves the draft once it names a machine.
 pub fn poll(s: &mut App) -> bool {
+    let prepared = poll_prepare(s);
     if !needs_balancing(s) {
-        return false;
+        return prepared;
     }
     let Some(project) = composer::ctx(s).project.map(|p| data::s(p, "id").to_string()) else { return false };
     let instance = composer::selection(s).map(|(instance, _)| instance);
@@ -149,7 +241,7 @@ pub fn poll(s: &mut App) -> bool {
     let ui = &mut s.ui.chat.details.run_on;
     ui.checking = checking;
     ui.asked |= checking;
-    let mut changed = before != (ui.checking, ui.asked);
+    let mut changed = prepared || before != (ui.checking, ui.asked);
     if let Some((key, _)) = picked {
         balance_to(s, &key);
         changed = true;
@@ -209,6 +301,35 @@ mod tests {
         assert_eq!(no_machine_description(&[], &ids(&["a", "b"])), busy);
         assert_eq!(no_machine_description(&ids(&["a", "a"]), &ids(&["a", "b"])), busy, "machine a reads both");
         assert!(no_machine_description(&ids(&["a", "b"]), &ids(&["a", "b"])).starts_with("No machine can read every attached thread"));
+    }
+
+    #[test]
+    fn a_scratch_draft_lists_every_scratch_machine_and_moves_once_its_project_opens() {
+        let mut s = App::new();
+        two_machines(&mut s);
+        fn scratch<'a>(s: &'a mut App, key: &str) -> &'a mut s5_net::State {
+            let Some(crate::data::Source::Fixture(state)) = env::source_mut(s, key) else { panic!("fixture {key}") };
+            state.config.get_or_insert_with(|| json!({}))["scratchWorkspaceRoot"] = json!("/scratch/");
+            state
+        }
+        scratch(&mut s, env::LOCAL).projects[0]["workspaceRoot"] = json!("/scratch");
+        scratch(&mut s, "box");
+        let here = composer::ctx(&s).project.map(|p| data::s(p, "id").to_owned());
+        assert_eq!(scratch_hosts(&s), vec![(env::LOCAL.to_string(), here), ("box".to_string(), None)], "Build box has no Scratch project yet");
+
+        // ensureScratch answered with a project whose row hasn't arrived: the draft waits, then moves.
+        let from = composer::draft_key(&s, &s.route.clone());
+        s.ui.chat.details.run_on.preparing = Some(("box".into(), from, Prepare::Await("box-scratch".into(), i64::MAX)));
+        assert!(preparing(&s), "FAILED: send says Preparing machine");
+        assert!(!poll_prepare(&mut s), "nothing to do until the row arrives");
+        let row = json!({"id": "box-scratch", "title": "Scratch", "workspaceRoot": "/scratch"});
+        let remote = scratch(&mut s, "box");
+        remote.projects.push(row);
+        remote.shell_revision += 1;
+        env::drain(&mut s);
+        assert!(poll_prepare(&mut s));
+        assert_eq!(s.route, Route::Home { project_id: Some("box-scratch".into()) });
+        assert!(!preparing(&s));
     }
 
     #[test]

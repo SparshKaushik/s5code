@@ -803,18 +803,36 @@ fn move_draft(s: &mut App, project: &str) {
     s.navigate(Route::Home { project_id: Some(project.to_string()) });
 }
 
+/// "Run on"'s machines: each environment and the draft's project there; a Scratch draft also
+/// lists machines that have no Scratch project yet.
+pub(super) fn machines(s: &App) -> Vec<(String, Option<String>)> {
+    let scratch = run_on::scratch_hosts(s);
+    if !scratch.is_empty() {
+        return scratch;
+    }
+    run_on::holders(s).into_iter().map(|(env, id)| (env, Some(id))).collect()
+}
+
+/// Picking a machine under "Run on": the draft moves to its copy of the project, first opening
+/// that machine's Scratch project when it has none.
+fn run_on_machine(s: &mut App, env: &str, project: Option<&str>) {
+    s.ui.chat.details.menu = None;
+    run_on::keep_here(s);
+    match project {
+        Some(project) => move_draft(s, project),
+        None => run_on::prepare(s, env),
+    }
+}
+
 /// `composer.cycleHost` (ChatView): the draft moves to the next machine holding its project, in
 /// a fixed machine order, as picking that machine under "Run on" does.
 fn cycle_host(s: &mut App) -> bool {
     let Some(current) = composer::ctx(s).project.map(|p| data::s(p, "id").to_string()).filter(|_| draft_run(s).is_some()) else { return false };
-    let rows = &s.state().projects;
-    let mut hosts: Vec<(String, String)> =
-        hosts(s).into_iter().filter_map(|id| rows.iter().find(|p| data::s(p, "id") == id).map(|p| (crate::env::of(s, p), id))).collect();
+    let mut hosts = machines(s);
     hosts.sort();
-    let Some(i) = hosts.iter().position(|(_, id)| *id == current) else { return false };
-    let next = hosts[(i + 1) % hosts.len()].1.clone();
-    run_on::keep_here(s);
-    move_draft(s, &next);
+    let Some(i) = hosts.iter().position(|(_, id)| id.as_deref() == Some(&current)) else { return false };
+    let (env, next) = hosts[(i + 1) % hosts.len()].clone();
+    run_on_machine(s, &env, next.as_deref());
     true
 }
 
@@ -1573,18 +1591,15 @@ fn run_context_rows(s: &App, t: &T) -> Vec<El> {
     let auto = run_on::auto_label(s).is_some();
     let mut rows = vec![group_label(t, "Run on")];
     // One row per environment holding the project's repository; picking one moves the draft.
-    let hosts = hosts(s);
+    let hosts = machines(s);
     if hosts.is_empty() {
         rows.push(radio_row(t, &icons::SERVER, &env_label(s), !auto, run_on::keep_here));
     }
-    let current = composer::ctx(s).project.map(|p| data::s(p, "id").to_string()).unwrap_or_default();
-    for project in hosts {
-        let label = s.state().projects.iter().find(|p| data::s(p, "id") == project).map(|p| crate::env::location(s, p)).unwrap_or_default();
-        let checked = !auto && project == current;
-        rows.push(radio_row(t, &icons::SERVER, &label, checked, move |s: &mut App| {
-            run_on::keep_here(s);
-            move_draft(s, &project);
-        }));
+    let current = composer::ctx(s).project.map(|p| data::s(p, "id").to_string());
+    for (env, project) in hosts {
+        let label = if env == crate::env::LOCAL { "Local".to_string() } else { crate::env::label(s, &env) };
+        let checked = !auto && project.is_some() && project == current;
+        rows.push(radio_row(t, &icons::SERVER, &label, checked, move |s: &mut App| run_on_machine(s, &env, project.as_deref())));
     }
     // BranchToolbar's "Add to another machine": clone this project onto a connected environment.
     if let Some(id) = composer::ctx(s).project.map(|p| data::s(p, "id").to_owned())
@@ -1847,7 +1862,7 @@ pub fn shortcut(s: &mut App, e: &KeyEvent) -> bool {
         Menu::Branch
     } else if crate::panel::shortcut(s, e, "composer.workspace") && shown("environment") && draft_run(s).is_some() {
         Menu::RunContext
-    } else if crate::panel::shortcut(s, e, "composer.host") && draft_run(s).is_some() && !hosts(s).is_empty() {
+    } else if crate::panel::shortcut(s, e, "composer.host") && draft_run(s).is_some() && !machines(s).is_empty() {
         Menu::RunContext
     } else {
         return false;
