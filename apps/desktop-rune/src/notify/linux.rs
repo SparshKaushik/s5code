@@ -108,6 +108,14 @@ async fn serve(mut commands: UnboundedReceiver<Command>) {
     let mut body_markup = supports_markup(&proxy).await;
     loop {
         tokio::select! {
+            biased;
+            changed = owner.next() => match changed {
+                Some(_) => {
+                    shown = Shown::default();
+                    body_markup = supports_markup(&proxy).await;
+                }
+                None => break,
+            },
             command = commands.recv() => match command {
                 Some(Command::Post { title, body, thread }) => {
                     let id = shown.replacement(&thread);
@@ -130,13 +138,6 @@ async fn serve(mut commands: UnboundedReceiver<Command>) {
             },
             event = signals.next() => match event {
                 Some(event) => signal(&mut shown, &event),
-                None => break,
-            },
-            changed = owner.next() => match changed {
-                Some(_) => {
-                    shown = Shown::default();
-                    body_markup = supports_markup(&proxy).await;
-                }
                 None => break,
             },
         }

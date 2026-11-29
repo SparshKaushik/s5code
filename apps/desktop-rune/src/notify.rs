@@ -99,6 +99,7 @@ pub struct Ui {
     /// Threads with a desktop notification the user has not come back for: the badge count.
     pending: Vec<String>,
     badge: usize,
+    clicked: Option<String>,
     applied_mode: Option<String>,
     sounds: Option<[rune::Player; 2]>,
 }
@@ -146,6 +147,10 @@ pub fn set_window(handle: rune::AppHandle<App>) {
     if let Ok(mut window) = WINDOW.lock() {
         *window = Some(handle);
     }
+    #[cfg(target_os = "macos")]
+    if !rune::is_headless() {
+        os::listen();
+    }
 }
 
 /// Electron's `windows.reveal`: show, restore and focus the main window.
@@ -158,7 +163,7 @@ pub fn reveal_window() {
 fn clicked(id: String) {
     if let Some(app) = WINDOW.lock().ok().and_then(|window| window.clone()) {
         app.activate(String::new());
-        app.update(move |s, _| open_target(s, &id));
+        app.update(move |s, _| s.ui.notify.clicked = Some(id.clone()));
     }
 }
 
@@ -194,10 +199,23 @@ pub fn desktop(s: &App, title: &str, body: &str, id: &str) {
 }
 
 pub fn poll(s: &mut App) -> bool {
-    if s.ui.panel.waker.is_some() {
-        os::listen();
+    poll_click(s) | observe(s)
+}
+
+fn poll_click(s: &mut App) -> bool {
+    let Some(clicked) = s.ui.notify.clicked.as_deref() else { return false };
+    if let Some((key, _)) = clicked.split_once('\u{1f}')
+        && !crate::env::source(s, key).is_some_and(|source| source.state().shell_ready)
+    {
+        if !crate::env::keys(s).iter().any(|known| known == key) {
+            s.ui.notify.clicked = None;
+        }
+        return false;
     }
-    observe(s)
+    if let Some(target) = s.ui.notify.clicked.take() {
+        open_target(s, &target);
+    }
+    true
 }
 
 fn observe(s: &mut App) -> bool {
@@ -369,6 +387,7 @@ fn toast(s: &mut App, environment: &str, id: &str, title: &'static str, descript
 /// the taskbar button's overlay icon.
 mod os {
     /// macOS hands a clicked notification's thread back from any thread.
+    #[cfg(target_os = "macos")]
     pub fn listen() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -419,21 +438,15 @@ mod os {
             rune_mac::notify::post(&rune_mac::notify::Notification::new(thread, title).body(body).info("thread", thread));
             return;
         }
-        let mut command = if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") {
             let quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
-            let mut c = std::process::Command::new("osascript");
-            c.arg("-e").arg(format!("display notification {} with title {}", quote(body), quote(title)));
-            c
-        } else {
-            let mut c = std::process::Command::new("notify-send");
-            c.args(["--app-name", "S5 Code", title, body]);
-            c
-        };
-        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        // Waited on a thread so finished helpers never linger as zombies.
-        std::thread::spawn(move || {
-            let _ = command.status();
-        });
+            let script = format!("display notification {} with title {}", quote(body), quote(title));
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("osascript").arg("-e").arg(script)
+                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()).status();
+            });
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -662,6 +675,24 @@ mod tests {
         open_target(&mut app, &logic::thread_key(&local, "t"));
         assert_eq!(app.ui.env.active, local);
         assert_eq!(app.route, Route::Thread("t".into()));
+    }
+
+    #[test]
+    fn a_native_click_can_arrive_before_the_thread_shell_loads() {
+        let mut s = App::new();
+        s.ui.env.saved.push(crate::env::Saved {
+            id: "remote".into(), label: "Remote".into(), base: "https://remote.example".into(), bearer: String::new(),
+        });
+        crate::env::park(&mut s, "remote", data::Source::Fixture(data::empty_state()));
+        s.ui.notify.clicked = Some(logic::thread_key("remote", "message"));
+        assert!(!poll_click(&mut s));
+        let Some(data::Source::Fixture(remote)) = crate::env::source_mut(&mut s, "remote") else { panic!() };
+        remote.shell_ready = true;
+        remote.threads.push(json!({"id": "message"}));
+        assert!(poll_click(&mut s));
+        assert_eq!(s.ui.env.active, "remote");
+        assert_eq!(s.route, Route::Thread("message".into()));
+        assert!(s.ui.notify.clicked.is_none());
     }
 
     #[test]
