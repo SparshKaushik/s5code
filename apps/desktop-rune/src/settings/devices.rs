@@ -171,7 +171,7 @@ fn pending_label(hub_status: &str) -> &'static str {
 }
 
 /// `localeCompare(…, {numeric: true})` for version strings: digit runs compare as numbers.
-fn natural_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a, b);
     loop {
         match (a.chars().next(), b.chars().next()) {

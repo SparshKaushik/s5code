@@ -20,6 +20,7 @@ pub(crate) use controls::valid_search_template;
 mod restore;
 pub(crate) mod thread_details;
 mod devices;
+pub(crate) use devices::natural_cmp;
 mod devices_editor;
 mod diff_scheme;
 pub mod fonts;

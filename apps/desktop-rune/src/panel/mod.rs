@@ -11,7 +11,7 @@ mod file_preview;
 mod file_viewers;
 pub const FILE_VIEWER_SCENES: &[(&str, fn(&mut App))] = file_viewers::SCENES;
 mod files;
-pub(crate) use files::{menu_edit, menu_editor};
+pub(crate) use files::{EXPLORER_OPEN_KEY, EXPLORER_WIDTH_KEY, menu_edit, menu_editor};
 mod history;
 pub(crate) mod html_frame;
 pub(crate) mod mcp_app;
@@ -299,6 +299,9 @@ fn activate(app: &mut App, surface: Surface) {
     }
     app.ui.shell.panel_open = true;
     if !app.ui.panel.surfaces.contains(&surface) {
+        if surface == Surface::Files {
+            files::forget_trail(app, "");
+        }
         app.ui.panel.surfaces.push(surface);
     }
     app.ui.panel.active = Some(surface);
@@ -677,6 +680,7 @@ pub fn open_file_at(app: &mut App, path: String, line: Option<usize>) {
         activate(app, Surface::Files);
         return;
     }
+    files::forget_trail(app, &path);
     let id = tabs::open(app, tabs::Target::File(path.clone()));
     app.ui.panel.surfaces.retain(|&surface| surface != Surface::Files);
     if let Some(line) = line {
@@ -1718,6 +1722,38 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         files::edit_fixture(s, None, false);
         let session = json!({"authenticated": true, "scopes": ["filesystem:read"], "auth": {"serverUpdateScope": "environment:maintain"}});
         crate::chat::details::set_session(s, Some(Ok(session)));
+    }),
+    ("panel-files-crumbs", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "");
+    }),
+    ("panel-files-folder", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "folder");
+    }),
+    ("panel-files-explorer-hidden", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "hidden");
+    }),
+    ("panel-files-crumb-menu", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu");
+    }),
+    ("panel-files-crumb-menu-loading", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu-loading");
+    }),
+    ("panel-files-crumb-menu-retry", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu-retry");
+    }),
+    ("panel-files-crumb-menu-gone", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu-gone");
+    }),
+    ("panel-files-crumb-menu-partial", |s| {
+        scene(s, Some(Surface::Files));
+        files::crumbs_fixture(s, "menu-partial");
     }),
     ("panel-files-no-read", |s| {
         scene(s, Some(Surface::Files));

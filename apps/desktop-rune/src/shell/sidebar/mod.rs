@@ -456,7 +456,12 @@ pub fn boring(s: &App) -> bool {
 pub fn child_requests(s: &App) -> std::collections::HashMap<String, logic::ChildRequest> {
     let envs: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
     let rows: Vec<(&str, &serde_json::Value)> = envs.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
-    logic::child_requests(&rows)
+    logic::child_requests(&rows, &env_keys(s))
+}
+
+/// Each environment's key by its server's id, for tasks one environment delegated to another.
+pub fn env_keys(s: &App) -> std::collections::HashMap<String, String> {
+    crate::env::keys(s).into_iter().filter_map(|key| crate::env::environment_id(s, &key).map(|id| (id, key))).collect()
 }
 
 impl Model {
