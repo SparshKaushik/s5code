@@ -1189,7 +1189,7 @@ pub(super) const SCENE_HIGH_PROFILE: &str = "High profile clip";
 /// Scenes: a test picture, or for a video a clip made here where it can play.
 fn scene_loaded(media: &Media) -> Loaded {
     match media.kind {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         Kind::Video => {
             let fixture = (media.name == SCENE_HIGH_PROFILE).then(|| std::fs::read(crate::data::fixtures_dir().join("video/high-bframes-fragmented.mp4")).ok()).flatten();
             Loaded { soft: Some(soft::SoftPlayer::bytes(fixture.unwrap_or_else(scene_clip), None)), ..checker(media) }
@@ -1199,7 +1199,7 @@ fn scene_loaded(media: &Media) -> Loaded {
 }
 
 /// A short H.264 clip, encoded here: a square crossing a gradient (scenes and tests).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn scene_clip() -> Vec<u8> {
     use openh264::encoder::Encoder;
     use openh264::formats::{RgbSliceU8, YUVBuffer};

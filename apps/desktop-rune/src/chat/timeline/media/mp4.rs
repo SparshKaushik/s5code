@@ -273,7 +273,7 @@ fn fragments(file: &[u8], mvex: &[u8], id: u32, mut dts: i64, out: &mut Vec<Samp
 
 /// A file holding `units`, Annex B access units of one H.264 stream, at `fps` frames a second.
 /// Scenes and tests make clips with it.
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", windows))]
 pub fn write(units: &[Vec<u8>], width: u16, height: u16, fps: u32) -> Vec<u8> {
     fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = ((body.len() + 8) as u32).to_be_bytes().to_vec();
