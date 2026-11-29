@@ -1,12 +1,12 @@
 //! One app per T3 home, as Electron's `requestSingleInstanceLock`: a second launch hands its
 //! activation token and any prompt links on its command line (`second-instance` argv) to the
 //! running app, which focuses its window and opens them, and exits.
-//! Unix only: a socket in the T3 home's userdata directory is the lock.
+//! A socket in the T3 home's userdata directory is the lock.
 
 use std::io::{BufRead, Write};
 
-#[cfg(unix)]
-pub use unix::claim;
+#[cfg(any(unix, windows))]
+pub use socket::claim;
 
 /// What a second launch sends: the token on the first line, then one link per line.
 fn write_handoff(mut w: impl Write, token: &str, links: &[String]) -> std::io::Result<()> {
@@ -40,9 +40,12 @@ fn deliver(app: &rune::AppHandle<crate::App>, r: impl BufRead) {
     }
 }
 
-#[cfg(unix)]
-mod unix {
+#[cfg(any(unix, windows))]
+mod socket {
+    #[cfg(unix)]
     use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(windows)]
+    use uds_windows::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
     pub struct Instance {
@@ -68,9 +71,10 @@ mod unix {
                         return None;
                     }
                     // Nobody listens: a crashed app left it behind.
-                    Err(_) => {
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
                         let _ = std::fs::remove_file(&path);
                     }
+                    Err(_) => break,
                 },
                 Err(_) => break,
             }
@@ -100,15 +104,15 @@ mod unix {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct Instance;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn claim() -> Option<Instance> {
     Some(Instance)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Instance {
     pub fn serve(&self, _app: rune::AppHandle<crate::App>) {}
 }

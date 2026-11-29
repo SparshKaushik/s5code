@@ -2,7 +2,7 @@ name: Rune desktop prototype (macOS)
 
 on:
   push:
-    branches: [feat/rune-desktop-prototype]
+    branches: [feat/rune-desktop-prototype, feat/rune-p3-codex-office]
     paths:
       - apps/desktop-rune/**
       - scripts/build-server-binary.ts
@@ -62,6 +62,11 @@ jobs:
       # Native menus open as an NSMenu only here (rune's popup_menu_supported).
       - name: Test native menus
         run: cargo test --release --locked --bin s5code-rune kit::menu
+
+      - name: Test native desktop notifications and links
+        run: |
+          cargo test --release --locked --bin s5code-rune notify::tests
+          cargo test --release --locked --bin s5code-rune links::tests
 
       # The app starts this bundled server on launch, as the Electron app starts its own.
       - name: Setup Vite+
