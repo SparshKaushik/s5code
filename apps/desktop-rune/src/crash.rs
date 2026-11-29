@@ -1,34 +1,48 @@
-//! Web's root `errorComponent` (`RootRouteErrorView`): a panic while drawing the app shows
-//! "Something went wrong." with Try again, Reload app and Copy error, instead of exiting. The
-//! crash screen stays until Try again; panics in handlers or polls still end the app.
+//! Web's root `errorComponent` (`RootRouteErrorView`): a panic shows "Something went wrong."
+//! with Try again, Reload app and Copy error instead of exiting. Drawing, polls, keys and the
+//! wheel are caught in place. Element handlers run inside Rune's event loop, which a panic ends,
+//! so main relaunches the app with the report and the new window opens on this screen.
 
 use std::backtrace::Backtrace;
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
+use serde_json::{Value, json};
 
 use crate::theme::{self, AlphaMul, T, layout};
 use crate::{App, Route, icons, kit};
 
 /// `useCopyToClipboard`'s default timeout.
 const COPIED_MS: i64 = 2000;
+/// The file holding a crash the event loop ended on, for the relaunched app to show.
+const CARRIED: &str = "S5CODE_RUNE_CRASH";
 
 struct Crash {
     message: String,
     report: String,
     copied_at: Option<i64>,
+    /// It happened in the window frame, so the screen draws without one.
+    bare: bool,
 }
 
 thread_local! {
     /// Where the last panic on this thread happened, from the hook.
     static PANIC: RefCell<Option<(String, Backtrace)>> = const { RefCell::new(None) };
     static CRASH: RefCell<Option<Crash>> = const { RefCell::new(None) };
+    /// The path last drawn, for a panic that ends the event loop.
+    static DRAWN: RefCell<String> = const { RefCell::new(String::new()) };
     /// The crash scene's panic, raised inside the guard.
     static SCENE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Records where each panic happened, then prints it as before.
+/// "Reload app" asked for a new instance once this one has let go of everything.
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// Records where each panic happened, then prints it as before; shows a crash carried over.
 pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -36,6 +50,9 @@ pub fn install() {
         let _ = PANIC.try_with(|p| p.try_borrow_mut().map(|mut p| *p = Some((location, Backtrace::force_capture()))));
         default(info);
     }));
+    if let Some((message, report)) = std::env::var_os(CARRIED).and_then(|path| take_carried(Path::new(&path))) {
+        CRASH.with(|c| *c.borrow_mut() = Some(Crash { message, report, copied_at: None, bare: false }));
+    }
 }
 
 /// `errorMessage`.
@@ -68,21 +85,32 @@ fn crashed() -> bool {
     CRASH.with(|c| c.borrow().is_some())
 }
 
+/// `f`, or the panic it ended on, with where the hook saw it.
+fn attempt<R>(f: impl FnOnce() -> R) -> Result<R, (String, Option<(String, Backtrace)>)> {
+    PANIC.with(|p| p.borrow_mut().take());
+    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| (message(payload.as_ref()), PANIC.with(|p| p.borrow_mut().take())))
+}
+
+/// Shows the first crash; a later one only says when the frame failed too.
+fn record((message, place): (String, Option<(String, Backtrace)>), path: &str, bare: bool) {
+    CRASH.with(|c| {
+        let mut c = c.borrow_mut();
+        match c.as_mut() {
+            Some(crash) => crash.bare |= bare,
+            None => {
+                let report = report(&message, place, path, &crate::shell::palette::add_project::iso_now());
+                *c = Some(Crash { message, report, copied_at: None, bare });
+            }
+        }
+    });
+}
+
 /// Draws unless a crash is showing; a panic while drawing becomes the crash shown.
 fn catch<R>(path: impl FnOnce() -> String, draw: impl FnOnce() -> R) -> Option<R> {
     if crashed() {
         return None;
     }
-    PANIC.with(|p| p.borrow_mut().take());
-    let payload = match catch_unwind(AssertUnwindSafe(draw)) {
-        Ok(drawn) => return Some(drawn),
-        Err(payload) => payload,
-    };
-    let message = message(payload.as_ref());
-    let place = PANIC.with(|p| p.borrow_mut().take());
-    let report = report(&message, place, &path(), &crate::shell::palette::add_project::iso_now());
-    CRASH.with(|c| *c.borrow_mut() = Some(Crash { message, report, copied_at: None }));
-    None
+    attempt(draw).map_err(|panic| record(panic, &path(), false)).ok()
 }
 
 /// "Try again": draw the app again, keeping its state (web's `router.invalidate`).
@@ -102,6 +130,97 @@ pub fn guard(s: &App, cx: &mut Cx<App>, t: &T, draw: impl FnOnce(&mut Cx<App>) -
         },
     );
     drawn.unwrap_or_else(|| screen(t))
+}
+
+/// The window frame around the app (or around the crash screen), or the screen alone once the
+/// frame itself panicked.
+pub fn frame(s: &App, cx: &mut Cx<App>, t: &T, draw: impl FnOnce(&mut Cx<App>) -> El) -> El {
+    if CRASH.with(|c| c.borrow().as_ref().is_some_and(|c| c.bare)) {
+        return screen(t);
+    }
+    let path = path(s);
+    DRAWN.with(|d| {
+        if *d.borrow() != path {
+            *d.borrow_mut() = path.clone();
+        }
+    });
+    attempt(|| draw(cx)).unwrap_or_else(|panic| {
+        record(panic, &path, true);
+        screen(t)
+    })
+}
+
+/// A poll or an input hook; its panic shows the crash screen, and `None` asks for a redraw.
+pub fn shield<R>(s: &mut App, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    match attempt(|| f(s)) {
+        Ok(done) => Some(done),
+        Err(panic) => {
+            record(panic, &path(s), false);
+            None
+        }
+    }
+}
+
+/// The event loop ended on a panic: its message and report, taken before shutdown runs.
+/// Headless scenes fail as before.
+pub fn ended(payload: Box<dyn std::any::Any + Send>) -> (String, String) {
+    if rune::is_headless() {
+        std::panic::resume_unwind(payload);
+    }
+    let message = message(payload.as_ref());
+    let place = PANIC.with(|p| p.borrow_mut().take());
+    let path = DRAWN.with(|d| d.borrow().clone());
+    let report = report(&message, place, if path.is_empty() { "/" } else { &path }, &crate::shell::palette::add_project::iso_now());
+    (message, report)
+}
+
+fn write_carried(path: &Path, message: &str, report: &str) -> std::io::Result<()> {
+    std::fs::write(path, json!({"message": message, "report": report}).to_string())
+}
+
+/// Reads the carried crash once; the file goes with it.
+fn take_carried(path: &Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some((value["message"].as_str()?.to_owned(), value["report"].as_str()?.to_owned()))
+}
+
+/// This launch's arguments without the prompt links it was opened with, which already opened.
+fn relaunch_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    args.into_iter().skip(1).filter(|a| !a.to_str().is_some_and(crate::links::is_app_link)).collect()
+}
+
+fn launch(carried: Option<&PathBuf>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut command = std::process::Command::new(exe);
+    command.args(relaunch_args(std::env::args_os()));
+    match carried {
+        Some(path) => command.env(CARRIED, path),
+        None => command.env_remove(CARRIED),
+    };
+    if let Err(error) = command.spawn() {
+        eprintln!("s5code-rune: could not relaunch: {error}");
+    }
+}
+
+/// Main's last step: the new instance starts once this one dropped its single-instance lock
+/// and stopped its servers, so it claims the lock instead of handing its launch back here.
+/// After a crash that ended the event loop, it opens on that crash.
+pub fn relaunch(ended: Option<(String, String)>) {
+    if let Some((message, report)) = ended {
+        // A launch that opened on a carried crash and ended on another exits, so a panic at
+        // startup can't relaunch forever.
+        if std::env::var_os(CARRIED).is_some() {
+            return;
+        }
+        let carried = std::env::temp_dir().join(format!("s5code-rune-crash-{}.json", std::process::id()));
+        if write_carried(&carried, &message, &report).is_ok() {
+            launch(Some(&carried));
+        }
+    } else if RELAUNCH.load(Ordering::Relaxed) {
+        launch(None);
+    }
 }
 
 fn copy(tx: &mut Tx) {
@@ -141,7 +260,7 @@ fn screen(t: &T) -> El {
         .gap(8.)
         .flex_wrap()
         .child(kit::Button::new("Try again").size("sm").on_press(|_: &mut App| retry()).build(t))
-        .child(kit::Button::new("Reload app").variant("outline").size("sm").on_press(reload).build(t))
+        .child(kit::Button::new("Reload app").variant("outline").size("sm").build(t).on_press_tx(reload))
         .child(copy_button);
     let report = col()
         .mt(20.)
@@ -183,11 +302,10 @@ fn screen(t: &T) -> El {
     col().key("crash").role("main").grow(1.).w_full().h_full().min_h(0.).fill(t.c.background).child(drag).child(page)
 }
 
-/// "Reload app": Rune has no page to reload, so it leaves for a fresh thread draft, as a
-/// reload clears what the crashed view was showing, and draws again.
-fn reload(s: &mut App) {
-    retry();
-    s.navigate(Route::Home { project_id: None });
+/// "Reload app": quits, and main starts a new instance on the way out.
+fn reload(s: &mut App, tx: &mut Tx) {
+    RELAUNCH.store(true, Ordering::Relaxed);
+    crate::shell::quit::menu_quit(s, tx);
 }
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[("crash-screen", |s| {
@@ -225,5 +343,33 @@ mod tests {
         assert_eq!(catch(|| "/".into(), || std::panic::panic_any(7)), None::<()>);
         assert_eq!(CRASH.with(|c| c.borrow().as_ref().map(|c| c.message.clone())).as_deref(), Some("An unexpected error occurred."));
         retry();
+    }
+
+    #[test]
+    fn a_poll_or_key_panic_shows_the_first_crash_and_a_frame_panic_drops_the_frame() {
+        retry();
+        let mut s = App::new();
+        s.route = Route::Usage;
+        assert_eq!(shield(&mut s, |_| 3), Some(3));
+        assert_eq!(shield(&mut s, |_| -> u8 { panic!("poll broke") }), None);
+        assert_eq!(shield(&mut s, |_| -> u8 { panic!("a key broke too") }), None);
+        let shown = || CRASH.with(|c| c.borrow().as_ref().map(|c| (c.message.clone(), c.report.contains("\nPath: /usage\n"), c.bare)));
+        assert_eq!(shown(), Some(("poll broke".into(), true, false)), "the first crash stays");
+        assert_eq!(shield(&mut s, |_| 4), Some(4), "polls still run under the crash screen");
+        record(("the frame broke".into(), None), "/", true);
+        assert_eq!(shown(), Some(("poll broke".into(), true, true)), "a frame panic draws the screen without the frame");
+        retry();
+        assert!(!crashed());
+    }
+
+    #[test]
+    fn a_relaunch_carries_the_crash_and_not_the_prompt_links() {
+        let args = ["/opt/s5code/s5code-rune", "s5code://new?prompt=hi", "--verbose", "s5code://threads/env-1/t-1"].map(OsString::from);
+        assert_eq!(relaunch_args(args), [OsString::from("--verbose")]);
+        let file = std::env::temp_dir().join(format!("s5code-rune-crash-test-{}.json", std::process::id()));
+        write_carried(&file, "boom", "S5 Code\nPath: /\n\nboom").unwrap();
+        assert_eq!(take_carried(&file), Some(("boom".into(), "S5 Code\nPath: /\n\nboom".into())));
+        assert!(!file.exists(), "a crash is shown once");
+        assert_eq!(take_carried(&file), None);
     }
 }

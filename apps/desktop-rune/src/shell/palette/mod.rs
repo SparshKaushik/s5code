@@ -2384,6 +2384,7 @@ pub fn overlay(s: &App, cx: &mut Cx<App>, t: &T) -> Vec<El> {
     actions::link_dialog(s, t, &mut out);
     out.extend(crate::shell::toast::view(s, cx, t));
     out.push(crate::shell::announcer::view(s));
+    out.extend(crate::shell::confetti::view(s, cx));
     out
 }
 fn palette(s: &App, t: &T) -> Vec<El> {

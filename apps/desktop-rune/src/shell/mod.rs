@@ -2,6 +2,7 @@
 
 pub mod announcer;
 pub mod chatgpt_welcome;
+pub mod confetti;
 pub mod confirm;
 pub mod idle;
 pub mod lifecycle;
@@ -35,6 +36,7 @@ pub struct Ui {
     pub notices: notices::Ui,
     pub announcer: announcer::Ui,
     pub star: star::Ui,
+    pub confetti: confetti::Ui,
     /// The appearance last drawn, for the theme editor chord.
     pub dark: std::cell::Cell<bool>,
 }
@@ -87,7 +89,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("toasts-star-prompt", |s| {
         open_titled(s, "Replay showcase");
-        star::scene(s);
+        star::scene(s, false);
+    }),
+    ("toasts-star-thanks", |s| {
+        open_titled(s, "Replay showcase");
+        star::scene(s, true);
     }),
     ("chatgpt-welcome", |s| {
         open_titled(s, "Replay showcase");
