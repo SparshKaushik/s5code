@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::shell::toast::{self as stack, Kind, TIMEOUT_MS};
 use crate::{App, Route, env};
 
-/// Web's `t3code:permission-update:v1:<environmentId>` keys, kept as one list of environments.
+/// Web's `t3code:permission-update:v1:<environmentId>` keys, kept as one list of environment ids
+/// (the connection's key until its server reports one).
 pub const PERMISSION_DISMISSALS: &str = "t3code:permission-update:v1";
 
 /// Scopes a token minted before scoped permissions could carry (`legacyScopes`).
@@ -66,14 +67,14 @@ fn dismiss(s: &mut App, key: &str) {
 }
 
 /// `showPermissionNotice`: stays until dismissed; any way it closes keeps it dismissed.
-fn ask_to_repair(s: &mut App, key: &str, label: &str) {
+fn ask_to_repair(s: &mut App, dismissal: &str, label: &str) {
     let mut toast = stack::Toast::new(
         format!("Permissions have changed for {label}"),
         Some("This connection still uses the old permissions, so some actions may no longer be available. Pair again using a new link with the permissions you need."),
         Kind::Plain,
     );
     let id = stack::next_id(s);
-    let (open, later, close) = (key.to_owned(), key.to_owned(), key.to_owned());
+    let (open, later, close) = (dismissal.to_owned(), dismissal.to_owned(), dismissal.to_owned());
     let not_now: stack::Action = ("Dismiss".into(), false, Rc::new(move |s: &mut App, _: &mut rune::Tx| {
         dismiss(s, &later);
         stack::close(s, id);
@@ -104,9 +105,10 @@ pub fn poll(s: &mut App) -> bool {
             }
         }
         let legacy = crate::settings::permissions::reply_on(s, &key).and_then(|r| r.as_ref().ok()).is_some_and(legacy_permissions);
-        if legacy && !dismissed(s, &key) && s.ui.shell.notices.asked.insert(key.clone()) {
+        let id = env::environment_id(s, &key).unwrap_or_else(|| key.clone());
+        if legacy && !dismissed(s, &id) && s.ui.shell.notices.asked.insert(key.clone()) {
             let label = env::label(s, &key);
-            ask_to_repair(s, &key, &label);
+            ask_to_repair(s, &id, &label);
             changed = true;
         }
     }
