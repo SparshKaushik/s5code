@@ -45,6 +45,14 @@ image = (
 app = modal.App("s5code-rune-render", image=image)
 
 
+def capture_args(scene: str, extra: list[str]) -> list[str]:
+    # The CSV jump runs in a layout callback, which Rune delivers after frame zero.
+    timeline_flags = {"--at", "--at-mark", "--script", "--frames", "--duration", "--video", "--out"}
+    if scene == "panel-file-large-table-scrolled" and not timeline_flags.intersection(extra):
+        return ["--at", "0.1", *extra]
+    return extra
+
+
 @app.function(cpu=4, memory=4096, timeout=900)
 def render(bundle: bytes, jobs: list, files: dict) -> dict:
     os.makedirs("/work/files", exist_ok=True)
@@ -62,7 +70,7 @@ def render(bundle: bytes, jobs: list, files: dict) -> dict:
     for name, scene, theme, extra in jobs:
         stem = name + ("-light" if theme == "light" else "")
         cmd = ["/work/target/release/s5code-rune", "--snap", f"/tmp/{stem}.png", "--tree", f"/tmp/{stem}.tree.json",
-               "--scene", scene, "--size", "1440x900", "--scale", "1", "--theme", theme, *extra]
+               "--scene", scene, "--size", "1440x900", "--scale", "1", "--theme", theme, *capture_args(scene, extra)]
         # Scenes share one container; per-scene client state keeps one scene's settings out of the next.
         os.makedirs(f"/tmp/state-{stem}", exist_ok=True)
         job_env = dict(env, S5_CLIENT_SETTINGS=f"/tmp/state-{stem}/client-settings.json")

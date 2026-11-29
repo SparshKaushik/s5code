@@ -250,13 +250,15 @@ mod tests {
             let mut runtime = rune::App::new(spec).init(move || app)
                 .headless_runtime(size, rune::Env::new(true, 1.));
             runtime.frame(0.);
-            runtime.frame(0.016);
             runtime
         };
         let header = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
             .find(|element| element.key.as_deref() == Some("full-table-header")).unwrap();
         let before = header(&render("panel-file-large-table"));
         let mut runtime = render("panel-file-large-table-scrolled");
+        assert!(runtime.state.ui.panel.files.reveal, "a time-zero capture is before the layout callback");
+        runtime.frame(1.0 / 60.0);
+        assert!(!runtime.state.ui.panel.files.reveal);
         let target = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
             .find(|element| element.key.as_deref() == Some("full-file-row-500"))
             .expect("the row numbered 501 is mounted");
