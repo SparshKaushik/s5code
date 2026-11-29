@@ -206,7 +206,7 @@ pub(super) fn fold_of(path: &str, title: &str) -> Option<String> {
 }
 
 pub(super) fn advanced_trigger(path: String, open: bool, t: &T) -> El {
-    rune::row()
+    let control = rune::row()
         .w_full()
         .min_h(40.0)
         .px(16.0)
@@ -220,12 +220,12 @@ pub(super) fn advanced_trigger(path: String, open: bool, t: &T) -> El {
             rune::icon(if open { &crate::icons::CHEVRON_DOWN } else { &crate::icons::CHEVRON_RIGHT }, 14.0)
                 .color(t.c.muted_foreground),
         )
-        .child(text("Advanced").font(theme::XS_MEDIUM).color(t.c.muted_foreground))
-        .on_press(move |s: &mut App| {
-            if !s.ui.settings.advanced.remove(&path) {
-                s.ui.settings.advanced.insert(path.clone());
-            }
-        })
+        .child(text("Advanced").font(theme::XS_MEDIUM).color(t.c.muted_foreground));
+    c::activate_on_return(control, move |s: &mut App| {
+        if !s.ui.settings.advanced.remove(&path) {
+            s.ui.settings.advanced.insert(path.clone());
+        }
+    })
 }
 
 fn unavailable(path: &str, t: &T) -> El {

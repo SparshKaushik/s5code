@@ -16,6 +16,18 @@ pub fn press_if(control: El, allowed: bool, f: impl Fn(&mut App) + 'static) -> E
     if allowed { control.on_press(f) } else { control.disabled(true).inert().opacity(0.64) }
 }
 
+pub(super) fn activate_on_return(control: El, press: impl Fn(&mut App) + Clone + 'static) -> El {
+    control.on_press(press.clone()).on_key(move |s: &mut App, event, tx| {
+        if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            press(s);
+        }
+        true
+    })
+}
+
 pub fn switch(s: &App, t: &T, key: &str, label: &str) -> El {
     let current = value(s, key);
     let on = if key == "sidebarProjectGroupingMode" {

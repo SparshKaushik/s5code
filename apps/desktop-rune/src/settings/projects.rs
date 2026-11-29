@@ -489,6 +489,44 @@ pub(super) fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
     group_rows(s, id).map(|p| (crate::env::of(s, p), crate::data::s(p, "id").to_owned())).collect()
 }
 
+pub(super) struct MetadataWrite {
+    members: std::collections::VecDeque<(String, String)>,
+    fields: Value,
+    title: &'static str,
+}
+
+fn send_metadata(s: &mut App, mut write: MetadataWrite) {
+    let Some((key, project)) = write.members.pop_front() else { return };
+    if !super::permissions::can_on(s, &key, "orchestration:operate") {
+        crate::shell::palette::toast_error_brief(s, write.title, Some(CANNOT_CHANGE));
+        return;
+    }
+    let mut input = write.fields.clone();
+    input["type"] = json!("project.update");
+    input["commandId"] = json!(s5_net::uuid());
+    input["projectId"] = json!(project);
+    let Some(net) = crate::env::net_of(s, &key) else {
+        let message = format!("Connect {} and try again.", crate::env::label(s, &key));
+        crate::shell::palette::toast_error_brief(s, write.title, Some(&message));
+        return;
+    };
+    let request = net.request("projects.mutate", input);
+    s.ui.settings.pending.insert(request, "project metadata update".into());
+    s.ui.settings.project_metadata.insert(request, write);
+}
+
+pub(super) fn metadata_answered(s: &mut App, id: u64, reply: &Result<Value, Value>) -> bool {
+    let Some(write) = s.ui.settings.project_metadata.remove(&id) else { return false };
+    match reply {
+        Ok(_) => send_metadata(s, write),
+        Err(error) => {
+            let detail = crate::shell::palette::error_message(error, "An error occurred.");
+            crate::shell::palette::toast_error_brief(s, write.title, Some(&detail));
+        }
+    }
+    true
+}
+
 pub(super) fn update_group(s: &mut App, id: &str, fields: Value) {
     let members = group_members(s, id);
     let title = if fields.get("title").is_some() { "Failed to rename project" }
@@ -504,16 +542,7 @@ pub(super) fn update_group(s: &mut App, id: &str, fields: Value) {
         crate::shell::palette::toast_error_brief(s, title, Some(&message));
         return;
     }
-    for (key, member) in members {
-        let mut input = fields.clone();
-        input["type"] = json!("project.update");
-        input["commandId"] = json!(s5_net::uuid());
-        input["projectId"] = json!(member);
-        if let Some(net) = crate::env::net_of(s, &key) {
-            let request = net.request("projects.mutate", input);
-            s.ui.settings.pending.insert(request, title.to_owned());
-        }
-    }
+    send_metadata(s, MetadataWrite { members: members.into(), fields, title });
 }
 
 pub const ARCHIVED_SNAPSHOT: &str = "orchestration.getArchivedShellSnapshot";
@@ -717,12 +746,6 @@ pub(super) fn failure_title(method: &str) -> Option<&'static str> {
     match method {
         UNARCHIVE => Some("Failed to unarchive thread"),
         DELETE => Some("Failed to delete thread"),
-        "Failed to rename project" => Some("Failed to rename project"),
-        "Failed to pin project" => Some("Failed to pin project"),
-        "Failed to unpin project" => Some("Failed to unpin project"),
-        "Failed to archive project" => Some("Failed to archive project"),
-        "Failed to unarchive project" => Some("Failed to unarchive project"),
-        "Failed to update project icon" => Some("Failed to update project icon"),
         _ => None,
     }
 }
@@ -862,12 +885,22 @@ mod tests {
 
         permissions::set_session(&mut app, "box", json!({"authenticated": true, "permissions": ["orchestration:operate"]}));
         super::update(&mut app, "local-project", "title", json!("Renamed"));
-        for (sent, project) in [(local_sent, "local-project"), (remote_sent, "remote-project")] {
-            let (_, method, payload) = sent.requests().pop().unwrap();
-            assert_eq!(method, "projects.mutate");
-            assert_eq!(payload["projectId"], project);
-            assert_eq!(payload["title"], "Renamed");
-        }
+        let (id, method, payload) = local_sent.requests().pop().unwrap();
+        assert_eq!(method, "projects.mutate");
+        assert_eq!(payload["projectId"], "local-project");
+        assert_eq!(payload["title"], "Renamed");
+        assert!(remote_sent.requests().is_empty());
+        assert!(super::metadata_answered(&mut app, id, &Ok(serde_json::Value::Null)));
+        let (id, method, payload) = remote_sent.requests().pop().unwrap();
+        assert_eq!(method, "projects.mutate");
+        assert_eq!(payload["projectId"], "remote-project");
+        assert_eq!(payload["title"], "Renamed");
+        assert!(super::metadata_answered(&mut app, id, &Ok(serde_json::Value::Null)));
+
+        super::update(&mut app, "local-project", "title", json!("Try again"));
+        let (id, _, _) = local_sent.requests().pop().unwrap();
+        assert!(super::metadata_answered(&mut app, id, &Err(json!({"message":"Rejected"}))));
+        assert!(remote_sent.requests().is_empty());
     }
 
     #[test]
