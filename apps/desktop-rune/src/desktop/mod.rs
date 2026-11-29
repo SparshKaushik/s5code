@@ -32,6 +32,7 @@ pub mod wsl;
 mod url_handler;
 #[cfg(windows)]
 mod url_handler_windows;
+pub mod caption;
 mod menu_bar;
 pub(crate) use menu_bar::text_menu;
 
@@ -108,6 +109,8 @@ pub struct Ui {
     appearance: Option<crate::Appearance>,
     inspect_frame: Cell<bool>,
     element_tree: Option<String>,
+    /// The pointer is over the caption's close button, whose glyph turns white on its red.
+    caption_close_hot: bool,
 }
 
 /// What a launch restores: the size in points, off macOS and Wayland the outer position in
@@ -230,7 +233,7 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     rune::set_app_id(APP_ID);
     // Electron's `trafficLightPosition` under its 52 pt topbar; the titlebar band drags.
     let handle = app.handle();
-    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false })
+    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true })
         .on_frame_drawn(move |runtime| {
             if runtime.state.ui.desktop.inspect_frame.replace(false) {
                 let tree = element_tree(&runtime.elements());
@@ -591,18 +594,23 @@ pub(crate) fn menu_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     !cfg!(target_os = "macos") && menu_bar::key(s, e, tx)
 }
 
+/// How many window points one app point takes: the zoom times the interface scale.
+pub(crate) fn content_scale(s: &App) -> f32 {
+    s.ui.desktop.zoom_factor() * crate::settings::fonts::interface_scale(&s.client_settings.values)
+}
+
 /// The window's content: the app at its zoom. Zoom draws the app
 /// `k` times larger over a window `1/k` the size, as Chromium's zoom factor lays a page out.
 pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El {
     let size = cx.layout_size(FRAME);
     s.ui.desktop.window.set(size);
-    let k = s.ui.desktop.zoom_factor() * crate::settings::fonts::interface_scale(&s.client_settings.values);
+    let k = content_scale(s);
     let menu_visible = !cfg!(target_os = "macos") && s.ui.desktop.menu_bar.visible;
     let menu_height = if menu_visible { menu_bar::HEIGHT } else { 0.0 };
     if let Some([w, h]) = size
         && (k - 1.0).abs() > 1e-3
     {
-        app = app.absolute(0.0, 0.0).size(w / k, (h - menu_height).max(0.) / k).scale(k).origin(0.0, 0.0);
+        app = app.absolute(0.0, 0.0).size((w - caption::RIGHT_INSET).max(0.) / k, (h - menu_height).max(0.) / k).scale(k).origin(0.0, 0.0);
     }
     let mut overlays = Vec::new();
     if !cfg!(target_os = "macos") {
@@ -611,7 +619,8 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
         }
         app = rune::col().w_full().h_full()
             .children(menu_visible.then(|| el().h(menu_height)))
-            .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
+            .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).pr(caption::RIGHT_INSET).child(app));
+        caption::view(s, t, size, &mut overlays);
     }
     menu_bar::text_menu_view(s, t, &mut overlays);
     let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays)
