@@ -38,6 +38,11 @@ wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 # TURN's long-term credential key (RFC 8489 §9.2.2), on the digest crate already in the tree.
 md-5 = "0.10"
+# Host candidates from every interface, as a browser gathers them.
+if-addrs = "0.15"
+# TURN over TLS (`turns:`), on the rustls, ring provider and roots ureq already brings in.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "0.26"
 
 # Linux SnapShots over the session bus (Screenshot portal, GNOME extension), on the versions and
 # features Rune's `dbus` feature already brings in.
