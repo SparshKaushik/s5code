@@ -191,9 +191,9 @@ pub fn pending_handoff(p: &Value, selection: Option<(&str, &str)>, providers: &[
     let at = s(from, "instanceId");
     let find = |id: &str| providers.iter().find(|p| s(p, "instanceId") == id);
     let (source, target) = (find(at), find(to));
-    let group = |p: Option<&Value>| p.and_then(|p| p["continuation"]["groupKey"].as_str());
-    let driver = |p: Option<&Value>| p.map(|p| s(p, "driver"));
-    let needs = at != to && (group(source).is_none() || driver(source) != driver(target) || group(source) != group(target));
+    let [(source_group, source_driver), (target_group, target_driver)] =
+        [source, target].map(|p| (p.and_then(|p| p["continuation"]["groupKey"].as_str()), p.map(|p| s(p, "driver"))));
+    let needs = at != to && (source_group.is_none() || source_driver != target_driver || source_group != target_group);
     needs.then(|| ((at.to_owned(), s(from, "model").to_owned()), (to.to_owned(), model.to_owned())))
 }
 
