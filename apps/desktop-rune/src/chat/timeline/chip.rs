@@ -126,6 +126,10 @@ pub fn overlay(app: &App, t: &T) -> Vec<El> {
 /// The open bubble chip's popover, under its message.
 fn details(app: &App, t: &T) -> Option<El> {
     let (item, id) = app.ui.chat.timeline.chip.as_ref()?;
+    let close = |app: &mut App| app.ui.chat.timeline.chip = None;
+    if let Some(name) = chips::skill_link(id) {
+        return Some(skill_card(app, t, name).anchored(bubble_key(item), Side::Bottom, Align::End, 4.0).modal(true, close));
+    }
     let Route::Thread(thread) = app.frame_route() else { return None };
     let view = app.state().thread_views.get(thread)?;
     let p = &view.projection;
@@ -136,9 +140,42 @@ fn details(app: &App, t: &T) -> Option<El> {
         .iter()
         .find(|a| s(a, "name") == format!("preview-annotation-{}.png", s(record, "annotationId")))
         .map(|a| super::attachments::view(app, a, t));
-    Some(card(t, record, screenshot).anchored(bubble_key(item), Side::Bottom, Align::End, 4.0).modal(true, |app: &mut App| {
-        app.ui.chat.timeline.chip = None;
-    }))
+    Some(card(t, record, screenshot).anchored(bubble_key(item), Side::Bottom, Align::End, 4.0).modal(true, close))
+}
+
+/// SkillChipPopover: the skill's name and description, and "View instructions" when it has a file.
+pub fn skill_card(app: &App, t: &T, name: &str) -> El {
+    let skill = chips::timeline_skills(app).into_iter().find(|k| s(k, "name") == name);
+    let label = skill.map_or_else(|| name.to_owned(), chips::skill_label);
+    let open = skill.and_then(chips::instructions).map(|path| {
+        crate::kit::Button::new("View instructions")
+            .variant("outline")
+            .size("sm")
+            .on_press(move |app: &mut App| {
+                app.ui.chat.timeline.chip = None;
+                crate::panel::open_file(app, path.clone());
+            })
+            .build(t)
+    });
+    popover(t)
+        .padding(8.0)
+        .gap(12.0)
+        .role("dialog")
+        .label(format!("Skill {label}"))
+        .child(text(label).font(theme::SM_MEDIUM).color(t.c.foreground).wrap())
+        .child(text(chips::skill_help(skill)).font(theme::TEXT_SM).color(t.c.foreground).selectable(true).wrap())
+        .children(open)
+}
+
+/// The chip popovers' surface (PopoverPopup `width="lg"`).
+fn popover(t: &T) -> El {
+    col()
+        .key("context-chip-details")
+        .w(384.0)
+        .radius(radius::LG)
+        .fill(t.c.popover)
+        .border(1.0, t.c.border)
+        .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.32 } else { 0.08 }))
 }
 
 /// The details card for one record; `screenshot` is a picked element's crop when it is at hand.
@@ -233,15 +270,7 @@ pub fn card(t: &T, record: &Value, screenshot: Option<El>) -> El {
             }
         }
     }
-    col()
-        .key("context-chip-details")
-        .w(384.0)
-        .padding(12.0)
-        .radius(radius::LG)
-        .fill(t.c.popover)
-        .border(1.0, t.c.border)
-        .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.32 } else { 0.08 }))
-        .child(body)
+    popover(t).padding(12.0).child(body)
 }
 
 fn page_head(t: &T, record: &Value) -> El {

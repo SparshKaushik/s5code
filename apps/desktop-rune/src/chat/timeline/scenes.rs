@@ -229,6 +229,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("chat-server-update-failed", server_update_failed),
     ("timeline-user-markdown", user_markdown),
     ("timeline-skill-chips", skill_chips),
+    ("timeline-skill-popover", |app| {
+        skill_chips(app);
+        app.ui.chat.timeline.chip = Some(("scene-user-skills".into(), "skill/review-pr".into()));
+    }),
     ("timeline-steer", steer),
     ("timeline-load-earlier", load_earlier),
     ("timeline-load-earlier-error", load_earlier_error),

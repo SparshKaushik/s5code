@@ -7,6 +7,7 @@ pub(crate) mod attachments;
 pub mod banners;
 pub mod chips;
 mod code_block;
+mod file_preview;
 pub(crate) mod context;
 mod imports;
 pub mod fanout;
@@ -114,6 +115,8 @@ pub struct Ui {
     pub usage: usage_limits::Panel,
     /// The code block language picker is open.
     pub code_menu: bool,
+    /// The queued file open in ComposerFilePreviewDialog.
+    file_preview: Option<file_preview::Open>,
     /// What the code block language picker's search holds.
     pub code_query: TextEdit,
     /// Threads whose send (composer.sendAndNewThread) opens their project's new-thread draft once
@@ -2634,6 +2637,7 @@ pub fn overlays(s: &App, cx: &mut Cx<App>, t: &T) -> Vec<El> {
     layers.extend(banners::notice_popover(s, cx, t));
     usage_limits::overlay(s, t, &mut layers);
     system_banners::overlays(s, t, &mut layers);
+    file_preview::overlay(s, t, &mut layers);
     layers
 }
 
@@ -2685,9 +2689,35 @@ fn chip_details(s: &App, t: &T) -> Option<El> {
         return None;
     }
     let d = draft(s)?;
+    if let Some(name) = skill_at_caret(d) {
+        let card = crate::chat::timeline::chip::skill_card(s, t, name);
+        return Some(card.anchored(&keyed(s, "composer"), rune::Side::Top, rune::Align::Start, 8.0));
+    }
     let record = chip_at_caret(d)?;
     let card = crate::chat::timeline::chip::card(t, record, None);
     Some(card.anchored(&keyed(s, "composer"), rune::Side::Top, rune::Align::Start, 8.0))
+}
+
+/// The skill whose pill the caret touches (SkillChipPopover).
+fn skill_at_caret(d: &Draft) -> Option<&str> {
+    if !d.edit.focused || d.edit.anchor != d.edit.focus {
+        return None;
+    }
+    let caret = d.edit.focus;
+    d.edit.pills().find(|(r, _)| r.start == caret || r.end == caret).and_then(|(_, id)| id.strip_prefix(chips::SKILL))
+}
+
+/// ComposerFilePreviewDialog over a queued file `name` holding `contents`.
+fn file_preview_scene(s: &mut App, name: &str, contents: String) {
+    on_replay_showcase(s);
+    let dir = std::env::temp_dir().join("s5-scene-attachments");
+    let path = dir.join(name);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(&path, contents);
+    }
+    let path = path.display().to_string();
+    draft_mut(s).attachments = vec![path.clone()];
+    file_preview::open(s, active_key(s), path);
 }
 
 /// The record of the chip the caret touches, for the kinds whose details have a body.
@@ -3171,6 +3201,9 @@ fn attachment_chips(s: &App, t: &T, key: &str, paths: &[String]) -> El {
         chips = chips.child(if video {
             let path = path.clone();
             chip.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::chat::timeline::media::preview_local_video(s, &path))
+        } else if matches!(status, attachments::Status::Ready(_)) {
+            let (key, path) = (key.to_owned(), path.clone());
+            chip.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut App| file_preview::open(s, key.clone(), path.clone()))
         } else {
             chip
         });
@@ -3763,6 +3796,18 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         set_text(s, "Summarize the review notes");
         draft_mut(s).attachments = vec![pdf.display().to_string(), "/nonexistent/moved-away.csv".into()];
+    }),
+    ("composer-file-preview", |s| file_preview_scene(s, "migration-plan.md", "# Migration plan\n\nMove billing to the new schema in three steps:\n\n1. Add the `invoices_v2` table.\n2. Backfill from `invoices`, newest first.\n3. Switch reads, then drop the old table.\n\n| Step | Owner | Risk |\n| --- | --- | --- |\n| Add table | Ada | Low |\n| Backfill | Bob | Medium |\n".into())),
+    ("composer-file-preview-large", |s| {
+        let line = "2026-03-10T12:00:00Z INFO server: request handled in 4ms path=/api/threads status=200\n";
+        file_preview_scene(s, "server.log", line.repeat(1024 * 1024 / line.len() + 2));
+    }),
+    ("composer-skill-popover", |s| {
+        menu::skill_pill_scene(s);
+        let d = draft_mut(s);
+        let end = d.edit.pills().map(|(r, _)| r.end).next().unwrap_or(0);
+        d.edit.set_caret(end);
+        d.edit.focused = true;
     }),
     ("composer-stash-badge", |s| {
         stash_scene(s);
