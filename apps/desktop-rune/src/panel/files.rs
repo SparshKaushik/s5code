@@ -1223,7 +1223,16 @@ fn tree(ui: &Ui, t: &T) -> El {
         }
         let (path, menu_path) = (r.path.clone(), r.path.clone());
         let dir = r.dir;
+        let drag_path = r.path;
         line = line
+            .on_drag(move |s: &mut App, drag, tx| {
+                if drag.phase == rune::Phase::Up && !drag.cancelled() && drag.dx.hypot(drag.dy) > 4.0
+                    && crate::chat::composer::drop_file_mention(s, &file_link(&drag_path), drag.window_position())
+                {
+                    return;
+                }
+                tx.live_only();
+            })
             .on_press(move |s: &mut App| if dir { toggle_dir(s, path.clone()) } else { super::open_file(s, path.clone()) })
             .on_secondary_press(move |s: &mut App, at: rune::PointerPress, _: &mut Tx| {
                 s.ui.panel.files.menu = Some((menu_path.clone(), (at.x, at.y)));

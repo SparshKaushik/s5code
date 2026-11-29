@@ -7,10 +7,16 @@ use crate::{App, data, kit, theme::T};
 #[derive(Default)]
 pub struct State {
     /// The file and where the menu opened.
-    at: Option<(String, (f32, f32))>,
+    at: Option<(Target, (f32, f32))>,
     sub: bool,
     /// `shell.openInEditor` requests and the toast title and path a failure shows.
     pending: Vec<(u64, String, String)>,
+}
+
+#[derive(Clone)]
+enum Target {
+    Diff(String),
+    Absolute(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +118,14 @@ pub fn resolve_diff_path(file: &str, workspace: Option<&str>, repository: Option
 }
 
 pub fn open(app: &mut App, path: String, at: (f32, f32)) {
+    open_target(app, Target::Diff(path), at);
+}
+
+pub(crate) fn open_absolute(app: &mut App, path: String, at: (f32, f32)) {
+    open_target(app, Target::Absolute(path), at);
+}
+
+fn open_target(app: &mut App, path: Target, at: (f32, f32)) {
     let ui = &mut app.ui.panel.diff.file_menu;
     (ui.at, ui.sub) = (Some((path, at)), false);
 }
@@ -120,11 +134,16 @@ fn close(app: &mut App) {
     app.ui.panel.diff.file_menu.at = None;
 }
 
-fn run(app: &mut App, path: &str, action: Action) {
+fn run(app: &mut App, path: &Target, action: Action) {
     close(app);
-    let Some((_, cwd)) = crate::panel::diff_context(app) else { return };
-    let Some(relative) = crate::panel::workspace_path(app, path) else { return };
-    let absolute = format!("{}/{relative}", cwd.trim_end_matches('/'));
+    let absolute = match path {
+        Target::Absolute(path) => path.clone(),
+        Target::Diff(path) => {
+            let Some((_, cwd)) = crate::panel::diff_context(app) else { return };
+            let Some(relative) = crate::panel::workspace_path(app, path) else { return };
+            format!("{}/{relative}", cwd.trim_end_matches('/'))
+        }
+    };
     let (editor, title) = match &action {
         Action::Open => ("file-manager".to_string(), "Could not open file".to_string()),
         Action::Reveal => ("file-manager".to_string(), "Unable to reveal file".to_string()),

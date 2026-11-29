@@ -17,7 +17,7 @@ const TIMEOUT_MS: i64 = 120_000;
 /// waitForThreadShell's default before a fork reports that it never arrived.
 const FORK_SHELL_MS: i64 = 5_000;
 const FORK_LOST: &str = "The fork was created, but its thread data did not reach this client. Reconnect and try opening it from the sidebar.";
-const BOOTSTRAP_PROMPT: &str =
+pub(crate) const BOOTSTRAP_PROMPT: &str =
     "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
 
 /// A prompt waiting on the "Edit from here?" dialog.
