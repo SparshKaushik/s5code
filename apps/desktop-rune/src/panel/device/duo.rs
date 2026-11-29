@@ -16,6 +16,19 @@ const PINCH_IDLE_MS: f64 = 160.;
 /// How long after a display activates a black feed frame counts as the native shutdown blank.
 const SHUTDOWN_BLANK_MS: f64 = 1500.;
 
+/// Web `startDuoVideo`'s feeds for a Duo readout: one elected feed (None) where the device hands
+/// off between its displays, else each display's fixed feed.
+pub fn feeds(screen: &Screen) -> Vec<Option<u32>> {
+    if screen.supports_physical { vec![None] } else { vec![Some(1), Some(3)] }
+}
+
+/// Whether the feeds `running` (the elected one opened on display `elected`) must reopen for
+/// readout `next`: the plan changed, or a handoff elected another surface, whose description
+/// the open decoder lacks.
+pub fn reopens(running: &[Option<u32>], elected: Option<u32>, next: &Screen) -> bool {
+    running != feeds(next).as_slice() || (next.supports_physical && elected.is_some() && elected != next.screen_id)
+}
+
 /// Web `duoFrameMatches`: a feed frame of `(w, h)` has the shape of the display `screen` shows.
 pub fn frame_matches((w, h): (u32, u32), screen: Option<(f64, f64)>) -> bool {
     let Some((width, height)) = screen else { return true };
@@ -263,6 +276,8 @@ pub struct DuoView {
     pinch: Option<Option<f64>>,
     /// The angle a pinch has reached, from the reported one it began at.
     pinch_angle: f32,
+    /// Web `setHingePreview`: the angle of a hinge command the device hasn't answered.
+    preview_angle: Option<f32>,
     /// Web `duoDisplayKey` of the display shown, when it activated, and whether a frame of it
     /// has arrived; touches wait for one.
     display: String,
@@ -340,7 +355,7 @@ impl DuoView {
             self.physical_pose = pose_name(next.hinge_pose.as_deref()).unwrap_or(if cover { "closed" } else { "open" });
             self.presentation_angle = after;
         }
-        if !self.pinching() || changed_pose { self.target = after; }
+        if !self.pinching() || changed_pose { self.target = self.preview_angle.unwrap_or(after); }
         if !(first || changed_pose || landed_fold || (rotated && !owned_rotation && !owned_handoff && !folding)) {
             // A sensor rotation can hand the view to the other display: face it, without asking
             // for another rotation.
@@ -477,6 +492,7 @@ impl DuoView {
 
     pub fn accepts_touch(&self) -> bool {
         self.ready
+            && self.preview_angle.is_none()
             && !self.moving()
             && self.pivot_goal.is_none_or(|(_, _, target)| self.pivot == target)
             && !self.pinching()
@@ -536,8 +552,29 @@ impl DuoView {
 
     pub fn end_pinch(&mut self) {
         if self.pinch.take().is_some() && let Some(screen) = &self.seen {
-            self.target = reported_angle(screen);
+            self.target = self.preview_angle.unwrap_or_else(|| reported_angle(screen));
         }
+    }
+
+    /// Web `setHingePreview` with the angle of the hinge command pending, if any: the hinge eases
+    /// to it and the screen takes no touch until the device answers. A pinch keeps its own angle
+    /// and its anchor, and lands on the pending one when it ends. Some(whether to hold the view)
+    /// when the preview changed.
+    pub fn preview(&mut self, next: Option<f32>) -> Option<bool> {
+        let next = next.filter(|a| (0. ..=180.).contains(a));
+        if next == self.preview_angle {
+            return None;
+        }
+        self.preview_angle = next;
+        if self.pinching() {
+            return None;
+        }
+        if next.is_some() {
+            self.hinge_leaf = None;
+        }
+        self.target = next.unwrap_or_else(|| self.seen.as_ref().map_or(self.target, reported_angle));
+        self.touch = None;
+        Some(next.is_some())
     }
 
     pub fn pinch(&mut self, log_scale: f32, now: f64) -> Option<(f32, Quat)> {
@@ -662,6 +699,39 @@ mod tests {
         assert!(view.angle < 45., "still easing open from the pinched-shut hinge");
         view.begin_pinch(&screen(3, 45., None, "portrait"), 150., true);
         assert_eq!(view.pinch(0.25, 160.).unwrap().0, 75.);
+    }
+
+    #[test]
+    fn a_pending_hinge_command_previews_its_angle_until_the_device_answers() {
+        let mut view = DuoView { ready: true, ..DuoView::default() };
+        let laptop = screen(3, 110., Some("laptop"), "landscape_left");
+        view.screen(&laptop, motion::IDENTITY, &none);
+        assert_eq!(view.preview(Some(40.)), Some(true), "a new preview holds the view");
+        assert!(view.moving() && view.target == 40. && !view.accepts_touch());
+        assert_eq!(view.preview(Some(40.)), None);
+        // A readout before the answer keeps easing to the requested angle.
+        view.screen(&screen(3, 100., None, "landscape_left"), motion::IDENTITY, &none);
+        assert_eq!(view.target, 40.);
+        assert_eq!(view.preview(None), Some(false), "the answer lets go of the view");
+        assert_eq!(view.target, 100., "and the hinge goes to the device's angle");
+        view.angle = 100.;
+        assert!(view.accepts_touch());
+        // A pinch's own commands don't preview over it, and its end lands on the pending angle.
+        view.begin_pinch(&screen(3, 100., None, "landscape_left"), 0., true);
+        view.pinch(-0.25, 10.);
+        assert_eq!(view.preview(Some(70.)), None);
+        assert_eq!(view.target, 70., "the pinch keeps its angle");
+        view.end_pinch();
+        assert!(view.target == 70. && view.hinge_leaf.is_some(), "landing on the pending angle with the anchor kept");
+        for (supports_physical, id, plan) in [(true, 3, vec![None]), (false, 3, vec![Some(1), Some(3)])] {
+            assert_eq!(feeds(&Screen { supports_physical, ..screen(id, 180., None, "portrait") }), plan);
+        }
+        let physical = |id| Screen { supports_physical: true, ..screen(id, 180., None, "portrait") };
+        assert!(!reopens(&[None], None, &physical(3)), "the first readout keeps the feed already open");
+        assert!(!reopens(&[None], Some(3), &physical(3)));
+        assert!(reopens(&[None], Some(3), &physical(1)), "a handoff reopens the elected feed");
+        let fixed = Screen { supports_physical: false, ..screen(1, 0., None, "portrait") };
+        assert!(reopens(&[None], None, &fixed) && !reopens(&[Some(1), Some(3)], Some(3), &fixed), "fixed feeds open once and stay");
     }
 
     #[test]

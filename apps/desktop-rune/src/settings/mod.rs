@@ -1639,6 +1639,26 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
             json!([{"id": "dev", "name": "Dev", "command": "bun dev", "icon": "play"}]);
         s.ui.settings.project = Some(id);
     }),
+    ("settings-projects-import-scripts", |s| {
+        scene(s, "projects");
+        let Some(project) = s.state().projects.iter().find(|p| !crate::data::s(p, "workspaceRoot").is_empty()).cloned() else { return };
+        let id = crate::data::s(&project, "id").to_owned();
+        crate::chat::details::scripts::scene_file(
+            s,
+            &project,
+            vec![
+                json!({"name": "Lint", "command": "bun lint", "icon": "lint"}),
+                json!({"name": "Test", "command": "bun run test", "icon": "test"}),
+            ],
+        );
+        crate::chat::details::scripts::toggle_imports(s, &id);
+        s.ui.settings.project = Some(id);
+        s.ui.settings.scene_bottom = true;
+    }),
+    ("settings-providers-device-unavailable", |s| {
+        scene(s, "providers");
+        s.ui.settings.machine = Some("removed-machine".into());
+    }),
     ("settings-providers-add-wizard", |s| {
         scene(s, "providers");
         add_provider::open(s);

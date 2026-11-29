@@ -603,6 +603,12 @@ pub fn scene_locked(s: &mut App) {
     super::set_session(s, Some(Ok(serde_json::json!({"authenticated": true, "scopes": ["orchestration:read", "terminal:operate"], "auth": {"serverUpdateScope": "environment:maintain"}}))));
 }
 
+/// Scene: the project's `t3.json` as if read, so Settings > Projects offers its scripts.
+pub fn scene_file(s: &mut App, project: &Value, file: Vec<Value>) {
+    let key = (crate::env::of(s, project), data::s(project, "workspaceRoot").to_owned());
+    s.ui.chat.details.scripts.files.insert(key, Some(file));
+}
+
 /// Writes the project's next script list, then its keybinding changes (`persistProjectScripts`).
 fn persist(s: &mut App, next: Vec<Value>, command: String, keybinding: Option<Option<String>>, deleted: Option<String>) {
     let Some(project) = project(s) else { return };
@@ -912,7 +918,9 @@ fn import_menu(s: &App, t: &T, out: &mut Vec<El>) {
     if !matches!(&s.route, crate::Route::Settings(_)) {
         return;
     }
-    let note = text("Add actions declared by this checkout without editing them first.").font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w(240.0).px(8.0).pb(8.0);
+    let note = col().w(240.0).px(8.0).pb(8.0).child(
+        text("Add actions declared by this checkout without editing them first.").font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full(),
+    );
     let mut menu = kit::Menu::new("project-import-scripts-menu")
         .anchor(IMPORT_ANCHOR)
         .placement(kit::Placement::BottomEnd)
