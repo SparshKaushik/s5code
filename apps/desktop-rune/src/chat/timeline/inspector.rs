@@ -569,26 +569,33 @@ pub fn view(app: &App, item: &Value, t: &T) -> Option<El> {
     Some(rune::memo(format!("inspector-{id}"), version, || {
         let mut out = col().w_full().gap(8.0).pl(28.0).pr(4.0).pb(4.0);
         let mut stream = stream;
+        // Web keeps the image strip 6px above what follows it, closer than the other sections.
+        let mut strip: Option<El> = None;
         for (index, section) in sections.into_iter().enumerate() {
             let command = matches!(section, Section::Code("Command", _));
-            out = out.child(match section {
+            let shown = match section {
                 Section::Code(label, body) => code(app, format!("inspect-{id}-{index}"), label, body, t),
                 Section::Note(line) => text(line).font(theme::TEXT_XS).color(t.c.muted_foreground).selectable(true).wrap_anywhere(),
                 Section::Error(line) => text(line).font(theme::TEXT_XS).color(t.c.destructive),
-                Section::Images(resources) => col()
-                    .w_full()
-                    .gap(6.0)
-                    .children(resources.iter().enumerate().map(|(i, resource)| super::media::tool_image(app, &gallery[i], resource, &gallery, t))),
+                Section::Images(resources) => {
+                    strip = Some(col().w_full().gap(6.0).children(resources.iter().enumerate().map(|(i, resource)| super::media::tool_image(app, &gallery[i], resource, &gallery, t))));
+                    continue;
+                }
                 Section::Answer(question, answer) => col()
                     .w_full()
                     .gap(4.0)
                     .children((!question.is_empty()).then(|| text(question).font(theme::TEXT_SM).color(t.c.muted_foreground).selectable(true).wrap()))
                     .children((!answer.is_empty()).then(|| text(answer).font(theme::TEXT_SM).color(t.c.muted_foreground).selectable(true).wrap().pl(12.0))),
+            };
+            out = out.child(match strip.take() {
+                Some(images) => col().w_full().gap(6.0).child(images).child(shown),
+                None => shown,
             });
             if command && let Some(st) = stream.take() {
                 out = out.child(stream_view(app, id, st, t));
             }
         }
+        out = out.children(strip);
         if let Some(st) = stream {
             out = out.child(stream_view(app, id, st, t));
         }
