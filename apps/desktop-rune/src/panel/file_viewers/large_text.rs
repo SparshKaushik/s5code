@@ -118,15 +118,11 @@ impl LargeText {
         rendered.then(|| self.table.as_ref().map(|(separator, index)| (*separator as char, index))).flatten()
     }
 
-    pub(super) fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
+    fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
         let Some(line) = line else { return };
         if let Some((_, index)) = self.display_table(rendered) {
             let row = line.saturating_sub(1).min(index.count().saturating_sub(1));
-            if row == 0 {
-                tx.scroll_to_y(TABLE_SCROLL, 0.0);
-            } else {
-                tx.scroll_center_in_instant(TABLE_SCROLL, row_id(row - 1));
-            }
+            tx.scroll_to_y(TABLE_SCROLL, row.saturating_sub(3) as f32 * TABLE_ROW_HEIGHT);
         } else if self.lines.count() != 0 {
             let row = line.saturating_sub(1).min(self.lines.count() - 1);
             tx.scroll_center_in_instant(SCROLL, row_id(row));
@@ -176,10 +172,24 @@ impl LargeText {
                 .on_press_tx(super::super::files::copy_contents).help("Copy contents"))
             .child(kit::icon_button(&icons::DOWNLOAD, "Save file").variant("ghost").size("icon-xs").build(t)
                 .on_press_tx(super::super::files::save_as).help("Save file"));
-        col().grow(1.0).min_h(0.0).min_w(0.0)
+        let view = col().grow(1.0).min_h(0.0).min_w(0.0)
             .child(full).child(super::divider(t))
             .child(bar(t).child(note(summary, t)).role("status")).child(super::divider(t))
-            .child(content)
+            .child(content);
+        if !app.ui.panel.files.reveal || super::on_attachment(app) {
+            return view;
+        }
+        // An initial jump can precede Rune's virtual track measurement.
+        view.on_layout_tx(move |app: &mut App, [_, _, w, h], tx| {
+            if w > 0. && h > 0. && app.ui.panel.files.reveal && super::super::files_showing(app)
+                && let Some(super::Content::Large(file)) = super::active(app)
+            {
+                file.reveal(app.ui.panel.files.line, rendered, tx);
+                app.ui.panel.files.reveal = false;
+            } else {
+                tx.live_only();
+            }
+        })
     }
 
     fn table_row(&self, separator: char, index: &Index, i: usize, selected: bool, t: &T) -> El {
@@ -232,9 +242,15 @@ mod tests {
             let mut app = App::new();
             let scene = super::super::SCENES.iter().find(|(scene, _)| *scene == name).unwrap().1;
             scene(&mut app);
-            let mut runtime = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::new(true, 1.));
-            runtime.update(|app, tx| { crate::panel::poll(app, tx); });
+            let size = (1440., 900.);
+            let spec = rune::AppSpec {
+                poll: Some(|app, _, tx| crate::panel::poll(app, tx)),
+                ..rune::AppSpec::new("CSV preview", size, App::new, crate::view)
+            };
+            let mut runtime = rune::App::new(spec).init(move || app)
+                .headless_runtime(size, rune::Env::new(true, 1.));
             runtime.frame(0.);
+            runtime.frame(0.016);
             runtime
         };
         let header = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
@@ -254,5 +270,11 @@ mod tests {
         assert!((after.rect[1] - before.rect[1]).abs() < 0.5);
         assert!(after.scrolled[0] > 0.);
         assert_eq!(target(&runtime).scrolled[0], after.scrolled[0]);
+        runtime.update(|app, _| crate::panel::open_file_at(app, "data/builds.csv".into(), Some(1502)));
+        runtime.frame(0.016);
+        runtime.frame(0.016);
+        assert!(runtime.elements().into_iter().any(|element| {
+            element.key.as_deref() == Some("full-file-row-1500") && element.rect[1] < 900.
+        }), "a second jump on a mounted table also lands");
     }
 }

@@ -131,6 +131,10 @@ impl Viewer {
     pub(super) fn loading_full_text(&self) -> bool {
         matches!(self.mode, Mode::Large(_)) && self.content.is_none()
     }
+
+    pub(super) fn reveals_after_layout(&self) -> bool {
+        self.loading_full_text() || matches!(self.content, Some(Ok(Content::Large(_))))
+    }
 }
 
 fn on_attachment(app: &App) -> bool {
@@ -166,13 +170,6 @@ pub(super) fn full_text(app: &App) -> Option<&str> {
         Some(Content::Large(file)) => Some(file.contents()),
         _ => None,
     }
-}
-
-/// Scrolls the open file to its marked line, in the full-text viewer when one is showing.
-pub(super) fn reveal(app: &App, tx: &mut Tx) -> bool {
-    let Some(Content::Large(file)) = active(app) else { return false };
-    file.reveal(app.ui.panel.files.line, super::files::rendered_on(&app.ui.panel.files), tx);
-    true
 }
 
 pub(super) fn overlays(app: &App, t: &T, layers: &mut Vec<El>) {

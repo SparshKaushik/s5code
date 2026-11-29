@@ -826,15 +826,13 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     let ui = &app.ui.panel.files;
     if ui.reveal && ui.reading.is_none() && super::files_showing(app)
-        && !ui.viewer.as_ref().is_some_and(Viewer::loading_full_text)
+        && !ui.viewer.as_ref().is_some_and(Viewer::reveals_after_layout)
     {
-        if !viewers::reveal(app, tx) {
-            if let Some((table, line)) = ui.table.as_ref().zip(ui.line).filter(|_| rendered_on(ui)) {
-                fp::reveal_table(table, line, tx);
-            } else {
-                tx.instant();
-                tx.scroll_center("file-line");
-            }
+        if let Some((table, line)) = ui.table.as_ref().zip(ui.line).filter(|_| rendered_on(ui)) {
+            fp::reveal_table(table, line, tx);
+        } else {
+            tx.instant();
+            tx.scroll_center("file-line");
         }
         app.ui.panel.files.reveal = false;
         changed = true;
