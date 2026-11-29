@@ -81,7 +81,7 @@ def main(out_path):
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
          "--filter-platform", host_triple()],
-        check=True, capture_output=True, text=True).stdout)
+        check=True, capture_output=True, encoding="utf-8").stdout)
     packages = {p["id"]: p for p in metadata["packages"]}
     members = set(metadata["workspace_members"])
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
