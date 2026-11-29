@@ -816,6 +816,7 @@ fn scene_3d(app: &App) -> Option<viewport::Scene> {
     Some(viewport::Scene {
         model: model.clone(), world, layout, pixels: stream.pixels.clone(), parts, bounds, panel,
         eye, started: stream.started, screen_size: screen.map(|screen| (screen.width, screen.height)),
+        activating: panel != 0 && stream.duo.activating(now_ms()),
     })
 }
 
@@ -986,6 +987,20 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
         }
         if let Some(at) = stream.duo.handoff_deadline() {
             tx.wake_after(Duration::from_secs_f64(((at - now_ms()) / 1000.).max(0.)));
+        }
+        stream.duo.activate(&screen, frame_time);
+        let pixels = stream.pixels.clone();
+        pixels.read(|w, h, _, rgba| stream.duo.frame_arrived((w, h), rgba, frame_time));
+        if let Some(at) = stream.duo.activation_deadline(frame_time) {
+            tx.wake_after(Duration::from_secs_f64(((at - frame_time) / 1000.).max(0.)));
+        }
+        let error = stream.input.as_ref().and_then(|input| input.state.lock().unwrap_or_else(|e| e.into_inner()).duo.error.clone());
+        if stream.duo.control_error(error) {
+            stream.duo.end_pinch();
+            let active = duo_snaps(stream, false);
+            if let Some(snap) = stream.duo.reject(&screen, stream.motion.rotation, &active) {
+                stream.motion.set_pose(snap.rotation, frame_time, false);
+            }
         }
         let previous_angle = stream.duo.angle;
         moved |= stream.duo.ease(frame_time);
@@ -2295,25 +2310,35 @@ pub fn keyboard_fixture(app: &mut App) {
 
 /// An iPhone Duo held open in a laptop stand, for scenes.
 pub fn duo_fixture(app: &mut App) {
+    duo_fixture_at(app, 3, 110., Some("laptop"));
+}
+
+/// An iPhone Duo showing display `screen_id` (1 the cover, 3 the inner) with its hinge at `angle`
+/// in stand `pose`, held as that display's framebuffer reads upright, for scenes.
+pub fn duo_fixture_at(app: &mut App, screen_id: u32, angle: f64, pose: Option<&str>) {
+    sync_phone(app);
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
-    stream.pixels = fixture_screen(852, 392);
+    let cover = screen_id == 1;
+    stream.pixels = if cover { fixture_screen(393, 852) } else { fixture_screen(852, 392) };
     let (input, _) = input::Input::channel(false);
     let mut state = input.state.lock().unwrap_or_else(|e| e.into_inner());
     state.admitted = true;
     state.screen = Some(input::Screen {
-        width: 2868.,
-        height: 1320.,
-        orientation: "landscape_left".into(),
-        screen_id: Some(3),
+        width: if cover { 1179. } else { 2868. },
+        height: if cover { 2556. } else { 1320. },
+        orientation: if cover { "portrait" } else { "landscape_left" }.into(),
+        screen_id: Some(screen_id),
         supports_hinge: true,
         supports_physical: true,
-        hinge_angle: Some(110.),
-        hinge_pose: Some("laptop".into()),
+        hinge_angle: Some(angle),
+        hinge_pose: pose.map(Into::into),
     });
     drop(state);
     stream.input = Some(input);
+    let model = stream.phone.as_ref().map(|(_, m)| m.clone()).filter(|m| m.hinge.is_some());
+    let snaps = |panel, angle| model.as_ref().map_or(vec![], |m| duo::snaps(&duo::rest_frames(m, angle, panel), panel));
     if let Some(screen) = screen_state(stream)
-        && let Some((pose, _)) = stream.duo.screen(&screen, motion::IDENTITY, &|_, _| vec![])
+        && let Some((pose, _)) = stream.duo.screen(&screen, motion::IDENTITY, &snaps)
     {
         stream.motion.set_pose(pose, now_ms(), true);
     }
@@ -2326,12 +2351,26 @@ mod tests {
 
     #[test]
     fn the_device_scenes_show_their_device() {
-        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo"] {
+        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo", "panel-device-duo-closed", "panel-device-duo-cover-open", "panel-device-duo-book", "panel-device-duo-open"] {
             let mut s = App::new();
             (super::super::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
             let thread = super::super::context(&s).map(|(id, _)| id).unwrap_or_default();
             let ui = &s.ui.panel.device;
             assert!(!ui.browsing && state(&s).is_some_and(|state| session(state, &thread, ui.selected.as_deref()).is_some()), "{name} shows the list");
+        }
+    }
+
+    #[test]
+    fn a_duo_showing_its_cover_faces_the_cover_at_any_hinge_angle() {
+        for (name, angle) in [("panel-device-duo-closed", 0.), ("panel-device-duo-cover-open", 150.)] {
+            let mut s = App::new();
+            (super::super::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
+            let stream = s.ui.panel.device.stream.as_ref().unwrap();
+            let (_, model) = stream.phone.as_ref().unwrap();
+            assert_eq!(stream.duo.angle, angle);
+            let (_, normal, _) = duo::rest_frames(model, angle, 1)[0];
+            assert!(motion::rotate(normal, stream.motion.rotation)[2] > 0.93, "{name}: the cover faces the camera, turned at most its snap's yaw limit");
+            assert_eq!(stream.duo.rest_face, duo::RestFace::Cover);
         }
     }
 

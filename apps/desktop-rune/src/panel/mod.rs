@@ -1459,6 +1459,11 @@ fn scene(app: &mut App, surface: Option<Surface>) {
         activate(app, surface);
     }
 }
+fn duo_scene(app: &mut App, screen_id: u32, angle: f64, pose: Option<&str>) {
+    scene(app, Some(Surface::Device));
+    device::fixture(app, json!([{"hostId": "local", "deviceId": "duo", "platform": "ios"}]));
+    device::duo_fixture_at(app, screen_id, angle, pose);
+}
 fn browser_scene(app: &mut App, kind: &str) {
     scene(app, None);
     let tab = preview::scene(app, kind);
@@ -1627,6 +1632,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         device::fixture(s, json!([{"hostId": "local", "deviceId": "duo", "platform": "ios"}]));
         device::duo_fixture(s);
     }),
+    ("panel-device-duo-closed", |s| duo_scene(s, 1, 0., None)),
+    ("panel-device-duo-cover-open", |s| duo_scene(s, 1, 150., None)),
+    ("panel-device-duo-book", |s| duo_scene(s, 3, 90., Some("book"))),
+    ("panel-device-duo-open", |s| duo_scene(s, 3, 180., None)),
     ("panel-device-tools", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
