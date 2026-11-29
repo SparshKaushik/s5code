@@ -4144,6 +4144,40 @@ mod tests {
     }
 
     #[test]
+    fn prompt_history_checks_the_rendered_edges_of_soft_wrapped_text() {
+        struct Editor {
+            edit: TextEdit,
+            edge: Option<bool>,
+        }
+        fn view(s: &Editor, _: &mut Cx<Editor>) -> El {
+            text_input(&s.edit, theme::TEXT_SM)
+                .w(60.0)
+                .h(240.0)
+                .on_edit(|s: &mut Editor| &mut s.edit)
+                .on_input_key(|s: &mut Editor, _, tx| {
+                    s.edge = tx.input_at_visual_edge();
+                    true
+                })
+        }
+        let prompt = "One two three four five six seven eight nine ten eleven twelve";
+        for (caret, key, expected) in [
+            (0, Key::Up, true),
+            (0, Key::Down, false),
+            (prompt.len(), Key::Up, false),
+            (prompt.len(), Key::Down, true),
+        ] {
+            let mut edit = TextEdit::new(prompt);
+            edit.set_caret(caret);
+            edit.focused = true;
+            let mut rt = rune::Runtime::new(Editor { edit, edge: None }, view, (80.0, 260.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.key(KeyEvent::from(key));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edge, Some(expected));
+        }
+    }
+
+    #[test]
     fn up_recalls_typed_prompts_newest_first_and_down_returns_to_empty() {
         let messages = json!([
             {"id": "1", "role": "user", "text": "first"},
