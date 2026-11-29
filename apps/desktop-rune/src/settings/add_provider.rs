@@ -1022,17 +1022,16 @@ pub fn dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 step = step.child(note);
             }
             if more_allowed {
-                step = step.child(
-                    row().pt(8.0).child(
-                        kit::Button::new(if w.more { "Show less" } else { "Show more" })
-                            .variant("ghost-muted")
-                            .size("xs")
-                            .icon(if w.more { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
-                            .on_press(|s: &mut App| wizard(s).more ^= true)
-                            .build(t)
-                            .expanded(w.more),
-                    ),
-                );
+                let more = kit::Button::new(if w.more { "Show less" } else { "Show more" })
+                    .variant("ghost-muted")
+                    .size("xs")
+                    .icon(if w.more { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
+                    .build(t)
+                    .expanded(w.more);
+                step = step.child(row().pt(8.0).child(super::controls::activate_on_return(
+                    more,
+                    |s: &mut App| wizard(s).more ^= true,
+                )));
             }
             if w.more && more_allowed {
                 step = step.child(col().w_full().pt(16.0).child(option_grid(s, t, false)));
