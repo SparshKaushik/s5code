@@ -151,7 +151,7 @@ pub struct Ui {
     /// Electron's permission prompt: a clipboard read or an external link, one at a time.
     prompt: Option<Prompt>,
     /// Each origin's clipboard-read answer, kept for the session as Electron keeps it.
-    clipboard_reads: HashMap<String, bool>,
+    clipboard_reads: HashMap<(String, String), bool>,
     /// The page's right-click menu.
     context: Option<Context>,
     /// Chrome starts after a failed start; part of the viewport key so the new worker gets it.
@@ -229,7 +229,9 @@ fn truncate_for_prompt(text: &str) -> String {
 /// A page's clipboard read: the origin's remembered answer, else a prompt, else (while another
 /// prompt is open) refused, as Electron auto-denies a second prompt.
 fn clipboard_read(app: &mut App, tx: &mut Tx, tab: TabId, id: u64, origin: String) {
-    let remembered = app.ui.panel.browser.clipboard_reads.get(&origin).copied();
+    let ui = &mut app.ui.panel.browser;
+    let Some(state) = ui.tabs.get(&tab) else { return };
+    let remembered = ui.clipboard_reads.get(&(state.partition.clone(), origin.clone())).copied();
     match remembered {
         Some(true) => read_for_page(tx, tab, id),
         None if app.ui.panel.browser.prompt.is_none() => app.ui.panel.browser.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { id, origin } }),
@@ -246,7 +248,10 @@ fn answer_prompt(app: &mut App, tx: &mut Tx, allow: bool) {
     let Some(p) = app.ui.panel.browser.prompt.take() else { return };
     match p.ask {
         Ask::ClipboardRead { id, origin } => {
-            app.ui.panel.browser.clipboard_reads.insert(origin, allow);
+            let ui = &mut app.ui.panel.browser;
+            if let Some(state) = ui.tabs.get(&p.tab) {
+                ui.clipboard_reads.insert((state.partition.clone(), origin), allow);
+            }
             if allow {
                 read_for_page(tx, p.tab, id);
             } else {
@@ -4398,6 +4403,25 @@ mod tests {
 
     fn session_tab(app: &App, thread: &str, session: &str) -> Option<TabId> {
         app.ui.panel.browser.tabs.iter().find(|(_, t)| t.session == Some((thread.to_owned(), session.to_owned()))).map(|(id, _)| *id)
+    }
+
+    #[test]
+    fn clipboard_prompt_decisions_are_scoped_to_the_browser_partition() {
+        let mut app = App::new();
+        let first = scene(&mut app, "annotation");
+        let second = scene(&mut app, "annotation");
+        app.ui.panel.browser.tabs.get_mut(&first).unwrap().partition = "profile-a".into();
+        app.ui.panel.browser.tabs.get_mut(&second).unwrap().partition = "profile-b".into();
+        let origin = "https://example.test";
+        let mut tx = Tx::default();
+
+        clipboard_read(&mut app, &mut tx, first, 1, origin.into());
+        assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(first));
+        answer_prompt(&mut app, &mut tx, false);
+        clipboard_read(&mut app, &mut tx, first, 2, origin.into());
+        assert!(app.ui.panel.browser.prompt.is_none());
+        clipboard_read(&mut app, &mut tx, second, 3, origin.into());
+        assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(second));
     }
 
     #[test]
