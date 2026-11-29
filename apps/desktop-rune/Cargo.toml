@@ -62,10 +62,10 @@ incremental = true
 # screen, maximize and frame theme, `Tx::focused_role`/`focused_editable`, `AppSpec::on_wheel` and
 # `Pixels::read`. Every Rune crate in the tree comes from the fork so none mixes the two sources.
 [patch."https://github.com/anomalyco/rune"]
-rune = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-mermaid = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-motion = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-staging = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
-rune-taffy = { git = "https://github.com/SparshKaushik/rune", rev = "669c29841d3a5f45302801a989463f95e6bcc201" }
+rune = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-mermaid = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-motion = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-staging = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
+rune-taffy = { git = "https://github.com/SparshKaushik/rune", rev = "58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8" }
