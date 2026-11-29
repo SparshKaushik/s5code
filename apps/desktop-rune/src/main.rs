@@ -182,6 +182,11 @@ fn poll_host(s: &mut App) -> bool {
         #[cfg(windows)]
         host::Event::WslOffline { generation, error } => {
             if desktop::wsl::runtime::current(generation) {
+                // Electron's "WSL backend couldn't start" box when WSL-only falls back to Windows.
+                if let Some(reason) = error.as_deref().filter(|_| host::wsl_only() || desktop::wsl::saved().only) {
+                    let body = format!("{reason}\n\nUsing the Windows backend so S5 Code stays usable. Fix the distro, then choose the WSL backend again in Settings > Sharing & access.");
+                    shell::palette::toast_error(s, "WSL backend couldn't start", Some(&body));
+                }
                 s.ui.desktop.wsl_error = error;
                 s.ui.desktop.wsl_only_pending = None;
                 env::unregister_wsl(s);

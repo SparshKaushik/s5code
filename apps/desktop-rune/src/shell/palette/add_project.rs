@@ -1013,7 +1013,7 @@ pub fn pick_folder(s: &mut App, tx: &mut Tx) {
                 if let Some((owner, linux)) = unc_to_linux(&path) {
                     if owner.eq_ignore_ascii_case(distro) { add(s, &linux); }
                     else { toast(s, "Failed to add project", Some("Choose a folder in the selected WSL distro.")); }
-                } else if let Some(linux) = drive_to_linux(&path) {
+                } else if let Some(linux) = drive_to_linux(&path, &crate::desktop::wsl::distro_automount_root(distro)) {
                     add(s, &linux);
                 } else {
                     toast(s, "Failed to add project", Some("Could not translate the selected path for WSL."));
