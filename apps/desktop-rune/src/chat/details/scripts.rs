@@ -918,7 +918,9 @@ fn import_menu(s: &App, t: &T, out: &mut Vec<El>) {
     if !matches!(&s.route, crate::Route::Settings(_)) {
         return;
     }
-    let note = text("Add actions declared by this checkout without editing them first.").font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w(240.0).px(8.0).pb(8.0);
+    let note = col().w(240.0).px(8.0).pb(8.0).child(
+        text("Add actions declared by this checkout without editing them first.").font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full(),
+    );
     let mut menu = kit::Menu::new("project-import-scripts-menu")
         .anchor(IMPORT_ANCHOR)
         .placement(kit::Placement::BottomEnd)
