@@ -17,6 +17,7 @@ mod prepare;
 pub mod provider_icons;
 mod search;
 mod stash;
+pub(crate) mod system_banners;
 pub(crate) mod usage_limits;
 
 use std::collections::{HashMap, HashSet};
@@ -98,6 +99,7 @@ impl Default for Draft {
 #[derive(Default)]
 pub struct Ui {
     pub drafts: HashMap<String, Draft>,
+    mention_drop_rect: Option<(String, [f32; 4])>,
     /// Highlighted row in the open @ or / menu.
     pub menu_active: usize,
     /// The trigger token Escape closed, so the menu stays shut until the token changes.
@@ -125,6 +127,11 @@ pub struct Ui {
     editing: Option<(String, String)>,
     /// The queued message's text when its edit began, to tell a changed edit apart.
     editing_original: String,
+    editing_revision: u64,
+    queued_saves: Vec<(u64, u64, String)>,
+    queued_uploads: Vec<(u64, attachments::Upload)>,
+    editing_attachments: Vec<Value>,
+    editing_records: Vec<Value>,
     /// The draft whose send was refused for its length; the message follows the prompt.
     length_error: Option<String>,
     /// Threads launched in the background, which stay closed when their launch lands.
@@ -330,21 +337,31 @@ pub fn editing_run(s: &App) -> Option<&str> {
 }
 
 pub fn edit_queued(s: &mut App, thread: &str, run: &str, text: &str) {
-    s.ui.chat.composer.editing = Some((thread.to_owned(), run.to_owned()));
-    s.ui.chat.composer.editing_original = text.to_owned();
+    let message = s.state().thread_views.get(thread).and_then(|view| {
+        let run = view.projection["runs"].as_array()?.iter().find(|row| row["id"] == run)?;
+        rows_messages(&view.projection).iter().find(|message| message["id"] == run["userMessageId"])
+    });
+    let kept = message.and_then(|m| m["attachments"].as_array()).cloned().unwrap_or_default();
+    let records = message.and_then(|m| m["context"]["records"].as_array()).cloned().unwrap_or_default();
+    let text = if text == crate::chat::timeline::actions::BOOTSTRAP_PROMPT { "" } else { text };
+    let composer = &mut s.ui.chat.composer;
+    if let Some((thread, run)) = composer.editing.take() {
+        composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
+    }
+    composer.editing_revision += 1;
+    composer.editing = Some((thread.to_owned(), run.to_owned()));
+    composer.editing_attachments = kept;
+    composer.editing_records = records.clone();
     let d = draft_mut(s);
-    d.edit = TextEdit::new(text);
-    d.edit.set_caret(text.len());
-    d.edit.focused = true;
+    d.edit = TextEdit::new("");
+    append_chips_to(d, text, &records, " ");
+    let original = d.edit.text.clone();
+    s.ui.chat.composer.editing_original = original;
 }
 
 /// Leaves a queued-message edit (recoverQueuedMessageEdit): a changed edit moves into the thread's
 /// draft when that is empty, so nothing typed is lost; otherwise the edit goes.
 pub fn cancel_queued_edit(s: &mut App) {
-    end_queued_edit(s, true);
-}
-
-fn end_queued_edit(s: &mut App, recover: bool) {
     let Some(thread) = s.ui.chat.composer.editing.as_ref().map(|(thread, _)| thread.clone()) else { return };
     if editing_run(s).is_none() {
         return;
@@ -353,14 +370,90 @@ fn end_queued_edit(s: &mut App, recover: bool) {
     let composer = &mut s.ui.chat.composer;
     let edit = composer.drafts.remove(&key);
     composer.editing = None;
+    composer.editing_attachments.clear();
+    composer.editing_records.clear();
     let changed = edit.as_ref().is_some_and(|d| d.edit.text != composer.editing_original || !d.attachments.is_empty());
     let thread_empty = composer.drafts.get(&thread).is_none_or(|d| d.edit.text.trim().is_empty() && d.attachments.is_empty());
-    if let Some(edit) = edit.filter(|_| recover && changed && thread_empty) {
+    if let Some(edit) = edit.filter(|_| changed && thread_empty) {
         let d = composer.drafts.entry(thread).or_default();
         d.edit = edit.edit;
         d.attachments = edit.attachments;
     }
     draft_mut(s).edit.focused = true;
+}
+
+fn finish_queued_save(s: &mut App, revision: u64, thread: &str, result: Result<Value, Value>) {
+    if s.ui.chat.composer.editing_revision != revision || s.ui.chat.composer.editing.is_none() {
+        return;
+    }
+    let error = result.err().map(|error| crate::shell::palette::error_message(&error, "Could not save the edited queued message."));
+    crate::chat::timeline::error_banner::set_local(s, thread, error.as_deref());
+    if error.is_some() {
+        return;
+    }
+    let focus = editing_run(s).is_some();
+    let composer = &mut s.ui.chat.composer;
+    if let Some((thread, run)) = composer.editing.take() {
+        composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
+        composer.editing_attachments.clear();
+        composer.editing_records.clear();
+        if focus {
+            draft_mut(s).edit.focused = true;
+        }
+    }
+}
+
+fn queued_edit_payload(thread: &str, run: &str, text: &str, kept: &[Value], mut records: Vec<Value>) -> Value {
+    records.retain(|record| record["attachmentId"].as_str().is_none_or(|id| kept.iter().any(|a| a["id"] == id)));
+    json!({
+        "type": "queued-run.edit", "commandId": s5_net::uuid(), "threadId": thread,
+        "runId": run, "text": text, "attachments": kept, "context": {"version": 1, "records": records},
+    })
+}
+
+fn save_queued_edit(s: &mut App, thread: String, run: &str) {
+    let Some(draft) = draft(s) else { return };
+    let (text, new_records) = outgoing(draft);
+    let text = text.trim();
+    let composer = &s.ui.chat.composer;
+    let kept = &composer.editing_attachments;
+    let files = &draft.attachments;
+    if text.is_empty() && kept.is_empty() && files.is_empty() {
+        return;
+    }
+    if kept.len() + files.len() > attachments::MAX_ATTACHMENTS {
+        crate::chat::timeline::error_banner::set_local(s, &thread, Some("Too many attachments."));
+        return;
+    }
+    if let Some(error) = prompt_length_message(text) {
+        crate::chat::timeline::error_banner::set_local(s, &thread, Some(&error));
+        return;
+    }
+    let staged = match files.iter().map(|path| attachments::stage_upload(path)).collect::<Result<Vec<_>, _>>() {
+        Ok(staged) => staged,
+        Err(error) => {
+            crate::chat::timeline::error_banner::set_local(s, &thread, Some(&error));
+            return;
+        }
+    };
+    let mut records = composer.editing_records.clone();
+    for record in new_records {
+        records.retain(|existing| existing["contextId"] != record["contextId"]);
+        records.push(record);
+    }
+    let text = if text.is_empty() { crate::chat::timeline::actions::BOOTSTRAP_PROMPT } else { text };
+    let payload = queued_edit_payload(&thread, run, text, kept, records);
+    let Some(net) = s.src.net() else { return };
+    let composer = &mut s.ui.chat.composer;
+    let revision = composer.editing_revision;
+    if staged.is_empty() {
+        let request = net.dispatch(payload);
+        composer.queued_saves.push((request, revision, thread));
+    } else {
+        let outgoing = Outgoing { key: thread.clone(), draft: Value::Null };
+        let upload = attachments::start(net, &thread, "", staged, payload, None, outgoing);
+        composer.queued_uploads.push((revision, upload));
+    }
 }
 
 /// How a message sent now is delivered (resolveComposerDispatchMode): an idle thread starts a
@@ -477,7 +570,8 @@ fn step_history(entries: &[(&str, String)], recalled: Option<(&str, &str)>, curr
     }
 }
 
-fn recall(s: &mut App, backward: bool) -> bool {
+fn recall(s: &mut App, backward: bool, at_edge: bool) -> bool {
+    if !at_edge { return false; }
     let Some(thread) = ctx(s).thread.map(|t| data::s(t, "id").to_owned()) else { return false };
     let has_chips = draft(s).is_some_and(|d| d.contexts.iter().any(|c| d.edit.pills().any(|(_, id)| id == chips::pill_id(c))));
     if editing_run(s).is_some() || has_attachments(s) || has_chips {
@@ -485,14 +579,6 @@ fn recall(s: &mut App, backward: bool) -> bool {
     }
     let key = active_key(s);
     let current = draft(s).map(|d| d.edit.text.clone()).unwrap_or_default();
-    let caret = draft(s).map(|d| d.edit.range());
-    // Only from the caret's edge, so arrows still move through a multi-line prompt.
-    let at_edge = caret.is_none_or(|(start, end)| {
-        if backward { !current[..start].contains('\n') } else { !current[end..].contains('\n') }
-    });
-    if !at_edge {
-        return false;
-    }
     let Some(view) = s.state().thread_views.get(&thread) else { return false };
     let entries = history_entries(rows_messages(&view.projection));
     let recalled = s.ui.chat.composer.recalled.as_ref().filter(|(k, ..)| *k == key).map(|(_, id, text)| (id.as_str(), text.as_str()));
@@ -986,7 +1072,9 @@ fn resume(s: &mut App) {
 pub(crate) fn send_busy(s: &App) -> bool {
     let key = active_key(s);
     let c = &s.ui.chat.composer;
-    c.uploads.iter().any(|u| u.outgoing.key == key) || c.sends.iter().any(|(r, o)| o.key == key && c.launches.iter().any(|(l, _)| l == r))
+    (editing_run(s).is_some() && (c.queued_saves.iter().any(|(_, revision, _)| *revision == c.editing_revision)
+        || c.queued_uploads.iter().any(|(revision, _)| *revision == c.editing_revision)))
+        || c.uploads.iter().any(|u| u.outgoing.key == key) || c.sends.iter().any(|(r, o)| o.key == key && c.launches.iter().any(|(l, _)| l == r))
 }
 
 /// The mode new threads start in (`defaultRuntimeMode`); the footer names any other.
@@ -1117,15 +1205,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         return;
     }
     if let (Some(run), Route::Thread(thread)) = (editing_run(s).map(str::to_owned), route(s)) {
-        let text = draft(s).map(|d| d.edit.text.trim().to_owned()).unwrap_or_default();
-        if text.is_empty() {
-            return;
-        }
-        if let Some(net) = s.src.net() {
-            let request = net.dispatch(json!({"type": "queued-run.edit", "commandId": s5_net::uuid(), "threadId": thread, "runId": run, "text": text}));
-            s.ui.chat.composer.sends.push((request, Outgoing { key: thread, draft: Value::Null }));
-        }
-        end_queued_edit(s, false);
+        save_queued_edit(s, thread, &run);
         return;
     }
     if crate::chat::details::run_on::holds_send(s) || fanout::send(s) {
@@ -1327,9 +1407,6 @@ fn toggle_full_history(s: &mut App) {
 /// raw image data as a temporary PNG, and long text as a text file. Short text, text pasted with
 /// Mod+Shift+V, and a queued-message edit paste as usual.
 fn on_paste(s: &mut App, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
-    if editing_run(s).is_some() {
-        return false;
-    }
     let files: Vec<String> = content.files().iter().map(|p| p.display().to_string()).collect();
     if !files.is_empty() {
         add_files(s, files);
@@ -1389,9 +1466,6 @@ fn fold_paste(s: &mut App, text: &str, as_text: bool) -> bool {
 /// Queues files in the open route's draft; the route's banner says why one was refused. A folder
 /// becomes an @ mention instead, relative to the workspace it sits in.
 pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
-    if editing_run(s).is_some() {
-        return;
-    }
     let key = active_key(s);
     let root = menu::search_root(s);
     let (folders, files): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| std::path::Path::new(p).is_dir());
@@ -1574,6 +1648,37 @@ pub fn poll(s: &mut App) -> bool {
     let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s);
     let Some(net) = s.src.net() else { return false };
     let composer = &mut s.ui.chat.composer;
+    let mut queued_results = Vec::new();
+    composer.queued_saves.retain(|(request, revision, thread)| {
+        let Some(result) = net.take_reply(*request) else { return true };
+        queued_results.push((*revision, thread.clone(), result));
+        false
+    });
+    let mut i = 0;
+    while i < composer.queued_uploads.len() {
+        let (revision, upload) = &mut composer.queued_uploads[i];
+        if *revision != composer.editing_revision || composer.editing.is_none() {
+            composer.queued_uploads.remove(i);
+            continue;
+        }
+        let Some(result) = attachments::advance(net, upload).transpose() else {
+            i += 1;
+            continue;
+        };
+        let (revision, mut upload) = composer.queued_uploads.remove(i);
+        let thread = upload.outgoing.key;
+        match result {
+            Ok(added) => {
+                if let Some(kept) = upload.payload["attachments"].as_array_mut() {
+                    kept.extend(added.as_array().into_iter().flatten().cloned());
+                }
+                let request = net.dispatch(upload.payload);
+                composer.queued_saves.push((request, revision, thread));
+            }
+            Err(error) => queued_results.push((revision, thread, Err(error))),
+        }
+        changed = true;
+    }
     let mut failed = Vec::new();
     let mut i = 0;
     while i < composer.uploads.len() {
@@ -1619,6 +1724,10 @@ pub fn poll(s: &mut App) -> bool {
             (Ok(_), _) => {}
             (Err(e), launch) => failed.push((outgoing, e, launch.map(|_| quiet))),
         }
+        changed = true;
+    }
+    for (revision, thread, result) in queued_results {
+        finish_queued_save(s, revision, &thread, result);
         changed = true;
     }
     for (outgoing, error, background) in failed {
@@ -1828,19 +1937,34 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     if stash::on_key(s, e) {
         return true;
     }
+    let answering = question_editor(s).is_some();
+    let bound = SEND_COMMANDS.into_iter().find(|c| crate::panel::shortcut(s, e, c));
+    if e.key == Key::Tab && e.mods.shift && bound.is_none() {
+        if !answering && let Some(taken) = code_key(s, e) {
+            return taken;
+        }
+        if !answering && list_edit(s, lists::outdent) {
+            return true;
+        }
+        if !supports_plan(s) {
+            return false;
+        }
+        toggle_plan(s);
+        return true;
+    }
     if let Some(m) = menu::open_menu(s).filter(|_| !asking(s)) {
         let count = menu::items(s, &m).len();
         let active = &mut s.ui.chat.composer.menu_active;
         match e.key {
-            Key::Up if count > 0 => {
+            Key::Up if count > 0 && bound.is_none() => {
                 *active = (*active + count - 1) % count;
                 return true;
             }
-            Key::Down if count > 0 => {
+            Key::Down if count > 0 && bound.is_none() => {
                 *active = (*active + 1) % count;
                 return true;
             }
-            Key::Enter | Key::Tab if count > 0 && !e.mods.shift => {
+            Key::Enter | Key::Tab if count > 0 && !e.mods.shift && bound.is_none() => {
                 let i = (*active).min(count - 1);
                 menu::choose(s, &m, i, tx);
                 return true;
@@ -1854,9 +1978,9 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let thread = ctx(s).thread.map(|t| data::s(t, "id").to_owned());
     let plain = !e.mods.shift && !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.logo;
-    let answering = question_editor(s).is_some();
-    // composerSubmissionIntentForKey: the bound send variants, each under its own `when`.
-    let bound = SEND_COMMANDS.into_iter().find(|c| crate::panel::shortcut(s, e, c));
+    if tx.key_repeat() && bound.is_some() {
+        return true;
+    }
     match bound {
         Some("thread.steerQueuedMessage") => {
             if let Some(thread) = thread {
@@ -1867,7 +1991,7 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
         Some("thread.editQueuedMessage") if !answering => {
             return thread.is_some_and(|thread| crate::chat::timeline::queue::edit_latest(s, &thread));
         }
-        Some("composer.sendAlternate" | "composer.sendBackground" | "composer.sendAndNewThread") if !answering && !tx.key_repeat() => {
+        Some("composer.sendAlternate" | "composer.sendBackground" | "composer.sendAndNewThread") if !answering => {
             send_with(s, bound == Some("composer.sendAlternate"), bound != Some("composer.sendAlternate"));
             return true;
         }
@@ -1886,23 +2010,16 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
                 if !list_edit(s, lists::enter) {
                     draft_mut(s).edit.insert("\n");
                 }
-            } else {
+            } else if !tx.key_repeat() {
                 send(s, false);
             }
             true
         }
         // A newline that does not send continues a Markdown list (composerCommandKey).
         Key::Enter if !answering && e.mods.shift && !e.mods.cmd && !e.mods.alt && !e.mods.ctrl => list_edit(s, lists::enter),
-        Key::Up | Key::Down if plain && !answering => recall(s, e.key == Key::Up),
+        Key::Up | Key::Down if plain && !answering => recall(s, e.key == Key::Up, tx.input_at_visual_edge() == Some(true)),
         Key::Escape if editing_run(s).is_some() => {
             cancel_queued_edit(s);
-            true
-        }
-        Key::Tab if e.mods.shift => {
-            let lifted = !answering && list_edit(s, lists::outdent);
-            if !lifted && supports_plan(s) {
-                toggle_plan(s);
-            }
             true
         }
         Key::Tab if plain && !answering => list_edit(s, lists::indent),
@@ -1938,6 +2055,9 @@ fn rich_text(s: &App) -> bool {
 fn list_edit(s: &mut App, edit: fn(&str, usize, usize, &[std::ops::Range<usize>]) -> Option<lists::Edit>) -> bool {
     let d = draft_mut(s);
     let (start, end) = d.edit.range();
+    if start != end {
+        return false;
+    }
     let pills: Vec<std::ops::Range<usize>> = d.edit.pills().map(|(range, _)| range).collect();
     let Some(edit) = edit(&d.edit.text, start, end, &pills) else { return false };
     for (from, to, with) in edit.changes.iter().rev() {
@@ -2108,9 +2228,16 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
     let dropped = drawing(s);
     // The capture fly-in lands on the main composer, not a side chat's.
     let main = !side(s);
+    let drop_key = active_key(s);
     let window = crate::desktop::capture::window_size(cx);
     let mut body = col()
         .key(keyed(s, "composer"))
+        .on_drawn_layout_tx(move |s: &mut App, rect, tx| {
+            if main {
+                s.ui.chat.composer.mention_drop_rect = Some((drop_key.clone(), rect));
+            }
+            tx.live_only();
+        })
         .on_screen_layout(move |s: &mut App, rect: [f32; 4]| {
             if main {
                 crate::desktop::capture::note_composer(s, rect, window);
@@ -2122,6 +2249,22 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
         .w_full().radius(radius::XL2).fill(composer_fill(t)).border(1.0, composer_outline(t)).padding(1.0).pb(11.0);
     if !t.dark {
         body = body.shadow(1.0, 2.0, Color::BLACK.alpha(0.05));
+    }
+    if editing_run(s).is_some() && !s.ui.chat.composer.editing_attachments.is_empty() {
+        let mut chips = row().w_full().flex_wrap().gap(6.0).px(16.0).pt(12.0);
+        for attachment in &s.ui.chat.composer.editing_attachments {
+            let id = data::s(attachment, "id").to_owned();
+            let name = data::s(attachment, "name");
+            chips = chips.child(row().center_y().gap(6.0)
+                .child(text(name).font(theme::TEXT_XS))
+                .child(icon_button(t, &icons::X, &format!("Remove {name}"), false, t.c.muted_foreground)
+                    .on_press(act(s, move |s: &mut App| {
+                        if !send_busy(s) {
+                            s.ui.chat.composer.editing_attachments.retain(|a| a["id"] != id);
+                        }
+                    }))));
+        }
+        body = body.child(chips);
     }
     if !d.attachments.is_empty() {
         body = body.child(attachment_chips(s, t, &d.attachments));
@@ -2171,6 +2314,7 @@ pub fn overlays(s: &App, cx: &mut Cx<App>, t: &T) -> Vec<El> {
     let mut layers = if side_owner(s).is_some() { Vec::new() } else { overlay_layers(s, cx, t) };
     layers.extend(chips::citation_popover(s, t));
     usage_limits::overlay(s, t, &mut layers);
+    system_banners::overlays(s, t, &mut layers);
     layers
 }
 
@@ -2538,7 +2682,9 @@ fn primary_action(s: &App, t: &T) -> El {
             return action;
         }
     }
-    let sendable = !rewinding(s) && crate::add_to_machine::send_block(s).is_none() && draft(s).is_some_and(|d| !d.edit.text.trim().is_empty() || !d.attachments.is_empty());
+    let has_kept = editing_run(s).is_some() && !s.ui.chat.composer.editing_attachments.is_empty();
+    let sendable = !rewinding(s) && crate::add_to_machine::send_block(s).is_none()
+        && (has_kept || draft(s).is_some_and(|d| !d.edit.text.trim().is_empty() || !d.attachments.is_empty()));
     if running(s) && !sendable && editing_run(s).is_none() {
         return stop_button(s, t, 32.0);
     }
@@ -2726,9 +2872,9 @@ fn image_tile(s: &App, t: &T, i: usize, path: &str, name: &str) -> El {
 /// Picked files join the draft of the composer that asked (`at`, a side chat's or the route's).
 fn attach(tx: &mut Tx, at: Option<String>) {
     let options = rune::FileDialogOptions { title: "Attach files".into(), ..Default::default() };
-    tx.open_file(options, move |s: &mut App, picked: rune::FileDialogResult, _| {
-        if let Ok(Some(path)) = picked {
-            acting(s, at, |s| add_files(s, [path.display().to_string()]));
+    tx.open_files(options, move |s: &mut App, picked, _| {
+        if let Ok(paths) = picked && !paths.is_empty() {
+            acting(s, at, |s| add_files(s, paths.into_iter().map(|path| path.display().to_string())));
         }
     });
 }
@@ -2814,6 +2960,22 @@ pub fn drop_files(s: &mut App, files: &[std::path::PathBuf]) {
     acting(s, None, |s| add_files(s, files.iter().map(|p| p.display().to_string())));
 }
 
+pub(crate) fn drop_file_mention(s: &mut App, link: &str, [x, y]: [f32; 2]) -> bool {
+    acting(s, None, |s| {
+        if !matches!(route(s), Route::Thread(_) | Route::Home { .. })
+            || question_editor(s).is_some() || project_required(s)
+        {
+            return false;
+        }
+        let Some((key, [left, top, width, height])) = s.ui.chat.composer.mention_drop_rect.as_ref() else { return false };
+        if key != &active_key(s) || x < *left || y < *top || x >= left + width || y >= top + height {
+            return false;
+        }
+        append_with_chips(s, &format!("{link} "), &[], " ");
+        true
+    })
+}
+
 /// insertTextAtEnd: text typed or pasted while nothing had focus lands at the end of the
 /// route's prompt, which takes the caret. False when the prompt cannot take it.
 pub fn insert_at_end(s: &mut App, text: &str) -> bool {
@@ -2865,6 +3027,35 @@ fn pending_attachments(s: &App, contexts: &[Value]) -> Value {
 /// file links become mentions and context links chips, with the `records` they were sent with.
 pub fn append_with_chips(s: &mut App, text: &str, records: &[Value], gap: &str) {
     append_chips_to(draft_mut(s), text, records, gap);
+}
+
+pub(crate) fn menu_editor(s: &App) -> Option<&TextEdit> {
+    if question_editor(s).is_some() {
+        return None;
+    }
+    s.ui.chat.composer.drafts.values().find(|draft| draft.edit.focused).map(|draft| &draft.edit)
+}
+
+pub(crate) fn menu_edit(s: &mut App, apply: impl FnOnce(&mut TextEdit)) {
+    if menu_editor(s).is_none() {
+        return;
+    }
+    let Some((key, draft)) = s.ui.chat.composer.drafts.iter_mut().find(|(_, draft)| draft.edit.focused) else { return };
+    if draft.edit.is_secure() {
+        return;
+    }
+    let previous = draft.edit.text.clone();
+    apply(&mut draft.edit);
+    if previous != draft.edit.text {
+        let target = key.clone();
+        let main = draft_key(s, s.frame_route());
+        acting(s, (target != main).then_some(target), |s| {
+            typed(s);
+            s.ui.chat.composer.menu_active = 0;
+            s.ui.chat.composer.stash.open = false;
+            menu::refresh(s);
+        });
+    }
 }
 
 /// Attachments queued in draft `key`.
@@ -3092,6 +3283,10 @@ fn cold_claude_scene(s: &mut App) {
 
 /// Scenes for the composer, topbar, home and details card.
 pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("composer-auto-update-available", system_banners::scene_available),
+    ("composer-auto-update-running", system_banners::scene_running),
+    ("composer-auto-update-failed", system_banners::scene_failed),
+    ("composer-auto-update-machines", system_banners::scene_machines),
     ("home-empty", on_home),
     ("home-typed", |s| {
         on_home(s);
@@ -3564,6 +3759,55 @@ mod tests {
     }
 
     #[test]
+    fn queued_attachment_removal_prunes_only_records_that_lost_their_file() {
+        let p = queued_edit_payload("thread", "run", "prompt", &[json!({"id": "kept"})], vec![
+            json!({"contextId": "one", "attachmentId": "removed"}),
+            json!({"contextId": "two", "attachmentId": "kept"}),
+            json!({"contextId": "three"}),
+        ]);
+        assert_eq!(p["attachments"], json!([{"id": "kept"}]));
+        assert_eq!(p["context"]["records"], json!([{"contextId": "two", "attachmentId": "kept"}, {"contextId": "three"}]));
+    }
+
+    #[test]
+    fn a_files_tree_drop_requires_the_current_composer_and_inserts_a_mention() {
+        let mut s = App::new();
+        on_replay_showcase(&mut s);
+        let key = active_key(&s);
+        set_text(&mut s, "Look at");
+        s.ui.chat.composer.mention_drop_rect = Some(("older-draft".into(), [20.0, 30.0, 100.0, 100.0]));
+        let link = "[app.ts](src/app.ts)";
+        assert!(!drop_file_mention(&mut s, link, [30.0, 40.0]));
+        s.ui.chat.composer.mention_drop_rect = Some((key, [20.0, 30.0, 100.0, 100.0]));
+        assert!(!drop_file_mention(&mut s, link, [10.0, 40.0]));
+        assert!(drop_file_mention(&mut s, link, [30.0, 40.0]));
+        let d = draft(&s).unwrap();
+        assert_eq!(d.edit.text, "Look at app.ts ");
+        assert_eq!(d.edit.pills().next().unwrap().1, "src/app.ts");
+    }
+
+    #[test]
+    fn a_queued_save_retains_rejected_text_and_ignores_an_older_success() {
+        let mut s = App::new();
+        let thread = data::s(&s.state().threads[0], "id").to_owned();
+        s.navigate(Route::Thread(thread.clone()));
+        edit_queued(&mut s, &thread, "run-1", "original");
+        set_text(&mut s, "changed");
+        let revision = s.ui.chat.composer.editing_revision;
+        finish_queued_save(&mut s, revision, &thread, Err(json!({"message": "rejected"})));
+        assert_eq!(editing_run(&s), Some("run-1"));
+        assert_eq!(draft(&s).unwrap().edit.text, "changed");
+
+        edit_queued(&mut s, &thread, "run-1", "new edit");
+        finish_queued_save(&mut s, revision, &thread, Ok(Value::Null));
+        assert_eq!(draft(&s).unwrap().edit.text, "new edit");
+        let current = s.ui.chat.composer.editing_revision;
+        finish_queued_save(&mut s, current, &thread, Ok(Value::Null));
+        assert_eq!(editing_run(&s), None);
+        assert!(!s.ui.chat.composer.drafts.keys().any(|key| key.starts_with("queued-edit:")));
+    }
+
+    #[test]
     fn a_side_chat_composer_writes_into_its_own_thread_and_keys_apart() {
         let mut s = App::new();
         let ids: Vec<String> = s.state().threads.iter().take(2).map(|t| data::s(t, "id").to_owned()).collect();
@@ -3889,6 +4133,18 @@ mod tests {
         assert_eq!(resolved(&s, false), Some("composer.sendAlternate"), "FAILED: a running turn flips steer and queue");
         draft_mut(&mut s).edit.focused = false;
         assert_eq!(resolved(&s, false), None, "FAILED: the prompt must have the keys");
+
+        s.navigate(Route::Home { project_id: Some(s.state().projects[0]["id"].as_str().unwrap().to_owned()) });
+        set_text(&mut s, "/model");
+        draft_mut(&mut s).edit.focused = true;
+        let menu = menu::open_menu(&s).expect("slash suggestion");
+        assert!(!menu::items(&s, &menu).is_empty());
+        let mut e = KeyEvent::from(Key::Enter);
+        e.mods.cmd = true;
+        e.mods.ctrl = !cfg!(target_os = "macos");
+        assert!(on_key(&mut s, &e, &mut Tx::default()));
+        assert_eq!(s.ui.chat.composer.background.len(), 1);
+        assert!(!s.ui.chat.composer.picker.open);
     }
 
     #[test]
@@ -3914,6 +4170,40 @@ mod tests {
         assert_eq!(dispatch_mode(true, true, "queue", false), "queue");
         assert_eq!(dispatch_mode(true, true, "queue", true), "steer");
         assert_eq!(dispatch_mode(true, false, "steer", true), "queue");
+    }
+
+    #[test]
+    fn prompt_history_checks_the_rendered_edges_of_soft_wrapped_text() {
+        struct Editor {
+            edit: TextEdit,
+            edge: Option<bool>,
+        }
+        fn view(s: &Editor, _: &mut Cx<Editor>) -> El {
+            text_input(&s.edit, theme::TEXT_SM)
+                .w(60.0)
+                .h(240.0)
+                .on_edit(|s: &mut Editor| &mut s.edit)
+                .on_input_key(|s: &mut Editor, _, tx| {
+                    s.edge = tx.input_at_visual_edge();
+                    true
+                })
+        }
+        let prompt = "One two three four five six seven eight nine ten eleven twelve";
+        for (caret, key, expected) in [
+            (0, Key::Up, true),
+            (0, Key::Down, false),
+            (prompt.len(), Key::Up, false),
+            (prompt.len(), Key::Down, true),
+        ] {
+            let mut edit = TextEdit::new(prompt);
+            edit.set_caret(caret);
+            edit.focused = true;
+            let mut rt = rune::Runtime::new(Editor { edit, edge: None }, view, (80.0, 260.0), rune::Env::new(true, 1.0));
+            rt.frame(0.0);
+            rt.key(KeyEvent::from(key));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edge, Some(expected));
+        }
     }
 
     #[test]
@@ -4071,5 +4361,13 @@ mod tests {
         assert_eq!(draft(&s).unwrap().edit.text, "- one\n  - ");
         set_text(&mut s, "plain");
         assert!(!list_edit(&mut s, lists::enter));
+        s.client_settings.values.insert("planModeEnabled".into(), json!(false));
+        let mut shift_tab = KeyEvent::from(Key::Tab);
+        shift_tab.mods.shift = true;
+        assert!(!on_key(&mut s, &shift_tab, &mut Tx::default()));
+        set_text(&mut s, "  - one");
+        draft_mut(&mut s).edit.set_selection(0, 7);
+        assert!(!list_edit(&mut s, lists::outdent));
+        assert_eq!(draft(&s).unwrap().edit.text, "  - one");
     }
 }

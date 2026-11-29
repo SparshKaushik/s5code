@@ -116,22 +116,31 @@ impl App {
     }
 
     pub fn navigate(&mut self, route: Route) {
+        self.navigate_in(route, None);
+    }
+
+    pub(crate) fn navigate_in(&mut self, route: Route, environment: Option<&str>) {
+        let changed = route != self.route || environment.is_some_and(|key| key != self.ui.env.active);
         if route.is_modal() && !self.route.is_modal() {
             self.ui.settings.return_route = Some(self.route.clone());
         }
         if matches!(route, Route::Home { .. } | Route::Thread(_)) {
             self.ui.pages.main_route = Some(route.clone());
         }
-        if route != self.route {
+        if changed {
             panel::flush_file(self);
         }
-        env::follow(self, &route);
+        if let Some(key) = environment {
+            env::switch(self, key);
+        } else {
+            env::follow(self, &route);
+        }
         if let Route::Thread(id) = &route
             && let Some(net) = self.src.net()
         {
             net.watch_thread(id);
         }
-        if matches!(route, Route::Home { .. } | Route::Thread(_)) && route != self.route {
+        if matches!(route, Route::Home { .. } | Route::Thread(_)) && changed {
             chat::composer::focus(self, &route);
         }
         self.route = route;
@@ -150,6 +159,8 @@ fn poll_host(s: &mut App) -> bool {
     let Some(event) = s.host.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
     match event {
         host::Event::Ready { url, token } => {
+            #[cfg(windows)]
+            if host::wsl_only() { return true; }
             let waker = s.ui.panel.waker.clone().expect("setup stores the waker");
             s.ui.desktop.server = Some((url.clone(), token.clone()));
             s.ui.desktop.startup_failure = None;
@@ -157,6 +168,24 @@ fn poll_host(s: &mut App) -> bool {
             *env::local_mut(s) = Source::Live(s5_net::Net::connect(&url, &token, move || waker()));
             if s.ui.env.active == env::LOCAL {
                 s.navigate(s.route.clone());
+            }
+        }
+        #[cfg(windows)]
+        host::Event::WslReady { generation, distro, instance_id, url, token, only } => {
+            if desktop::wsl::runtime::current(generation) {
+                s.ui.desktop.wsl_error = None;
+                env::register_wsl(s, instance_id, &distro, &url, &token);
+                s.ui.desktop.wsl_only_pending = only.then_some(generation);
+                if !only { host::set_wsl_only(false); }
+            }
+        }
+        #[cfg(windows)]
+        host::Event::WslOffline { generation, error } => {
+            if desktop::wsl::runtime::current(generation) {
+                s.ui.desktop.wsl_error = error;
+                s.ui.desktop.wsl_only_pending = None;
+                env::unregister_wsl(s);
+                host::set_wsl_only(false);
             }
         }
         // Electron keeps the first failure's details while later attempts retry.
@@ -173,6 +202,10 @@ fn poll_host(s: &mut App) -> bool {
             state.conn = s5_net::Conn::Closed(host::LOCAL_OFF.into());
             state.shell_ready = true;
             *env::local_mut(s) = Source::Fixture(state);
+            #[cfg(windows)]
+            if host::wsl_only() && s.ui.env.active == env::LOCAL {
+                s.navigate(Route::Home { project_id: None });
+            }
         }
         host::Event::Failed(reason) => {
             eprintln!("s5code-rune: {reason}");
@@ -187,6 +220,15 @@ fn poll_host(s: &mut App) -> bool {
 fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let mut changed = poll_host(s);
     changed |= env::drain(s);
+    #[cfg(windows)]
+    if let Some(generation) = s.ui.desktop.wsl_only_pending {
+        if !desktop::wsl::runtime::current(generation) {
+            s.ui.desktop.wsl_only_pending = None;
+        } else if env::wsl_connected(s) {
+            s.ui.desktop.wsl_only_pending = None;
+            host::set_wsl_only(true);
+        }
+    }
     // Before the server update reads the lifecycle events it buffers.
     changed |= shell::lifecycle::poll(s);
     changed |= panel::poll(s, tx);
@@ -206,7 +248,7 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= pages::pr_detail::anchor_header(s, tx);
     changed |= shell::quit::poll(s);
     changed |= chat::details::poll(s);
-    changed |= notify::poll(s, tx);
+    changed |= notify::poll(s);
     changed |= shell::slow_requests::poll(s, tx);
     changed |= shell::sidebar::everything::poll(s, tx);
     changed |= shell::toast::poll(s, tx);
@@ -232,6 +274,9 @@ fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if desktop::menu_key(s, e, tx) {
+        return true;
+    }
     panel::note_key(e, tx);
     // Lone modifiers only drive the pull request rows' Shift actions; the other handlers predate
     // them (the sidebar would hand mod+z back to text fields on the Cmd press alone).
@@ -239,7 +284,8 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
         return shell::sidebar::on_modifier(s, e, tx) | settings::snapshots::on_modifier(s, e) || pages::on_modifier(s, e);
     }
     panel::preview::note_focus(s, tx);
-    shell::quit::on_key(s, e, tx)
+    desktop::developer_tools_key(s, e, tx)
+        || shell::quit::on_key(s, e, tx)
         || search::on_key(s, e, tx)
         || settings::on_key(s, e, tx)
         || pages::on_key(s, e, tx)
@@ -259,13 +305,13 @@ pub fn is_dark(s: &App, cx: &Cx<App>) -> bool {
 fn view(s: &App, cx: &mut Cx<App>) -> El {
     let t: T = settings::apply_theme(s, theme::theme(is_dark(s, cx)));
     let app = shell::view(s, cx, &t);
-    desktop::frame(s, cx, app)
+    desktop::frame(s, cx, app, &t)
 }
 
 /// Every module's scenes, gathered once.
 fn scenes() -> &'static [(&'static str, fn(&mut App))] {
     let all: Vec<(&'static str, fn(&mut App))> =
-        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::composer::SCENES, panel::SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::updates::SCENES].concat();
+        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::composer::SCENES, panel::SCENES, panel::FILE_VIEWER_SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::SCENES, desktop::updates::SCENES].concat();
     Box::leak(all.into_boxed_slice())
 }
 
@@ -277,7 +323,7 @@ pub fn scene_clock(s: &mut App) {
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--check-server") {
+    if std::env::args().nth(1).as_deref() == Some("--check-server") {
         std::process::exit(host::check());
     }
     if let [_, flag, manifest, archive] = std::env::args().collect::<Vec<_>>().as_slice()
@@ -312,6 +358,7 @@ fn main() {
     #[cfg(unix)]
     desktop::signals::install(app.handle());
     app.run();
+    notify::shutdown();
     panel::browser::shutdown();
     host::shutdown();
     env::ssh::shutdown();

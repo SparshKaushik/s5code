@@ -121,6 +121,14 @@ pub(super) fn file_path(path: &str) -> String {
     if trimmed.is_empty() { path.to_owned() } else { trimmed.to_owned() }
 }
 
+pub(super) fn clipboard_path(path: &str, workspace: &str) -> String {
+    let windows = |path: &str| {
+        let path = path.as_bytes();
+        matches!(path, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) || path.starts_with(b"\\\\")
+    };
+    if windows(path) || (!path.starts_with('/') && windows(workspace)) { path.replace('/', "\\") } else { path.to_owned() }
+}
+
 pub(super) fn open(app: &mut App, target: Target) -> usize {
     if matches!(app.src, crate::data::Source::Live(_)) {
         super::switch_thread(app);
@@ -152,6 +160,7 @@ pub(super) fn closed(app: &mut App, id: usize) {
     match target {
         Target::File(path) if files::selected(app) == path => files::back_to_tree(app),
         Target::SideChat(side) => crate::chat::side::close_tab(app, &side),
+        Target::Attachment(id) if app.ui.panel.attachment.as_ref().is_some_and(|(open, _)| *open == id) => super::file_viewers::close_attachment(app),
         _ => {}
     }
 }
@@ -190,12 +199,12 @@ pub(super) fn glyph(app: &App, surface: Surface) -> &'static rune::Icon {
 
 pub(super) fn view(app: &App, cx: &mut Cx<App>, t: &T, id: usize, width: f32, overlays: &mut Vec<El>) -> El {
     match app.ui.panel.tabs.get(id) {
-        Some(Target::File(_)) => files::view(app, t, cx.layout_with("file-editor", |r| r[2])),
+        Some(Target::File(_)) => files::view(app, t, cx.layout_with("file-editor", |r| r[2]), cx.layout_with("file-image-viewport", |r| [r[2], r[3]])),
         Some(Target::Terminal(_)) => drawer::surface(app, t, drawer::Owner::Panel, width - 1.),
         Some(Target::SideChat(side)) => crate::chat::side::panel(app, cx, t, side),
-        Some(Target::Device { .. }) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), overlays),
+        Some(Target::Device { .. }) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), cx.is_reduced_motion(), overlays),
         Some(Target::PullRequest(_)) => crate::pages::pr_detail::view(app, t, overlays),
-        Some(Target::Attachment(id)) => crate::chat::timeline::attachments::panel_view(app, id, t),
+        Some(Target::Attachment(id)) => crate::chat::timeline::attachments::panel_view(app, id, t, super::file_viewers::attachment_view(app, id, t)),
         None => rune::col(),
     }
 }
@@ -287,10 +296,20 @@ pub(super) fn dragged(app: &App, surface: Surface, tab: El) -> El {
     }
 }
 
-pub(super) fn strip(app: &App, tabs: El, width: f32) -> El {
+pub(super) fn strip(app: &App, tabs: El, width: f32, max_scroll: f32) -> El {
     let scroll = app.ui.panel.tabs.scroll.clone();
     let wake = app.ui.panel.waker.clone();
     row().key(STRIP).w(width).min_w(0.).h_full().scroll_x().scroll_edge_fade(24.)
+        .on_wheel(move |s: &mut App, e, tx| {
+            if e.mods.ctrl || e.mods.cmd || max_scroll <= 0. || e.dy.abs() <= e.dx.abs() { return false; }
+            let mut offset = s.ui.panel.tabs.scroll.lock().unwrap_or_else(|error| error.into_inner());
+            let current = offset.clamp(0., max_scroll);
+            let next = (current + e.dy).clamp(0., max_scroll);
+            if next == current { return false; }
+            *offset = next;
+            tx.scroll_to_x(STRIP, next);
+            true
+        })
         .on_scroll_offset(move |at: rune::ScrollPos| {
             let mut prior = scroll.lock().unwrap_or_else(|error| error.into_inner());
             let next = at.offset[0];
@@ -386,6 +405,14 @@ mod tests {
             ("C://", "C:/"), ("./", "."), ("file with spaces.rs", "file with spaces.rs"),
         ] {
             assert_eq!(file_path(input), normalized);
+        }
+        for (path, root, copied) in [
+            ("src/main.rs", "/repo", "src/main.rs"),
+            ("src/main.rs", "C:/repo", "src\\main.rs"),
+            ("src/main.rs", "\\\\server\\repo", "src\\main.rs"),
+            ("/remote/main.rs", "C:/repo", "/remote/main.rs"),
+        ] {
+            assert_eq!(clipboard_path(path, root), copied);
         }
         for malformed in [
             json!({"kind":"file","path":""}),

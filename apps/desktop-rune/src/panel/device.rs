@@ -3,9 +3,11 @@
 //! serve-sim's input socket. Every other stream is H.264, which this app can't decode.
 
 pub(crate) mod h264;
+mod duo;
 mod input;
 mod inspect;
 mod model;
+mod motion;
 mod video;
 mod viewport;
 
@@ -111,11 +113,14 @@ struct Stream {
     stand_vertical: Option<bool>,
     /// Web `DeviceStreamView`'s "flat" presentation, which the 3D view replaces by default.
     flat: bool,
-    pose: model::Pose,
+    motion: motion::Motion,
+    /// An iPhone Duo's hinge and presentation in the 3D view.
+    duo: duo::DuoView,
+    /// The hinge angle the 3D view shows, eased to each one the device reports.
+    fold_turn: model::FoldTurn,
+    fold_shown: Option<f32>,
     /// Web's Magic Keyboard on an iPad Pro 13-inch's 3D view.
     keyboard: bool,
-    /// The phone springing back to rest after a turn, and the frame it last moved at.
-    spring: Option<(model::Spring, Instant)>,
     /// When a wheel turn that sent no end of its gesture counts as let go (web's 1.2 s).
     wheel_until: Option<Instant>,
     /// A pointer on the 3D view: touching the screen at its last point, or turning the phone.
@@ -378,9 +383,11 @@ fn sync_stream(app: &mut App, tx: &mut Tx) {
         duo_vertical: None,
         stand_vertical: None,
         flat: false,
-        pose: model::Pose::default(),
+        motion: motion::Motion::default(),
+        duo: duo::DuoView::default(),
+        fold_turn: model::FoldTurn::default(),
+        fold_shown: None,
         keyboard: false,
-        spring: None,
         wheel_until: None,
         grab: None,
         phone: None,
@@ -424,7 +431,7 @@ fn fixture_stream(key: String, transport: Transport, android: bool, kind: String
         transport,
         android,
         kind,
-        pixels: fixture_screen(),
+        pixels: fixture_screen(393, 852),
         shared: Arc::new(Mutex::new(shared)),
         stop: Arc::default(),
         ticket: None,
@@ -440,17 +447,18 @@ fn fixture_stream(key: String, transport: Transport, android: bool, kind: String
         duo_vertical: None,
         stand_vertical: None,
         flat: false,
-        pose: model::Pose::default(),
+        motion: motion::Motion::default(),
+        duo: duo::DuoView::default(),
+        fold_turn: model::FoldTurn::default(),
+        fold_shown: None,
         keyboard: false,
-        spring: None,
         wheel_until: None,
         grab: None,
         phone: None,
     }
 }
 
-fn fixture_screen() -> Pixels {
-    let (w, h) = (393u32, 852u32);
+fn fixture_screen(w: u32, h: u32) -> Pixels {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for _ in 0..w {
@@ -722,9 +730,8 @@ fn screen_state(stream: &Stream) -> Option<input::Screen> {
 
 /// Web's `phoneUnavailableReason`, for what this app can't draw in 3D yet too.
 fn unavailable_3d(app: &App, stream: &Stream) -> Option<&'static str> {
-    if model::model_id(stream.android, device_name(app, stream)) == Some("iphone-duo") {
-        let hinged = screen_state(stream).is_some_and(|s| s.supports_hinge);
-        return Some(if hinged { "iPhone Duo 3D isn't in this app yet" } else { "iPhone Duo 3D requires Device Hub 0.11.0 or newer" });
+    if model::model_id(stream.android, device_name(app, stream)) == Some("iphone-duo") && !screen_state(stream).is_some_and(|s| s.supports_hinge) {
+        return Some("iPhone Duo 3D requires Device Hub 0.11.0 or newer");
     }
     stream.ax.is_some().then_some("Turn off accessibility frames to use 3D")
 }
@@ -747,6 +754,10 @@ fn fold_angle(stream: &Stream) -> Option<f32> {
 /// Keeps the phone the 3D view draws in step with the device: its model once parsed (`now` in
 /// scenes), else a foldable at its hinge angle, else web's procedural phone for its shape and display.
 fn sync_phone(app: &mut App) -> bool {
+    if let Some(stream) = app.ui.panel.device.stream.as_mut() {
+        let target = fold_angle(stream);
+        stream.fold_shown = stream.fold_turn.show(target, Instant::now());
+    }
     let Some(stream) = app.ui.panel.device.stream.as_ref() else { return false };
     let name = device_name(app, stream).to_owned();
     let now = app.ui.panel.device.fixture.is_some();
@@ -762,7 +773,7 @@ fn sync_phone(app: &mut App) -> bool {
     let id = model::model_id(stream.android, &name);
     // The bare iPad shows while the one with its keyboard loads.
     let keyboard = (stream.keyboard && id == Some(KEYBOARD_FOR)).then(|| model::model(model::KEYBOARD, now, wake())).flatten();
-    let (want, build): (String, Box<dyn FnOnce() -> Arc<model::Model>>) = match (keyboard.or_else(|| id.and_then(|id| model::model(id, now, wake()))), fold_angle(stream)) {
+    let (want, build): (String, Box<dyn FnOnce() -> Arc<model::Model>>) = match (keyboard.or_else(|| id.and_then(|id| model::model(id, now, wake()))), stream.fold_shown) {
         (Some(model), _) => (format!("model:{}", Arc::as_ptr(&model) as usize), Box::new(move || model)),
         (None, Some(angle)) => {
             let (w, h) = stream.pixels.size();
@@ -793,107 +804,251 @@ fn scene_3d(app: &App) -> Option<viewport::Scene> {
     let (_, model) = stream.phone.as_ref()?;
     let (w, h) = stream.pixels.size();
     let layout = model::layout(screen_state(stream).as_ref().map(|s| s.orientation.as_str()), w, h);
-    // A foldable turns with its hinge, not its orientation.
-    let turn = if model.faces.is_empty() { layout.rotation } else { 0. };
-    Some(viewport::Scene { model: model.clone(), world: stream.pose.matrix(turn), layout, pixels: stream.pixels.clone() })
+    // A foldable turns with its hinge, not its orientation; the Duo's pose presents its rotation.
+    let turn = if model.faces.is_empty() && model.hinge.is_none() { layout.rotation } else { 0. };
+    let parts = model.parts(stream.duo.angle);
+    let screen = screen_state(stream).filter(|_| model.hinge.is_some());
+    let panel = screen.as_ref().map_or(0, duo::panel);
+    let world = if panel == 0 { model::world(stream.motion.rotation, turn) } else { model::world_at(stream.motion.rotation, stream.duo.pivot) };
+    let bounds = model.posed_bounds(&parts);
+    let eye = stream.duo.aspect.get().filter(|_| panel != 0)
+        .map(|aspect| stream.duo.framing.eye(model::bounds_in(bounds, &world), aspect));
+    Some(viewport::Scene {
+        model: model.clone(), world, layout, pixels: stream.pixels.clone(), parts, bounds, panel,
+        eye, started: stream.started, screen_size: screen.map(|screen| (screen.width, screen.height)),
+    })
+}
+
+/// Milliseconds on one clock, as web's `performance.now()` for the 3D view's motion.
+fn now_ms() -> f64 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.
 }
 
 /// Web `createPhoneInteraction` on the 3D view of `size` points: a press on the screen touches
-/// it, anywhere else turns the phone, which stands back up when let go.
+/// it and holds the phone still, anywhere else turns the phone, which flicks or springs to rest
+/// when let go.
 fn grab_3d(s: &mut App, d: &rune::Drag, size: (f32, f32), tx: &mut Tx) {
     let Some(scene) = scene_3d(s) else { return };
-    let camera = model::camera(&scene.model, &scene.world, size.0 / size.1);
+    let camera = scene.camera(size.0 / size.1);
     let (x, y) = (d.x / size.0, d.y / size.1);
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return };
+    if stream.duo.pinching() { return; }
     let ended = d.cancelled() || matches!(d.phase, Phase::Up);
+    let now = now_ms();
+    let duo = scene.model.hinge.is_some();
+    // The Duo's touches land per display, at its raw point; a moving hinge takes none.
+    let point = |stream: &mut Stream, captured: bool| {
+        if !duo {
+            return model::screen_point(&scene.model, &scene.world, &camera, &scene.layout, x, y, captured);
+        }
+        if !stream.duo.accepts_touch() {
+            return None;
+        }
+        model::duo_point(&scene.model, &scene.parts, &scene.world, &camera, (x, y), scene.panel, &mut stream.duo.touch, captured)
+    };
+    let send = |stream: &Stream, phase: &str, u: f64, v: f64| {
+        if let Some(input) = &stream.input {
+            if duo { input.touch_raw(phase, u, v) } else { input.touch(phase, u, v) }
+        }
+    };
     let grab = match (stream.grab, matches!(d.phase, Phase::Down)) {
-        (None, true) => match model::screen_point(&scene.model, &scene.world, &camera, &scene.layout, x, y, false) {
-            Some((u, v)) => {
-                if let Some(input) = &stream.input {
-                    input.touch("begin", f64::from(u), f64::from(v));
+        (None, true) => {
+            stream.wheel_until = None;
+            match point(stream, false) {
+                Some((u, v)) => {
+                    choosing(stream, |m, choose| m.hold(true, now, choose));
+                    send(stream, "begin", f64::from(u), f64::from(v));
+                    Some(Grab::Touch(f64::from(u), f64::from(v)))
                 }
-                Some(Grab::Touch(f64::from(u), f64::from(v)))
+                None => {
+                    stream.duo.clear_hinge_anchor();
+                    choosing(stream, |m, choose| m.drag_active(true, now, choose));
+                    Some(Grab::Orbit(d.x, d.y))
+                }
             }
-            None => {
-                (stream.spring, stream.wheel_until) = (None, None);
-                Some(Grab::Orbit(d.x, d.y))
-            }
-        },
+        }
         (Some(Grab::Touch(u, v)), _) => {
-            let (u, v) = model::screen_point(&scene.model, &scene.world, &camera, &scene.layout, x, y, true).map_or((u, v), |(u, v)| (f64::from(u), f64::from(v)));
-            if let Some(input) = &stream.input {
-                input.touch(if ended { "end" } else { "move" }, u, v);
-            }
+            let (u, v) = point(stream, true).map_or((u, v), |(u, v)| (f64::from(u), f64::from(v)));
+            send(stream, if ended { "end" } else { "move" }, u, v);
             Some(Grab::Touch(u, v))
         }
         (Some(Grab::Orbit(px, py)), _) => {
-            stream.pose.orbit(d.x - px, d.y - py);
+            stream.motion.orbit(d.x - px, d.y - py, now);
             Some(Grab::Orbit(d.x, d.y))
         }
         (None, false) => None,
     };
-    stream.grab = if ended {
-        if matches!(grab, Some(Grab::Orbit(..))) {
-            let rest = stream.pose.settled();
-            spring_to(stream, rest, tx);
+    if ended {
+        match grab {
+            Some(Grab::Orbit(..)) => choosing(stream, |m, choose| m.drag_active(false, now, choose)),
+            Some(Grab::Touch(..)) => choosing(stream, |m, choose| m.hold(false, now, choose)),
+            None => {}
         }
-        None
-    } else {
-        grab
-    };
-}
-
-fn spring_to(stream: &mut Stream, target: model::Pose, tx: &mut Tx) {
-    stream.wheel_until = None;
-    stream.spring = Some((model::Spring::toward(&stream.pose, target), Instant::now()));
+        stream.duo.touch = None;
+    }
+    stream.grab = if ended { None } else { grab };
     tx.wake_after(Duration::ZERO);
 }
 
 /// Web `phoneWheelNavigation` on the 3D view of `size` points: a scroll turns the phone (a
-/// pinch, the Duo's, does nothing here), which springs back when the gesture ends.
+/// pinch, the Duo's, does nothing here), which flicks or springs to rest when the gesture ends.
 fn wheel_3d(s: &mut App, e: rune::WheelEvent, size: (f32, f32), tx: &mut Tx) -> bool {
     let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
     // Turning during a touch would move the point it holds on the screen.
-    if stream.grab.is_some() || e.mods.ctrl || e.mods.cmd {
+    if stream.grab.is_some() || stream.duo.pinching() || e.mods.ctrl || e.mods.cmd {
         return true;
     }
     if e.momentum || matches!(e.phase, rune::GesturePhase::Ended) {
-        if stream.wheel_until.is_some() {
-            let rest = stream.pose.settled();
-            spring_to(stream, rest, tx);
+        if stream.wheel_until.take().is_some() {
+            choosing(stream, |m, choose| m.drag_active(false, now_ms(), choose));
+            tx.wake_after(Duration::ZERO);
         }
         return true;
     }
     if e.dx == 0. && e.dy == 0. {
         return true;
     }
-    stream.spring = None;
-    stream.pose.orbit(e.dx.clamp(-size.0 / 4., size.0 / 4.), e.dy.clamp(-size.1 / 4., size.1 / 4.));
+    stream.duo.clear_hinge_anchor();
+    stream.motion.orbit(e.dx.clamp(-size.0 / 4., size.0 / 4.), e.dy.clamp(-size.1 / 4., size.1 / 4.), now_ms());
     stream.wheel_until = Some(Instant::now() + WHEEL_IDLE);
+    tx.wake_after(Duration::ZERO);
     tx.wake_after(WHEEL_IDLE);
     true
 }
 
-/// Steps the phone's spring and lets go of an idle wheel turn, asking for frames only while it moves.
+fn pinch_3d(s: &mut App, e: rune::MagnifyEvent, size: (f32, f32), tx: &mut Tx) -> bool {
+    let Some(scene) = scene_3d(s).filter(|scene| scene.panel != 0) else { return false };
+    let Some(stream) = s.ui.panel.device.stream.as_mut() else { return false };
+    let now = now_ms();
+    if e.phase == rune::GesturePhase::Ended {
+        if !stream.duo.pinching() { return false; }
+        stream.duo.end_pinch();
+        tx.wake_after(Duration::ZERO);
+        return true;
+    }
+    if !stream.duo.pinching() {
+        let camera = scene.camera(size.0 / size.1);
+        if !model::on_hinge_leaf(&scene.model, &scene.parts, &scene.world, &camera, e.x / size.0, e.y / size.1) {
+            return true;
+        }
+        let Some(screen) = screen_state(stream) else { return true };
+        if let Some(Grab::Touch(u, v)) = stream.grab.take() {
+            if let Some(input) = &stream.input {
+                input.touch_raw("end", u, v);
+            }
+            stream.motion.hold(false, now, &|q| q);
+        }
+        stream.wheel_until = None;
+        stream.motion.set_pose(stream.motion.rotation, now, true);
+        stream.duo.begin_pinch(&screen, now, e.phase == rune::GesturePhase::Began);
+    }
+    if e.delta.is_finite() && e.delta > -1.
+        && let Some((angle, correction)) = stream.duo.pinch(e.delta.ln_1p(), now)
+    {
+        let rotation = motion::mul(stream.motion.rotation, correction);
+        stream.motion.set_pose(rotation, now, true);
+        if let Some(input) = &stream.input { input.duo(json!({"control":"angle", "value":angle})); }
+    }
+    tx.wake_after(Duration::ZERO);
+    true
+}
+
+/// Steps the phone's motion and the fold's turn, and lets go of an idle wheel turn, asking for
+/// frames only while something moves.
 fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
     let now = Instant::now();
+    let frame_time = now_ms();
+    if let Some(until) = stream.duo.pinch_until() {
+        if frame_time >= until { stream.duo.end_pinch(); }
+        else { tx.wake_after(Duration::from_secs_f64((until - frame_time) / 1000.)); }
+    }
     match stream.wheel_until {
         Some(until) if now >= until => {
             stream.wheel_until = None;
-            stream.spring = Some((model::Spring::toward(&stream.pose, stream.pose.settled()), now));
+            choosing(stream, |m, choose| m.drag_active(false, now_ms(), choose));
         }
         Some(until) => tx.wake_after(until - now),
         None => {}
     }
-    let Some((spring, at)) = stream.spring.as_mut() else { return false };
-    let moving = spring.advance(&mut stream.pose, now.duration_since(*at).as_secs_f32());
-    *at = now;
-    if moving {
-        tx.wake_after(Duration::ZERO);
-    } else {
-        stream.spring = None;
+    let mut moved = false;
+    if let Some(screen) = screen_state(stream).filter(|s| s.supports_hinge) {
+        let model = stream.phone.as_ref().map(|(_, m)| m.clone()).filter(|m| m.hinge.is_some());
+        let snaps = |panel, angle| model.as_ref().map_or(vec![], |m| duo::snaps(&duo::rest_frames(m, angle, panel), panel));
+        if let Some((pose, at_once)) = stream.duo.screen(&screen, stream.motion.rotation, &snaps) {
+            stream.motion.set_pose(pose, now_ms(), at_once);
+        }
+        if stream.duo.expire(now_ms())
+            && let Some(snap) = duo::nearest(stream.motion.rotation, &duo_snaps(stream, false))
+        {
+            stream.duo.rest_face = snap.face;
+            stream.motion.set_pose(snap.rotation, now_ms(), false);
+        }
+        if let Some(at) = stream.duo.handoff_deadline() {
+            tx.wake_after(Duration::from_secs_f64(((at - now_ms()) / 1000.).max(0.)));
+        }
+        let previous_angle = stream.duo.angle;
+        moved |= stream.duo.ease(frame_time);
+        if let Some(correction) = stream.duo.hinge_correction(previous_angle) {
+            let rotation = motion::mul(stream.motion.rotation, correction);
+            stream.motion.set_pose(rotation, frame_time, true);
+        }
     }
-    true
+    moved |= if stream.duo.reduced_motion.get() && stream.phone.as_ref().is_some_and(|(_, model)| model.hinge.is_some()) {
+        stream.motion.settle()
+    } else {
+        stream.motion.advance(frame_time)
+    };
+    let mut framing = false;
+    if let Some((_, model)) = &stream.phone && model.hinge.is_some() {
+        let touched = matches!(stream.grab, Some(Grab::Touch(..)));
+        let (framed, moving) = stream.duo.frame(model, stream.motion.rotation, touched, frame_time);
+        moved |= framed;
+        framing = moving;
+    }
+    if stream.motion.needs_frame() || stream.fold_turn.moving() || stream.duo.moving() || framing {
+        tx.wake_after(Duration::ZERO);
+    }
+    moved
+}
+
+/// The iPhone Duo's rest views (web `duoViewSnaps`): the shown display's, or with `every`, both
+/// displays' while it is half open and the device can be asked to hand off between them.
+fn duo_snaps(stream: &Stream, every: bool) -> Vec<duo::Snap> {
+    let Some((_, model)) = stream.phone.as_ref().filter(|(_, m)| m.hinge.is_some()) else { return vec![] };
+    let Some(screen) = screen_state(stream).filter(|s| s.supports_hinge) else { return vec![] };
+    let angle = stream.duo.angle;
+    if every && screen.supports_physical && angle > 20. && angle < 180. {
+        let mut snaps = duo::snaps(&duo::rest_frames(model, angle, 3), 3);
+        snaps.extend(duo::snaps(&duo::rest_frames(model, angle, 1), 1));
+        return snaps;
+    }
+    let panel = duo::panel(&screen);
+    duo::snaps(&duo::rest_frames(model, angle, panel), panel)
+}
+
+/// Runs `act` on the view's motion with the views a turned device rests in: the Duo's rest views,
+/// else a phone upright and facing the camera (the Duo in its presentation), turned at most a
+/// third of a half turn. A Duo coming to rest asks the device for the display and rotation shown.
+fn choosing(stream: &mut Stream, act: impl FnOnce(&mut motion::Motion, &dyn Fn(motion::Quat) -> motion::Quat)) {
+    let snaps = duo_snaps(stream, true);
+    let duo = stream.phone.as_ref().is_some_and(|(_, m)| m.hinge.is_some());
+    let fallback = [(if duo { stream.duo.presentation } else { motion::IDENTITY }, std::f32::consts::PI / 3.)];
+    let chosen = std::cell::Cell::new(None);
+    act(&mut stream.motion, &|q| {
+        if snaps.is_empty() {
+            return motion::nearest_view(q, &fallback).map_or(q, |(_, view)| view);
+        }
+        let snap = duo::nearest(q, &snaps);
+        chosen.set(snap);
+        snap.map_or(q, |s| s.rotation)
+    });
+    if let (Some(snap), Some(screen)) = (chosen.take(), screen_state(stream))
+        && let Some(command) = stream.duo.request(&snap, &screen, now_ms())
+        && let Some(input) = &stream.input
+    {
+        input.duo(command);
+    }
 }
 
 /// The device web's `deviceKeyboard` attaches the Magic Keyboard to.
@@ -915,12 +1070,23 @@ fn toggle_keyboard(app: &mut App) {
 }
 
 /// Web's `resetView`: the phone springs upright and facing the camera, and the device goes back
-/// to portrait (landscape right with the Magic Keyboard).
+/// to portrait (landscape right with the Magic Keyboard); the Duo springs to its rest view for
+/// the rotation shown.
 fn restore_3d(app: &mut App) {
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
-    stream.spring = Some((model::Spring::toward(&stream.pose, model::Pose::default()), Instant::now()));
+    let duo = stream.phone.as_ref().is_some_and(|(_, m)| m.hinge.is_some());
     stream.wheel_until = None;
     stream.grab = None;
+    if duo {
+        let (active, screen) = (duo_snaps(stream, false), screen_state(stream));
+        let (pose, command) = stream.duo.reset(screen.as_ref(), &active);
+        stream.motion.reset(pose, now_ms());
+        if let (Some(command), Some(input)) = (command, &stream.input) {
+            input.duo(command);
+        }
+        return;
+    }
+    stream.motion.reset(motion::IDENTITY, now_ms());
     let rest = if stream.keyboard { "landscape_right" } else { "portrait" };
     if let Some(input) = &stream.input
         && screen_state(stream).is_some_and(|s| s.orientation != rest)
@@ -1269,6 +1435,8 @@ fn ax_overlay(elements: &[inspect::AxElement], (w, h): (f32, f32), t: &T) -> Vec
 /// The screen at its fitted size once the stage is laid out.
 fn screen(stream: &Stream, three: bool, stage: Option<(f32, f32)>, name: &str, t: &T) -> El {
     if three && let Some((w, h)) = stage.map(|(w, h)| (w - 32., h - 32.)).filter(|(w, h)| *w >= 1. && *h >= 1.) {
+        let duo = stream.phone.as_ref().is_some_and(|(_, model)| model.hinge.is_some());
+        if duo { stream.duo.aspect.set(Some(w / h)); }
         let phone = el()
             .size(w, h)
             .effect(viewport::MARK)
@@ -1283,6 +1451,7 @@ fn screen(stream: &Stream, three: bool, stage: Option<(f32, f32)>, name: &str, t
                 }
                 !e.mods.cmd && !e.mods.ctrl && input(s).is_some_and(|i| i.key(&e.key))
             });
+        let phone = if duo { phone.on_magnify(move |s: &mut App, e, tx| pinch_3d(s, e, (w, h), tx)) } else { phone };
         return col().key("device-stage").grow(1.).min_h(0.).min_w(0.).padding(16.).center().role("img").label(format!("{name} screen")).child(phone);
     }
     let (iw, ih) = stream.pixels.size();
@@ -1935,8 +2104,11 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
 }
 
 /// `stage`: the screen area's laid-out size, from the last frame.
-pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, overlays: &mut Vec<El>) -> El {
+pub fn view(app: &App, t: &T, stage: Option<(f32, f32)>, reduced_motion: bool, overlays: &mut Vec<El>) -> El {
     let ui = &app.ui.panel.device;
+    if let Some(stream) = &ui.stream {
+        stream.duo.reduced_motion.set(reduced_motion);
+    }
     let Some(state) = state(app) else {
         return centered(vec![spinner(t), note("Finding devices\u{2026}", t)]);
     };
@@ -2064,9 +2236,11 @@ pub fn float_fixture(app: &mut App) {
     app.ui.shell.panel_open = false;
 }
 
-/// Recorded device states for the panel's scenes.
+/// Recorded device states for the panel's scenes, showing the first session.
 pub fn fixture(app: &mut App, sessions: Value) {
     let thread = super::context(app).map(|(id, _)| id).unwrap_or_default();
+    // Activating the Device surface browses the list; a scene shows its session.
+    app.ui.panel.device.browsing = false;
     let sessions: Vec<Value> = sessions.as_array().into_iter().flatten().map(|s| json!({"threadId": thread, "hostId": s["hostId"], "deviceId": s["deviceId"], "platform": s["platform"], "openedAt": "2026-11-16T10:00:00.000Z"})).collect();
     app.ui.panel.device.fixture = Some(json!({
         "hostStatus": "ready", "hostStatuses": {}, "onboardingCompleted": true, "agentAccessEnabled": true, "hubBasePath": "/api/device-hub", "revision": 1,
@@ -2080,6 +2254,7 @@ pub fn fixture(app: &mut App, sessions: Value) {
             {"hostId": "local", "id": "fold", "platform": "android", "name": "Pixel 9 Pro Fold", "version": "Android 15", "booted": true, "physical": false},
             {"hostId": "local", "id": "ios-18", "platform": "ios", "name": "iPhone 18 Pro", "version": "iOS 26.0", "booted": true, "physical": false},
             {"hostId": "local", "id": "duo", "platform": "ios", "name": "iPhone Duo", "version": "iOS 26.0", "booted": true, "physical": false},
+            {"hostId": "local", "id": "ipad-pro", "platform": "ios", "name": "iPad Pro 13-inch (M5)", "version": "iOS 26.0", "booted": true, "physical": false},
             {"hostId": "eas", "id": "eas-16", "platform": "ios", "name": "iPhone 16 (EAS)", "version": "iOS 18.2", "booted": true, "physical": false}
         ],
         "sessions": sessions,
@@ -2105,9 +2280,23 @@ pub fn fold_fixture(app: &mut App) {
     sync_phone(app);
 }
 
+/// An iPad Pro 13-inch with its Magic Keyboard on, turned landscape right, for scenes.
+pub fn keyboard_fixture(app: &mut App) {
+    let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
+    let (input, _) = input::Input::channel(false);
+    let mut state = input.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.admitted = true;
+    state.screen = Some(input::Screen { width: 2752., height: 2064., orientation: "landscape_right".into(), ..Default::default() });
+    drop(state);
+    stream.input = Some(input);
+    stream.keyboard = true;
+    sync_phone(app);
+}
+
 /// An iPhone Duo held open in a laptop stand, for scenes.
 pub fn duo_fixture(app: &mut App) {
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
+    stream.pixels = fixture_screen(852, 392);
     let (input, _) = input::Input::channel(false);
     let mut state = input.state.lock().unwrap_or_else(|e| e.into_inner());
     state.admitted = true;
@@ -2115,18 +2304,36 @@ pub fn duo_fixture(app: &mut App) {
         width: 2868.,
         height: 1320.,
         orientation: "landscape_left".into(),
-        screen_id: Some(2),
+        screen_id: Some(3),
         supports_hinge: true,
+        supports_physical: true,
         hinge_angle: Some(110.),
         hinge_pose: Some("laptop".into()),
     });
     drop(state);
     stream.input = Some(input);
+    if let Some(screen) = screen_state(stream)
+        && let Some((pose, _)) = stream.duo.screen(&screen, motion::IDENTITY, &|_, _| vec![])
+    {
+        stream.motion.set_pose(pose, now_ms(), true);
+    }
+    sync_phone(app);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_scenes_show_their_device() {
+        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo"] {
+            let mut s = App::new();
+            (super::super::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
+            let thread = super::super::context(&s).map(|(id, _)| id).unwrap_or_default();
+            let ui = &s.ui.panel.device;
+            assert!(!ui.browsing && state(&s).is_some_and(|state| session(state, &thread, ui.selected.as_deref()).is_some()), "{name} shows the list");
+        }
+    }
 
     #[test]
     fn mjpeg_parts_split_by_length_or_boundary() {

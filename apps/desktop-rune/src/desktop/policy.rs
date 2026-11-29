@@ -21,7 +21,13 @@ const PROFILE: &str = "/Library/Managed Preferences/com.t3tools.t3code.plist";
 
 /// `managedPolicyFilePath`.
 pub fn file_path() -> &'static str {
-    if cfg!(target_os = "macos") { "/Library/Application Support/T3Code/policy.json" } else { "/etc/t3code/policy.json" }
+    if cfg!(target_os = "macos") {
+        "/Library/Application Support/T3Code/policy.json"
+    } else if cfg!(windows) {
+        r"C:\Program Files\T3Code\policy.json"
+    } else {
+        "/etc/t3code/policy.json"
+    }
 }
 
 /// Read once, as Electron caches it.

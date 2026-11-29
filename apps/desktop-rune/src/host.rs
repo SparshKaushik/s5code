@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 pub enum Event {
     /// Connect (or reconnect, if the port changed after a restart) with a bearer token.
     Ready { url: String, token: String },
+    #[cfg(windows)]
+    WslReady { generation: u64, distro: String, instance_id: String, url: String, token: String, only: bool },
+    #[cfg(windows)]
+    WslOffline { generation: u64, error: Option<String> },
     Failed(String),
     /// The server keeps exiting before it is ready; the supervisor still retries.
     Failing(StartupFailure),
@@ -55,6 +59,9 @@ struct Supervisor {
     restarting: AtomicBool,
 }
 
+#[cfg(windows)]
+static WSL_ONLY: AtomicBool = AtomicBool::new(false);
+
 static SUPERVISOR: Mutex<Option<Arc<Supervisor>>> = Mutex::new(None);
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -79,7 +86,13 @@ pub(crate) fn bundled_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("S5_SERVER_BIN") {
         return Some(PathBuf::from(path));
     }
-    let path = std::env::current_exe().ok()?.with_file_name("s5code-server");
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(windows)]
+    {
+        let binary = exe.with_file_name("s5code-server.exe");
+        if binary.is_file() { return Some(binary); }
+    }
+    let path = exe.with_file_name("s5code-server");
     path.is_file().then_some(path)
 }
 
@@ -87,7 +100,13 @@ pub(crate) fn bundled_binary() -> Option<PathBuf> {
 pub(crate) fn t3_home() -> PathBuf {
     match std::env::var("T3CODE_HOME").map(|v| v.trim().to_string()) {
         Ok(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".s5code"),
+        _ => {
+            #[cfg(windows)]
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+            #[cfg(not(windows))]
+            let home = std::env::var_os("HOME");
+            PathBuf::from(home.unwrap_or_default()).join(".s5code")
+        }
     }
 }
 
@@ -108,6 +127,8 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Option<Receiver<Event>>
     bundled_binary()?;
     *LINK.lock().unwrap() = Some((tx, Arc::new(wake)));
     apply_local_setting();
+    #[cfg(windows)]
+    apply_wsl_setting();
     Some(rx)
 }
 
@@ -126,7 +147,10 @@ pub fn local_enabled() -> bool {
 pub fn apply_local_setting() {
     let Some((tx, wake)) = LINK.lock().unwrap().clone() else { return };
     let running = SUPERVISOR.lock().unwrap().clone();
-    match (local_enabled(), running) {
+    let enabled = local_enabled();
+    #[cfg(windows)]
+    let enabled = enabled && !wsl_only();
+    match (enabled, running) {
         (true, Some(_)) => restart(),
         (true, None) => {
             if let Some(binary) = bundled_binary() {
@@ -142,6 +166,30 @@ pub fn apply_local_setting() {
                 std::thread::spawn(move || terminate(&sup));
             }
         }
+    }
+}
+
+#[cfg(windows)]
+pub fn wsl_managed() -> bool {
+    LINK.lock().unwrap().is_some()
+}
+
+#[cfg(windows)]
+pub fn apply_wsl_setting() {
+    let Some((tx, wake)) = LINK.lock().unwrap().clone() else { return };
+    let Some(binary) = bundled_binary() else { return };
+    crate::desktop::wsl::runtime::reconcile(binary, tx, wake);
+}
+
+#[cfg(windows)]
+pub fn wsl_only() -> bool {
+    WSL_ONLY.load(Ordering::SeqCst)
+}
+
+#[cfg(windows)]
+pub fn set_wsl_only(only: bool) {
+    if WSL_ONLY.swap(only, Ordering::SeqCst) != only {
+        apply_local_setting();
     }
 }
 
@@ -453,11 +501,11 @@ fn log(path: &PathBuf, line: &str) {
     }
 }
 
-fn probe(base: &str) -> bool {
+pub(crate) fn probe(base: &str) -> bool {
     ureq::get(&format!("{base}{READINESS_PATH}")).timeout(Duration::from_secs(2)).call().is_ok()
 }
 
-fn exchange(base: &str, credential: &str) -> Result<String, String> {
+pub(crate) fn exchange(base: &str, credential: &str) -> Result<String, String> {
     let started = Instant::now();
     loop {
         match s5_net::exchange_bootstrap(base, credential) {
@@ -501,6 +549,8 @@ pub fn restart() {
 }
 
 pub fn shutdown() {
+    #[cfg(windows)]
+    crate::desktop::wsl::runtime::shutdown();
     if let Some(sup) = SUPERVISOR.lock().unwrap().take() {
         sup.stopping.store(true, Ordering::SeqCst);
         terminate(&sup);
@@ -539,6 +589,11 @@ pub fn check() -> i32 {
         }
         Ok(Event::Off) => {
             eprintln!("check-server: {LOCAL_OFF}");
+            1
+        }
+        #[cfg(windows)]
+        Ok(Event::WslReady { .. } | Event::WslOffline { .. }) => {
+            eprintln!("check-server: expected the native server");
             1
         }
         Err(_) => {

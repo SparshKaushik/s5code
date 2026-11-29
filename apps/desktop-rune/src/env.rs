@@ -49,6 +49,8 @@ pub struct Alt {
 #[derive(Default)]
 pub struct Ui {
     pub saved: Vec<Saved>,
+    #[cfg(windows)]
+    managed_wsl: Option<(String, String)>,
     /// Each saved environment's routes after its first, preferred first.
     pub alternates: HashMap<String, Vec<Alt>>,
     /// When each environment last fell back to another route.
@@ -180,14 +182,19 @@ fn write(path: &std::path::Path, saved: &[Saved], off: &[String], alternates: &H
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("{}.tmp", s5_net::uuid()));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut file, serde_json::to_string_pretty(&encode(saved, off, alternates, outdated)).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&temporary, path).map_err(|e| e.to_string())
+    let written = std::io::Write::write_all(&mut file, serde_json::to_string_pretty(&encode(saved, off, alternates, outdated)).unwrap_or_default().as_bytes());
+    drop(file);
+    let result = written.and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|e| e.to_string())
 }
 
 fn connect(s: &App, env: &Saved) -> Source {
@@ -291,11 +298,90 @@ pub fn park(s: &mut App, key: &str, src: Source) {
     s.ui.env.parked.push((key.into(), src));
 }
 
+#[cfg(windows)]
+pub fn register_wsl(s: &mut App, key: String, distro: &str, base: &str, bearer: &str) {
+    let src = connect_to(s, &key, base, bearer);
+    attach_wsl(s, key, distro, src);
+}
+
+#[cfg(windows)]
+fn attach_wsl(s: &mut App, key: String, distro: &str, src: Source) {
+    if let Some((old, _)) = s.ui.env.managed_wsl.take() {
+        if old == key && s.ui.env.active == old {
+            s.src = src;
+            s.ui.env.managed_wsl = Some((key, distro.to_owned()));
+            s.navigate(s.route.clone());
+            return;
+        }
+        if s.ui.env.active == old {
+            switch(s, LOCAL);
+        }
+        s.ui.env.parked.retain(|(id, _)| id != &old);
+        s.ui.env.merged.remove(&old);
+    }
+    park(s, &key, src);
+    s.ui.env.managed_wsl = Some((key, distro.to_owned()));
+    merge(s);
+}
+
+#[cfg(windows)]
+pub fn unregister_wsl(s: &mut App) {
+    let Some((key, _)) = s.ui.env.managed_wsl.take() else { return };
+    let active = s.ui.env.active == key;
+    if active { switch(s, LOCAL); }
+    s.ui.env.parked.retain(|(id, _)| id != &key);
+    merge(s);
+    if active { s.navigate(Route::Home { project_id: None }); }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn managed_wsl_is_discoverable_but_never_saved_as_a_paired_environment() {
+    let mut app = App::new();
+    let key = "wsl:default";
+    attach_wsl(&mut app, key.into(), "Ubuntu", Source::Fixture(crate::data::empty_state()));
+    assert_eq!(wsl_distro(&app, key), Some("Ubuntu"));
+    assert_eq!(label(&app, key), "WSL (Ubuntu)");
+    assert!(keys(&app).iter().any(|id| id == key));
+    assert!(source(&app, key).is_some());
+    assert!(app.ui.env.saved.iter().all(|entry| entry.id != key));
+
+    switch(&mut app, key);
+    unregister_wsl(&mut app);
+    assert_eq!(app.ui.env.active, LOCAL);
+    assert!(source(&app, key).is_none());
+    assert!(!keys(&app).iter().any(|id| id == key));
+}
+
+#[cfg(windows)]
+pub fn wsl_running(s: &App) -> bool {
+    s.ui.env.managed_wsl.is_some()
+}
+
+#[cfg(windows)]
+pub fn wsl_maintainable(s: &App) -> bool {
+    s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| {
+        crate::settings::permissions::can_on(s, key, "environment:maintain")
+    })
+}
+
+#[cfg(windows)]
+pub fn wsl_connected(s: &App) -> bool {
+    s.ui.env.managed_wsl.as_ref().is_some_and(|(key, _)| connected(s, key))
+}
+
+#[cfg(windows)]
+pub fn wsl_distro<'a>(s: &'a App, key: &str) -> Option<&'a str> {
+    s.ui.env.managed_wsl.as_ref().filter(|(id, _)| id == key).map(|(_, distro)| distro.as_str())
+}
+
 pub fn local_id(s: &App) -> Option<String> {
     source(s, LOCAL)?.state().config.as_ref()?["environment"]["environmentId"].as_str().map(str::to_owned)
 }
 
 pub fn label(s: &App, key: &str) -> String {
+    #[cfg(windows)]
+    if let Some(distro) = wsl_distro(s, key) { return format!("WSL ({distro})"); }
     if key == LOCAL {
         let label = source(s, LOCAL).and_then(|src| src.state().config.as_ref()).and_then(|c| c["environment"]["label"].as_str()).unwrap_or("This machine");
         return label.to_owned();
@@ -367,6 +453,8 @@ pub(crate) fn add_relay(s: &mut App, linked: &s5_net::cloud::relay::Linked) -> O
 
 /// The base URL a saved environment was paired at.
 pub fn base_url(s: &App, key: &str) -> Option<String> {
+    #[cfg(windows)]
+    if wsl_distro(s, key).is_some() { return Some(source(s, key)?.net_ref()?.base_url().to_owned()); }
     s.ui.env.saved.iter().find(|e| e.id == key).map(|e| e.base.clone())
 }
 
@@ -396,6 +484,7 @@ pub fn follow(s: &mut App, route: &Route) {
     let key = match route {
         Route::Thread(id) | Route::Home { project_id: Some(id) } => owner(s, id),
         Route::Home { project_id: None } => crate::chat::home::default_project(s).map_or_else(|| LOCAL.to_owned(), |p| of(s, p)),
+        Route::Settings(_) => crate::settings::scoped_environment(s),
         _ => LOCAL.to_owned(),
     };
     switch(s, &key);
@@ -451,6 +540,8 @@ pub fn keys(s: &App) -> Vec<String> {
     let mut saved: Vec<&Saved> = s.ui.env.saved.iter().collect();
     saved.sort_by(|a, b| a.label.cmp(&b.label));
     let local = (!s.ui.desktop.local_off).then(|| LOCAL.to_owned());
+    #[cfg(windows)]
+    let local = local.into_iter().chain(s.ui.env.managed_wsl.iter().map(|(id, _)| id.clone()));
     local.into_iter().chain(saved.into_iter().map(|e| e.id.clone())).collect()
 }
 
@@ -591,12 +682,33 @@ pub(crate) fn persist(s: &App) -> Option<String> {
 
 /// Web `setEnabled` on a saved environment: off disconnects it and keeps it saved; on reconnects.
 pub fn set_enabled(s: &mut App, id: &str, enabled: bool) {
+    let title = if enabled { "Could not switch backend on" } else { "Could not switch backend off" };
+    set_enabled_with_error(s, id, enabled, title);
+}
+
+pub(crate) fn set_enabled_for_composer(s: &mut App, id: &str, enabled: bool) {
+    let title = if enabled { "Could not reconnect environment" } else { "Could not disconnect server" };
+    set_enabled_with_error(s, id, enabled, title);
+}
+
+fn set_enabled_with_error(s: &mut App, id: &str, enabled: bool, title: &str) {
     let Some(env) = s.ui.env.saved.iter().find(|e| e.id == id).cloned() else { return };
     if enabled == !s.ui.env.off.iter().any(|k| k == id) {
         return;
     }
+    let previous = s.ui.env.off.clone();
     if enabled {
         s.ui.env.off.retain(|k| k != id);
+    } else {
+        s.ui.env.off.push(id.to_owned());
+    }
+    s.ui.env.error = persist(s);
+    if s.ui.env.error.is_some() {
+        s.ui.env.off = previous;
+        saving_failed(s, title);
+        return;
+    }
+    if enabled {
         let src = connect(s, &env);
         s.ui.env.parked.push((env.id.clone(), src));
         ssh::resume(s, id);
@@ -607,10 +719,7 @@ pub fn set_enabled(s: &mut App, id: &str, enabled: bool) {
         }
         s.ui.env.parked.retain(|(k, _)| k != id);
         ssh::suspend(s, id);
-        s.ui.env.off.push(id.to_owned());
     }
-    s.ui.env.error = persist(s);
-    saving_failed(s, if enabled { "Could not switch backend on" } else { "Could not switch backend off" });
 }
 
 /// `ORCHESTRATION_PROTOCOL_VERSION`, which the transport asks for.

@@ -8,7 +8,10 @@ pub(crate) mod diff;
 pub mod drawer;
 mod favicon;
 mod file_preview;
+mod file_viewers;
+pub const FILE_VIEWER_SCENES: &[(&str, fn(&mut App))] = file_viewers::SCENES;
 mod files;
+pub(crate) use files::{menu_edit, menu_editor};
 mod history;
 pub(crate) mod html_frame;
 pub(crate) mod mcp_app;
@@ -72,6 +75,8 @@ pub struct Ui {
     pub diff: diff::Ui,
     pub(crate) pull_requests: pull_requests::Ui,
     files: files::Ui,
+    /// The open attachment tab's format-aware viewer.
+    attachment: Option<(String, file_viewers::Viewer)>,
     device: device::Ui,
     terminal: terminal::Ui,
     drawer: drawer::Ui,
@@ -115,6 +120,7 @@ impl Default for Ui {
             diff: Default::default(),
             pull_requests: Default::default(),
             files: Default::default(),
+            attachment: None,
             device: Default::default(),
             terminal: Default::default(),
             drawer: Default::default(),
@@ -189,6 +195,10 @@ fn diff_available(app: &App) -> bool {
 pub fn file_menu(app: &mut App, path: String, at: (f32, f32)) {
     diff::file_menu::open(app, path, at);
 }
+pub(crate) fn markdown_file_menu(app: &mut App, path: String, relative: Option<String>, line: Option<usize>, at: (f32, f32)) {
+    diff::file_menu::open_markdown(app, path, relative, line, at);
+}
+
 /// The Files surface's root: the thread's workspace, or on a new-thread draft its project's.
 fn workspace(app: &App) -> Option<String> {
     if let Some((_, cwd)) = context(app) {
@@ -503,6 +513,7 @@ fn reopen_closed(app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 fn remove_surface(app: &mut App, surface: Surface) {
+    if !app.ui.panel.surfaces.contains(&surface) { return; }
     let was_active = app.ui.panel.active == Some(surface);
     if app.ui.panel.tabs.rename.as_ref().is_some_and(|(id, _)| Surface::Tab(*id) == surface) {
         tabs::finish_rename(app, true);
@@ -512,6 +523,8 @@ fn remove_surface(app: &mut App, surface: Surface) {
         app.ui.panel.active = None;
         if let Some(next) = next {
             activate(app, next);
+        } else {
+            close_panel(app);
         }
     }
 }
@@ -576,6 +589,11 @@ pub(crate) fn open_attachment(app: &mut App, id: &str) {
 }
 fn active_target(app: &App) -> Option<&tabs::Target> {
     app.ui.shell.panel_open.then(|| app.ui.panel.active).flatten().and_then(|surface| app.ui.panel.tabs.target(surface))
+}
+
+/// The Files tree or a file's own tab is on screen.
+pub(super) fn files_showing(app: &App) -> bool {
+    app.ui.shell.panel_open && (app.ui.panel.active == Some(Surface::Files) || matches!(active_target(app), Some(tabs::Target::File(_))))
 }
 
 fn sync_terminal_tabs(app: &mut App) {
@@ -1355,7 +1373,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         tabs = tabs.child(tabs::dragged(app, surface, tab));
     }
     let tabs = row().h(51.).gap(4.).pl(8.).pr(12.).center_y()
-        .child(tabs::strip(app, tabs, strip_width))
+        .child(tabs::strip(app, tabs, strip_width, max_scroll))
         .children(tabs::overflow(app, t, max_scroll))
         .child(
             el().key("panel-add").child(
@@ -1378,10 +1396,10 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
     let content = match app.ui.panel.active {
         None => picker(app, t),
         Some(Surface::Diff) => diff::view(app, t, cx.layout_with("panel-diff-refs", |r| r[2])),
-        Some(Surface::Files) => files::view(app, t, cx.layout_with("file-editor", |r| r[2])),
+        Some(Surface::Files) => files::view(app, t, cx.layout_with("file-editor", |r| r[2]), cx.layout_with("file-image-viewport", |r| [r[2], r[3]])),
         Some(Surface::Tab(id)) => tabs::view(app, cx, t, id, width, overlays),
         Some(Surface::PullRequests) => pull_requests::view(app, t, overlays),
-        Some(Surface::Device) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), overlays),
+        Some(Surface::Device) => device::view(app, t, cx.layout_with("device-stage", |r| (r[2], r[3])), cx.is_reduced_motion(), overlays),
         Some(Surface::Terminal) => col()
             .grow(1.)
             .min_h(0.)
@@ -1456,6 +1474,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-picker", |s| scene(s, None)),
     ("browser-annotation", |s| browser_scene(s, "annotation")),
     ("browser-rails", |s| browser_scene(s, "rails")),
+    ("browser-device-narrow", |s| {
+        browser_scene(s, "rails");
+        s.ui.panel.width = 320.;
+    }),
     ("browser-stream-dialog", |s| browser_scene(s, "stream-dialog")),
     ("browser-host-setup", |s| browser_scene(s, "host-setup")),
     ("browser-more-menu", |s| browser_scene(s, "more")),
@@ -1595,6 +1617,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         device::fixture(s, json!([{"hostId": "local", "deviceId": "fold", "platform": "android"}]));
         device::fold_fixture(s);
     }),
+    ("panel-device-keyboard", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ipad-pro", "platform": "ios"}]));
+        device::keyboard_fixture(s);
+    }),
     ("panel-device-duo", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "duo", "platform": "ios"}]));
@@ -1628,6 +1655,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         files::edit_fixture(s, Some("  // Reuse the running session first.\n"), true);
     }),
     ("panel-terminal", |s| panel_terminal(s, TERMINAL_DEV)),
+    ("panel-terminal-read-only-menu", |s| {
+        panel_terminal(s, TERMINAL_DEV);
+        terminal::read_only_menu_fixture(s);
+    }),
     ("panel-terminal-vim", |s| panel_terminal(s, TERMINAL_VIM)),
     ("panel-terminal-htop", |s| panel_terminal(s, TERMINAL_HTOP)),
     ("terminal-drawer", |s| {
@@ -1725,6 +1756,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         files::preview_fixture(s, "src/lib.rs", "pub mod settings;\n", false);
     }),
+    ("panel-tabs-file-menu", |s| {
+        let scene = SCENES.iter().find(|(name, _)| *name == "panel-tabs-files").unwrap().1;
+        scene(s);
+        s.ui.panel.tab_menu = s.ui.panel.active.map(|surface| (surface, (1100., 54.)));
+    }),
     ("panel-tabs-terminal", |s| {
         panel_terminal(s, TERMINAL_DEV);
         drawer::fixture(s, drawer::Owner::Panel, &[(&[("term-1", TERMINAL_DEV), ("term-2", TERMINAL_VIM)], false), (&[("term-3", TERMINAL_HTOP)], false)], "term-1");
@@ -1812,8 +1848,10 @@ pub fn overlays(app: &App, t: &T) -> Vec<El> {
     terminal::overlays(app, t, &mut out);
     drawer::overlays(app, t, &mut out);
     if app.ui.shell.panel_open {
-        if app.ui.panel.active == Some(Surface::Files) || matches!(active_target(app), Some(tabs::Target::File(_))) {
+        if files_showing(app) {
             files::overlays(app, t, &mut out);
+        } else if matches!(active_target(app), Some(tabs::Target::Attachment(_))) {
+            file_viewers::overlays(app, t, &mut out);
         }
         preview::overlays(app, t, &mut out);
         if app.ui.panel.add_menu {
@@ -1848,29 +1886,50 @@ fn tab_menu(app: &App, t: &T, surface: Surface, at: (f32, f32), out: &mut Vec<El
             tabs::rename(s, surface);
         }));
     }
-    let close_where = move |keep: fn(usize, usize) -> bool| {
-        move |s: &mut App| {
+    if let Some(tabs::Target::File(path)) = app.ui.panel.tabs.target(surface) {
+        let path = tabs::clipboard_path(path, &workspace(app).unwrap_or_default());
+        menu = menu.item(kit::MenuItem::new("Copy path").on_select_tx(move |s: &mut App, tx: &mut Tx| {
             done(s);
-            let doomed: Vec<Surface> = s.ui.panel.surfaces.iter().enumerate().filter(|&(i, _)| !keep(i, index)).map(|(_, &v)| v).collect();
-            let mut groups = Vec::new();
-            for surface in doomed {
-                if let Some(tabs::Target::Terminal(group)) = s.ui.panel.tabs.target(surface) {
-                    groups.push(group.clone());
-                } else {
-                    close(s, surface);
-                }
-            }
-            drawer::request_close_groups(s, groups);
-        }
-    };
+            tx.copy(path.clone());
+            use crate::shell::toast::{self, Kind, Toast};
+            toast::add(s, Toast::new("Path copied", Some(&path), Kind::Success), Some(toast::TIMEOUT_MS));
+        }));
+    }
     menu.item(kit::MenuItem::new("Close").on_select(move |s: &mut App| {
         done(s);
         close(s, surface);
     }))
-    .item(kit::MenuItem::new("Close others").disabled(surfaces.len() <= 1).on_select(close_where(|i, index| i == index)))
-    .item(kit::MenuItem::new("Close to the right").disabled(index + 1 >= surfaces.len()).on_select(close_where(|i, index| i <= index)))
-    .item(kit::MenuItem::new("Close all").on_select(close_where(|_, _| false)))
+    .item(kit::MenuItem::new("Close others").disabled(surfaces.len() <= 1).on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::Others)))
+    .item(kit::MenuItem::new("Close to the right").disabled(index + 1 >= surfaces.len()).on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::Right)))
+    .item(kit::MenuItem::new("Close all").on_select(move |s: &mut App| close_tab_group(s, surface, TabClose::All)))
     .overlay(&kit::theme(t), out);
+}
+
+#[derive(Clone, Copy)]
+enum TabClose { Others, Right, All }
+
+fn close_tab_group(app: &mut App, anchor: Surface, mode: TabClose) {
+    app.ui.panel.tab_menu = None;
+    let surfaces = &app.ui.panel.surfaces;
+    let Some(index) = surfaces.iter().position(|&surface| surface == anchor) else { return };
+    let active = app.ui.panel.active;
+    let mut doomed: Vec<_> = match mode {
+        TabClose::Others => surfaces.iter().copied().filter(|surface| *surface != anchor).collect(),
+        TabClose::Right => surfaces[index + 1..].to_vec(),
+        TabClose::All => surfaces.clone(),
+    };
+    doomed.sort_by_key(|&surface| Some(surface) == active);
+    let use_anchor = !matches!(mode, TabClose::All) && active.is_none_or(|active| doomed.contains(&active));
+    let mut groups = Vec::new();
+    for surface in doomed {
+        if let Some(tabs::Target::Terminal(group)) = app.ui.panel.tabs.target(surface) {
+            groups.push(group.clone());
+        } else {
+            close(app, surface);
+        }
+    }
+    if use_anchor && app.ui.panel.active != Some(anchor) { activate(app, anchor); }
+    drawer::request_close_groups(app, groups);
 }
 
 /// One item per browser profile, each opening a tab in it.
@@ -1991,6 +2050,40 @@ mod tests {
         for key in ["panel-tabs-scroll-left", "panel-tabs-scroll-right"] {
             assert!(nodes.iter().any(|e| e.key.as_deref() == Some(key) && e.rect[2] > 0.), "{key} is present on the first frame");
         }
+        let [x, y, w, h] = nodes.iter().find(|e| e.key.as_deref() == Some(tabs::STRIP)).unwrap().rect;
+        let x = x + w / 2.;
+        let y = y + h / 2.;
+        rt.pointer_move(x, y);
+        rt.wheel_event(rune::WheelEvent::new(0., 100.).at(x, y));
+        rt.frame(16.);
+        assert!(rt.elements().iter().any(|e| e.role == "tab" && e.scrolled[0] > 0.));
+    }
+
+    #[test]
+    fn closing_the_final_file_tab_hides_the_panel_and_can_be_reopened() {
+        let mut app = App::new();
+        scene(&mut app, None);
+        open_file(&mut app, "main.rs".into());
+        let active = app.ui.panel.active.unwrap();
+        close(&mut app, active);
+        assert!(app.ui.panel.active.is_none() && !app.ui.shell.panel_open);
+        assert!(reopen_closed(&mut app, &mut Tx::default()));
+        assert_eq!(app.ui.panel.active, Some(active));
+        assert!(app.ui.shell.panel_open);
+    }
+
+    #[test]
+    fn bulk_close_keeps_the_requested_anchor_and_reopens_the_original_active_tab_first() {
+        let mut app = App::new();
+        scene(&mut app, None);
+        for path in ["a.rs", "b.rs", "c.rs", "d.rs"] { open_file(&mut app, path.into()); }
+        let tabs = app.ui.panel.surfaces.clone();
+        activate(&mut app, tabs[2]);
+        close_tab_group(&mut app, tabs[1], TabClose::Right);
+        assert_eq!(app.ui.panel.surfaces, tabs[..2]);
+        assert_eq!(app.ui.panel.active, Some(tabs[1]));
+        assert!(reopen_closed(&mut app, &mut Tx::default()));
+        assert_eq!(app.ui.panel.active, Some(tabs[2]));
     }
 
     #[test]

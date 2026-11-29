@@ -77,6 +77,13 @@ pub struct Inflight {
     pub quiet: bool,
 }
 
+struct SnoozeBatch {
+    remaining: usize,
+    succeeded: usize,
+    failed: usize,
+    first_error: Option<(u64, String)>,
+}
+
 #[derive(Default)]
 pub struct Ui {
     pub collapsed: bool,
@@ -108,6 +115,7 @@ pub struct Ui {
     /// The bulk action dispatching now, and the toast its failure shows.
     batch: Option<(u64, &'static str)>,
     batches: u64,
+    snooze_batches: HashMap<u64, SnoozeBatch>,
     /// The threads a drop is changing, while it dispatches: a failure rolls back all of them.
     drop_group: Option<Vec<String>>,
     pub back: Vec<Route>,
@@ -177,6 +185,14 @@ impl Ui {
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("sidebar-home", scene_home),
+    ("sidebar-snooze-duration", |s| {
+        scene_home(s);
+        s.ui.shell.sidebar.custom_snooze = Some(snooze::Custom::new(vec![], s.now_ms, crate::data::Zone::Fixed(0)));
+        if let Some(custom) = &mut s.ui.shell.sidebar.custom_snooze {
+            custom.duration = true;
+            custom.amount.replace_text("1.5");
+        }
+    }),
     ("sidebar-stage-nightly", |s| {
         scene_home(s);
         s.client_settings.values.insert("environmentIdentificationMode".into(), json!("nightly-artwork"));
@@ -701,9 +717,12 @@ fn poll_inflight(s: &mut App) -> bool {
     let mut i = 0;
     while i < s.ui.shell.sidebar.inflight.len() {
         let (request, thread) = (s.ui.shell.sidebar.inflight[i].request, s.ui.shell.sidebar.inflight[i].thread.clone());
+        let snoozing = s.ui.shell.sidebar.inflight[i].batch
+            .is_some_and(|batch| s.ui.shell.sidebar.snooze_batches.contains_key(&batch));
         let reply = match crate::env::net_for(s, &thread) {
             Some(net) => net.take_reply(request),
             // The thread's client is gone, and its reply with it.
+            None if snoozing => Some(Err(json!({"message": "Not connected"}))),
             None => Some(Ok(Value::Null)),
         };
         let Some(reply) = reply else {
@@ -711,12 +730,44 @@ fn poll_inflight(s: &mut App) -> bool {
             continue;
         };
         let done = s.ui.shell.sidebar.inflight.remove(i);
-        if let Err(error) = reply {
+        if snoozing {
+            changed |= finish_snooze(s, &done, reply.err().as_ref());
+        } else if let Err(error) = reply {
             failed(s, &done, &error);
             changed = true;
         }
     }
     changed
+}
+
+fn finish_snooze(s: &mut App, done: &Inflight, error: Option<&Value>) -> bool {
+    let ui = &mut s.ui.shell.sidebar;
+    let Some(id) = done.batch else { return false };
+    let Some(batch) = ui.snooze_batches.get_mut(&id) else { return false };
+    batch.remaining -= 1;
+    if let Some(error) = error {
+        for id in &done.rollback {
+            ui.patches.remove(id);
+        }
+        batch.failed += 1;
+        if batch.first_error.as_ref().is_none_or(|(first, _)| done.request < *first) {
+            batch.first_error = Some((done.request, crate::shell::palette::error_message(error, "An error occurred.")));
+        }
+    } else {
+        batch.succeeded += 1;
+    }
+    if batch.remaining != 0 {
+        return error.is_some();
+    }
+    let Some(batch) = ui.snooze_batches.remove(&id) else { return false };
+    let Some((_, message)) = batch.first_error else { return false };
+    let title = match (batch.succeeded, batch.failed) {
+        (0, _) => "Failed to snooze threads".to_owned(),
+        (_, 1) => "Failed to snooze 1 thread".to_owned(),
+        (_, failed) => format!("Failed to snooze {failed} threads"),
+    };
+    crate::shell::palette::toast_error_brief(s, &title, Some(&message));
+    true
 }
 
 fn failed(s: &mut App, done: &Inflight, error: &Value) {
@@ -896,8 +947,33 @@ pub fn snooze(s: &mut App, id: &str, until: i64) {
     snooze_many(s, &[id.to_string()], until);
 }
 
+/// A snooze menu choice: `pickSnoozePreset` refuses a time that passed while the menu was open.
+pub fn snooze_picked(s: &mut App, ids: &[String], until: i64) {
+    if until <= crate::data::now_ms() {
+        let toast = crate::shell::toast::Toast::new("Could not snooze thread", Some("That snooze time has passed. Choose another time."), crate::shell::toast::Kind::Warning);
+        crate::shell::toast::add(s, toast, None);
+        return;
+    }
+    snooze_many(s, ids, until);
+}
+
 /// Snoozes every target; the open one moves on past its co-snoozing rows.
 pub fn snooze_many(s: &mut App, ids: &[String], until: i64) {
+    // Several threads share one failure toast, as web's bulk snooze.
+    if ids.len() > 1 {
+        let before = s.ui.shell.sidebar.inflight.len();
+        batched(s, "Failed to snooze threads", |s| snooze_each(s, ids, until));
+        let ui = &mut s.ui.shell.sidebar;
+        let remaining = ui.inflight.len() - before;
+        if remaining > 0 {
+            ui.snooze_batches.insert(ui.batches, SnoozeBatch { remaining, succeeded: 0, failed: 0, first_error: None });
+        }
+        return;
+    }
+    snooze_each(s, ids, until);
+}
+
+fn snooze_each(s: &mut App, ids: &[String], until: i64) {
     let parking: HashSet<String> = ids.iter().cloned().collect();
     let forward = ids.iter().find_map(|id| forward_after_park(s, id, &parking));
     for id in ids {
@@ -1301,6 +1377,21 @@ pub fn open_thread(s: &mut App, id: &str) {
     go(s, Route::Thread(id.to_string()));
 }
 
+pub(crate) fn open_environment_thread(s: &mut App, environment: &str, id: &str) {
+    if crate::env::source(s, environment).is_none() {
+        return;
+    }
+    let route = Route::Thread(id.to_owned());
+    let ui = &mut s.ui.shell.sidebar;
+    ui.selected.clear();
+    ui.anchor = Some(id.to_owned());
+    if s.route != route || s.ui.env.active != environment {
+        ui.back.push(s.route.clone());
+        ui.forward.clear();
+        s.navigate_in(route, Some(environment));
+    }
+}
+
 /// `chat.new`: with several open projects, pick one in the palette; otherwise `chat.newLocal`.
 pub fn new_thread(s: &mut App) {
     new_thread_click(s, false);
@@ -1416,7 +1507,12 @@ pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
     let (viewport, brand) = bounds(cx);
     let ui = &s.ui.shell.sidebar;
     let stored = ui.width.get().unwrap_or_else(|| {
-        let saved = crate::desktop::prefs().get::<f32>(WIDTH_KEY).filter(|w| w.is_finite()).unwrap_or(layout::SIDEBAR_W);
+        let stored = crate::desktop::prefs().get::<Value>(WIDTH_KEY);
+        let saved = stored.as_ref().and_then(Value::as_f64).map(|w| w as f32).filter(|w| w.is_finite());
+        if stored.is_some_and(|v| !v.is_null()) && saved.is_none() {
+            eprintln!("s5code-rune: Could not read persisted thread sidebar width.");
+        }
+        let saved = saved.unwrap_or(layout::SIDEBAR_W);
         ui.width.set(Some(saved));
         saved
     });
@@ -1427,8 +1523,8 @@ fn save_width(width: Option<f32>) {
     let mut prefs = crate::desktop::prefs();
     if let Some(w) = width {
         let _ = prefs.set(WIDTH_KEY, &w);
-    } else {
-        let _ = prefs.remove(WIDTH_KEY);
+    } else if prefs.remove(WIDTH_KEY).is_err() {
+        eprintln!("s5code-rune: Could not clear persisted thread sidebar width.");
     }
 }
 
@@ -1803,6 +1899,15 @@ mod tests {
     }
 
     #[test]
+    fn a_snooze_time_that_passed_while_the_menu_was_open_warns() {
+        let mut s = App::new();
+        snooze_picked(&mut s, &["t".to_owned()], crate::data::now_ms() - 1);
+        assert_eq!(crate::shell::palette::toast_title(&s), Some("Could not snooze thread"));
+        assert_eq!(crate::shell::palette::toast_description(&s), Some("That snooze time has passed. Choose another time."));
+        assert!(s.ui.shell.sidebar.inflight.is_empty(), "FAILED: nothing is sent");
+    }
+
+    #[test]
     fn files_dropped_on_a_row_open_its_thread_and_folders_alone_do_nothing() {
         let mut s = App::new();
         s.route = Route::Home { project_id: None };
@@ -2040,6 +2145,32 @@ mod tests {
         assert_eq!(crate::shell::palette::toast_description(&s), Some("denied"));
         let flags: Vec<bool> = s.ui.shell.sidebar.inflight.iter().map(|f| f.quiet).collect();
         assert_eq!(flags, [false, true], "FAILED: the rest of the bulk action stays quiet, a lone delete does not");
+    }
+
+    #[test]
+    fn bulk_snooze_counts_partial_failures_after_all_replies() {
+        for (third_ok, expected) in [(true, "Failed to snooze 2 threads"), (false, "Failed to snooze threads")] {
+            let mut s = App::new();
+            s.src = crate::data::Source::Live(s5_net::Net::in_memory("http://local.test"));
+            let ids = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+            snooze_many(&mut s, &ids, crate::data::now_ms() + 60_000);
+            let requests: Vec<_> = s.ui.shell.sidebar.inflight.iter().map(|request| request.request).collect();
+            assert_eq!(requests.len(), 3);
+            for (index, reply) in [
+                (1, Err(json!({"message": "second"}))),
+                (0, Err(json!({"message": "first"}))),
+            ] {
+                s.src.net().unwrap().put_reply(requests[index], reply);
+                poll_inflight(&mut s);
+                assert!(crate::shell::palette::toast_title(&s).is_none());
+            }
+            let last = if third_ok { Ok(Value::Null) } else { Err(json!({"message": "third"})) };
+            s.src.net().unwrap().put_reply(requests[2], last);
+            poll_inflight(&mut s);
+            assert_eq!(crate::shell::palette::toast_title(&s), Some(expected));
+            assert_eq!(crate::shell::palette::toast_description(&s), Some("first"));
+            assert!(s.ui.shell.sidebar.snooze_batches.is_empty());
+        }
     }
 
     #[test]

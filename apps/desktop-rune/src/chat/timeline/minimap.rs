@@ -48,6 +48,7 @@ type Stamp = (String, [usize; 3], bool);
 pub struct State {
     /// The strip under the pointer or the keyboard, whose turn the preview shows.
     pub active: Option<usize>,
+    rail_focused: bool,
     cache: RefCell<Option<(Stamp, Rc<[Item]>)>>,
     /// The items whose prompts are in the timeline's viewport, by thread; set from the list's
     /// visible rows only when it changes.
@@ -217,12 +218,11 @@ pub(super) fn seen(app: &mut App, thread: &str, rows: Range<usize>) -> bool {
     true
 }
 
-fn jump(app: &mut App, tx: &mut Tx, list: &str, items: &[Item]) {
+fn jump(app: &mut App, tx: &mut Tx, list: &str, items: &[Item], fallback: Option<usize>) {
     let state = &mut app.ui.chat.timeline.minimap;
-    if let Some(item) = state.active.and_then(|i| items.get(i)) {
+    if let Some(item) = state.active.take().or(fallback).and_then(|i| items.get(i)) {
         tx.scroll_center_in(list.to_owned(), item.key.clone());
     }
-    state.active = None;
 }
 
 /// The minimap over the routed thread's timeline, in the gutter left of the chat lane.
@@ -265,9 +265,13 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
     let shown = active.and_then(|i| items.get(i));
     let label = format!("Jump to message: {}", shown.and_then(|i| i.user.as_deref()).unwrap_or("User message"));
     let (press_items, press_list) = (items.clone(), list.clone());
-    let rail = strips
+    let rail = el()
         .key("timeline-minimap")
+        .w(hit)
+        .h(rail_h)
+        .child(strips)
         .focusable(true)
+        .focus_ring(2.0, -2.0, t.c.ring)
         .role("button")
         .label(label)
         .cursor(rune::Cursor::Pointer)
@@ -280,28 +284,46 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 state.active = index;
             }
         })
-        .on_press_tx(move |app: &mut App, tx| jump(app, tx, &press_list, &press_items))
-        .on_key(move |app: &mut App, e: &KeyEvent, _: &mut Tx| {
+        .on_focus_change(move |app: &mut App, focused, _: &mut Tx| {
             let state = &mut app.ui.chat.timeline.minimap;
-            let base = state.active.or(current).unwrap_or(0);
-            state.active = Some(match e.key {
-                Key::Down => (base + 1).min(n - 1),
-                Key::Up => base.saturating_sub(1),
-                Key::Home => 0,
-                Key::End => n - 1,
-                _ => return false,
-            });
-            true
+            state.rail_focused = focused;
+            state.active = focused.then(|| state.active.unwrap_or(current.unwrap_or(0)));
+        })
+        .on_press_tx(move |app: &mut App, tx| {
+            jump(app, tx, &press_list, &press_items, None);
+            tx.blur();
+        })
+        .on_key({
+            let (items, list) = (items.clone(), list.clone());
+            move |app: &mut App, e: &KeyEvent, tx: &mut Tx| {
+                if e.key == Key::Enter || matches!(&e.key, Key::Text(text) if text == " ") {
+                    if !tx.key_repeat() {
+                        jump(app, tx, &list, &items, Some(current.unwrap_or(0)));
+                    }
+                    return true;
+                }
+                let state = &mut app.ui.chat.timeline.minimap;
+                let base = state.active.or(current).unwrap_or(0);
+                state.active = Some(match e.key {
+                    Key::Down => (base + 1).min(n - 1),
+                    Key::Up => base.saturating_sub(1),
+                    Key::Home => 0,
+                    Key::End => n - 1,
+                    _ => return false,
+                });
+                true
+            }
         });
 
     let mut root = el()
         .pin(Some(STRIP_LEFT), Some(((body_h - rail_h) / 2.0).max(0.0)), None, None)
         .w(hit)
         .h(rail_h)
-        .hover_group()
-        .on_hover_change(|app: &mut App, inside, _: &mut Tx| {
+        .hover_focus_group()
+        .on_hover_change(move |app: &mut App, inside, _: &mut Tx| {
             if !inside {
-                app.ui.chat.timeline.minimap.active = None;
+                let state = &mut app.ui.chat.timeline.minimap;
+                state.active = state.rail_focused.then(|| current.unwrap_or(0));
             }
         })
         .child(rail);
@@ -317,7 +339,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 let (list, row) = (list.clone(), items[index].key.clone());
                 button = button.on_press_tx(move |_: &mut App, tx| tx.scroll_center_in(list.clone(), row.clone()));
             }
-            root = root.child(el().key(key).absolute(-6.0, y).hover_group().child(button.group_opacity(0.0, 1.0)));
+            root = root.child(el().key(key).absolute(-6.0, y).hover_focus_group().child(button.group_opacity(0.0, 1.0)));
         }
     }
     if let Some(index) = active {

@@ -212,6 +212,25 @@ fn relative(path: &str, root: Option<&str>) -> Option<String> {
     (!rest.starts_with("../")).then(|| rest.to_owned())
 }
 
+pub fn file_menu(app: &mut App, url: &str, at: rune::PointerPress, _: &mut Tx) {
+    let Target::File { path, line } = classify(url) else { return };
+    let root = super::workspace_root(app);
+    if let Some(absolute) = menu_path(&path, root.as_deref()) {
+        crate::panel::markdown_file_menu(app, absolute, relative(&path, root.as_deref()), line, (at.x, at.y));
+    }
+}
+
+fn menu_path(path: &str, root: Option<&str>) -> Option<String> {
+    if path.starts_with('/') || path.starts_with(r"\\") || path.as_bytes().get(1) == Some(&b':') {
+        return Some(path.to_owned());
+    }
+    if path.starts_with('~') {
+        return None;
+    }
+    let root = root.filter(|root| !root.is_empty())?;
+    Some(format!("{}/{}", root.trim_end_matches(['/', '\\']), path))
+}
+
 fn open_file(app: &mut App, path: &str, line: Option<usize>) {
     if let Some(rel) = relative(path, super::workspace_root(app).as_deref()) {
         crate::panel::open_file_at(app, rel, line);
@@ -450,6 +469,7 @@ fn inline(app: &App, src: &str, key: &str, t: &T, ink: rune::Color, font: TextSt
             self::open(app, url, tx);
         }
     })
+    .on_link_secondary(file_menu)
 }
 
 pub fn help(url: &str) -> Option<String> {
@@ -510,6 +530,10 @@ mod tests {
     #[test]
     fn file_links_follow_the_web_heuristics() {
         assert_eq!(classify("src/main.rs"), file_at("src/main.rs", None));
+        assert_eq!(menu_path("/elsewhere/main.rs", Some("/workspace")).as_deref(), Some("/elsewhere/main.rs"));
+        assert_eq!(menu_path("../main.rs", Some("/workspace")).as_deref(), Some("/workspace/../main.rs"));
+        assert_eq!(menu_path(r"D:\elsewhere\main.rs", None).as_deref(), Some(r"D:\elsewhere\main.rs"));
+        assert_eq!(menu_path("src/main.rs", None), None);
         assert_eq!(classify("src/main.rs:12"), file_at("src/main.rs", Some(12)));
         assert_eq!(classify("src/main.rs:12:4"), file_at("src/main.rs", Some(12)));
         assert_eq!(classify("/home/me/app/a.ts#L7C2"), file_at("/home/me/app/a.ts", Some(7)));

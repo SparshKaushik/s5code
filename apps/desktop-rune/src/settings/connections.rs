@@ -58,6 +58,7 @@ pub struct Ui {
     local_disabled: bool,
     local_confirm: bool,
     local_error: Option<String>,
+    pub(crate) wsl: crate::desktop::wsl::Ui,
     /// The saved environments when Add environment opened; any change means the pairing landed.
     adding: Option<Vec<Saved>>,
     /// Add environment's SSH mode, and whether its host suggestions are showing.
@@ -163,8 +164,14 @@ pub fn poll(s: &mut App) -> bool {
         if page.as_deref() == Some("connections") {
             s.ui.settings.connections.local_disabled = desktop_settings().get::<bool>(LOCAL_KEY) == Some(false);
         }
+        #[cfg(windows)]
+        if page.as_deref() == Some("access") && crate::host::wsl_managed() {
+            s.ui.settings.connections.wsl.load(s.ui.panel.waker.clone());
+        }
         changed = true;
     }
+    #[cfg(windows)]
+    { changed |= s.ui.settings.connections.wsl.poll(); }
     if let Some(label) = s.ui.env.route_added.take() {
         let ui = &s.ui.settings.connections;
         let alias = ui.route_target.as_deref().filter(|_| ui.ssh).and_then(|id| env::ssh::alias(s, id)).map(str::to_owned);
@@ -219,19 +226,23 @@ pub fn poll(s: &mut App) -> bool {
 
 pub fn escape(s: &mut App) -> bool {
     let ui = &mut s.ui.settings.connections;
-    ui.env_icon_menu = false;
-    let closed = ui.env_menu.take().is_some()
+    if std::mem::take(&mut ui.wsl.open) || ui.wsl.confirm.take().is_some() { return true; }
+    let icon_was_open = std::mem::take(&mut ui.env_icon_menu);
+    let closed = icon_was_open || ui.env_menu.take().is_some()
         || ui.remove.take().is_some()
         || ui.route_remove.take().is_some()
         || ui.forget.take().is_some()
         || std::mem::take(&mut ui.local_confirm)
         || std::mem::take(&mut ui.ssh_suggest)
-        || ui.adding.take().is_some()
         || std::mem::take(&mut ui.link_machine_open)
         || ui.machines.select.take().is_some()
         || ui.machines.confirm.take().is_some()
         || ui.machines.confirm_row.take().is_some();
     if closed {
+        return true;
+    }
+    if ui.adding.is_some() {
+        close_add(s);
         return true;
     }
     if ui.linking {
@@ -257,7 +268,13 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
             super::machines::confirm_dialog(s, t, layers);
             let _ = super::machines::sections(s, t, layers);
         }
-        Some("access") => super::access::overlays(s, t, layers),
+        Some("access") => {
+            super::access::overlays(s, t, layers);
+            if crate::desktop::wsl::visible(s) {
+                let _ = crate::desktop::wsl::controls::rows(s, t, layers);
+                crate::desktop::wsl::controls::confirm(s, t, layers);
+            }
+        }
         _ => {}
     }
 }
@@ -513,7 +530,13 @@ fn saved_row(s: &App, t: &T, saved: &Saved) -> El {
     if updating || super::machines::row_failure(s, &saved.id).is_some() {
         let (line, color) = match super::machines::row_failure(s, &saved.id).filter(|_| !updating) {
             Some(message) => (message.to_owned(), t.c.destructive),
-            None => ("Downloading…".to_owned(), t.c.foreground),
+            None => {
+                let stage = match crate::chat::server_update::status_on(s, &saved.id) {
+                    crate::chat::server_update::Status::Running { stage, .. } => stage.label(),
+                    _ => "Downloading…",
+                };
+                (stage.to_owned(), t.c.foreground)
+            }
         };
         identity = identity.child(
             row().mt(4.0).gap(8.0).center_y().child(el().w(6.0).h(6.0).radius(3.0).fill(color)).child(text(line.clone()).font(theme::XS_MEDIUM).color(color).truncate().help(line).shrink().min_w(0.0)),
@@ -1001,6 +1024,13 @@ fn close_add(s: &mut App) {
     ui.route_target = None;
     ui.ssh = false;
     ui.ssh_suggest = false;
+    s.ui.env.host = TextEdit::new("");
+    s.ui.env.code = TextEdit::new("");
+    s.ui.env.error = None;
+    s.ui.env.ssh.host = TextEdit::new("");
+    s.ui.env.ssh.username = TextEdit::new("");
+    s.ui.env.ssh.port = TextEdit::new("");
+    s.ui.env.ssh.error = None;
 }
 
 /// Web's "Could not add backend" toast when a remote pairing fails; the error also stays inline.
@@ -1020,6 +1050,12 @@ fn add_remote(s: &mut App) {
     }
     if !env::pairing(s) {
         pairing_failed(s);
+    }
+}
+
+fn submit_ssh(s: &mut App, _: &mut rune::Tx) {
+    if !s.ui.env.ssh.host.text.trim().is_empty() {
+        add_ssh(s);
     }
 }
 
@@ -1208,7 +1244,7 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.host)
         .on_change(|s: &mut App, _| s.ui.settings.connections.ssh_suggest = true)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut host_field = col().w_full().gap(6.0).child(text("SSH host or alias").font(theme::XS_MEDIUM).color(t.c.foreground)).child(host);
@@ -1260,14 +1296,14 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .placeholder("root")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.username)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let port = kit::Input::new(&ui.port)
         .placeholder("22")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.port)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut body = col()
@@ -1874,6 +1910,40 @@ mod tests {
 
     fn link(status: &str, expires_at: &str, error: Option<&str>) -> Value {
         json!({"status": status, "expiresAt": expires_at, "lastError": error})
+    }
+
+    #[test]
+    fn enter_in_ssh_fields_waits_until_a_host_is_entered() {
+        let mut app = App::new();
+        app.ui.env.ssh.host = TextEdit::new("   ");
+        submit_ssh(&mut app, &mut rune::Tx::default());
+        assert!(app.ui.env.ssh.error.is_none());
+
+        add_ssh(&mut app);
+        assert_eq!(app.ui.env.ssh.error.as_deref(), Some("SSH host or alias is required."));
+    }
+
+    #[test]
+    fn escape_dismisses_ssh_suggestions_then_clears_the_connection_form() {
+        let mut app = App::new();
+        let ui = &mut app.ui.settings.connections;
+        ui.adding = Some(Vec::new());
+        ui.route_target = Some("box".into());
+        ui.ssh = true;
+        ui.ssh_suggest = true;
+        app.ui.env.host = TextEdit::new("backend.example.com");
+        app.ui.env.ssh.host = TextEdit::new("box");
+        app.ui.env.ssh.error = Some("Could not connect".into());
+
+        assert!(escape(&mut app));
+        assert!(app.ui.settings.connections.adding.is_some());
+        assert_eq!(app.ui.env.ssh.host.text, "box");
+        assert!(escape(&mut app));
+        assert!(app.ui.settings.connections.adding.is_none());
+        assert!(app.ui.settings.connections.route_target.is_none());
+        assert!(app.ui.env.host.text.is_empty());
+        assert!(app.ui.env.ssh.host.text.is_empty());
+        assert!(app.ui.env.ssh.error.is_none());
     }
 
     #[test]

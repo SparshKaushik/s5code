@@ -359,7 +359,7 @@ pub(crate) fn scene_host(s: &mut App) {
     start_new(s);
     let host = |kind: &str, account: &str| json!({"kind": kind, "status": "available", "auth": {"status": "authenticated", "account": account}});
     let add = &mut s.ui.shell.palette.add;
-    add.discovery = Some(json!({"sourceControlProviders": [host("github", "octo"), host("gitlab", "octo")]}));
+    add.discovery = Some(json!({"sourceControlProviders": [host("github", "octo"), host("gitlab", "octo"), host("forgejo", "octo"), host("bitbucket", "octo")]}));
     add.publish = true;
     add.host_open = true;
     s.ui.shell.palette.query = rune::TextEdit::new("demo-app");
@@ -718,7 +718,10 @@ pub fn environment_items(s: &App) -> Vec<Item> {
 /// Whether picked folders can come from this device's file manager: only for this device's
 /// own environment (`CP:2394`).
 pub fn can_pick_locally(s: &App) -> bool {
-    target(s) == crate::env::LOCAL
+    let key = target(s);
+    #[cfg(windows)]
+    if crate::env::wsl_distro(s, &key).is_some() { return true; }
+    key == crate::env::LOCAL
 }
 pub fn choose(s: &mut App, source: Source) {
     s.ui.shell.palette.add.clone = None;
@@ -989,13 +992,35 @@ pub fn pick_folder(s: &mut App, tx: &mut Tx) {
         if dir.is_empty() { query.clone() } else { dir }
     };
     let initial = resolve(&initial, current_cwd(s).as_deref());
+    #[cfg(windows)]
+    let wsl = crate::env::wsl_distro(s, &target(s)).map(str::to_owned);
+    #[cfg(windows)]
+    let initial = wsl.as_ref().and_then(|distro| {
+        crate::desktop::wsl::linux_to_unc(distro, &initial)
+            .or_else(|| crate::desktop::wsl::linux_to_unc(distro, "/home"))
+    }).unwrap_or(initial);
     let mut options = rune::FileDialogOptions { title: "Add project".into(), ..Default::default() };
     if initial.starts_with('/') || windows_absolute(&initial) {
         options.directory = Some(initial.into());
     }
-    tx.open_folder(options, |s: &mut App, picked: rune::FileDialogResult, _| {
+    tx.open_folder(options, move |s: &mut App, picked: rune::FileDialogResult, _| {
         if let Ok(Some(path)) = picked {
-            add(s, &path.display().to_string());
+            let path = path.to_string_lossy();
+            #[cfg(windows)]
+            if let Some(distro) = &wsl {
+                use crate::desktop::wsl::{drive_to_linux, unc_to_linux};
+                if crate::env::wsl_distro(s, &target(s)) != Some(distro.as_str()) { return; }
+                if let Some((owner, linux)) = unc_to_linux(&path) {
+                    if owner.eq_ignore_ascii_case(distro) { add(s, &linux); }
+                    else { toast(s, "Failed to add project", Some("Choose a folder in the selected WSL distro.")); }
+                } else if let Some(linux) = drive_to_linux(&path) {
+                    add(s, &linux);
+                } else {
+                    toast(s, "Failed to add project", Some("Could not translate the selected path for WSL."));
+                }
+                return;
+            }
+            add(s, &path);
         }
     });
 }

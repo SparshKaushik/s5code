@@ -86,6 +86,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("update-everything-confirm", |s| sidebar::everything::scene(s, "confirm")),
     ("update-capsule", |s| sidebar::everything::scene(s, "capsule")),
     ("update-capsule-retry", |s| sidebar::everything::scene(s, "retry")),
+    ("update-capsule-relaunch", |s| sidebar::everything::scene(s, "relaunch")),
     ("update-release-notes", |s| sidebar::everything::scene(s, "notes")),
     ("sidebar-regenerating", |s| {
         open_titled(s, "Replay showcase");
@@ -177,7 +178,6 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     overlays.extend(quit::overlay(s, t));
     rune_kit::root(body, overlays)
         .on_key_up(quit::on_key_up)
-        .on_window_focus(|s: &mut App, focused, _| crate::notify::window_focus(s, focused))
 }
 
 #[cfg(test)]

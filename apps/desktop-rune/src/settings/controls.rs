@@ -16,6 +16,18 @@ pub fn press_if(control: El, allowed: bool, f: impl Fn(&mut App) + 'static) -> E
     if allowed { control.on_press(f) } else { control.disabled(true).inert().opacity(0.64) }
 }
 
+pub(super) fn activate_on_return(control: El, press: impl Fn(&mut App) + Clone + 'static) -> El {
+    control.on_press(press.clone()).on_key(move |s: &mut App, event, tx| {
+        if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            press(s);
+        }
+        true
+    })
+}
+
 pub fn switch(s: &App, t: &T, key: &str, label: &str) -> El {
     let current = value(s, key);
     let on = if key == "sidebarProjectGroupingMode" {
@@ -83,6 +95,9 @@ pub fn select_width(key: &str) -> f32 {
 }
 
 fn current_label(s: &App, key: &str, options: &[(Value, String)]) -> String {
+    if key == "sourceControlWritingStyle.mode" && super::scope::mixed(s, key) {
+        return "Mixed".to_owned();
+    }
     // `WorktreeSubmodulesRow` with no environment to resolve against.
     if key == "worktreeSubmodules" && s.state().config.is_none() {
         return "Unavailable".to_owned();
@@ -410,6 +425,9 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
     };
     // A field that belongs under the control, like web's custom instructions under the mode.
     let area = &spec["textarea"];
+    // Web's mixed writing style trades the instructions field for one draft sent to every environment.
+    let mixed_style = key == "sourceControlWritingStyle.mode" && super::scope::mixed(s, "sourceControlWritingStyle");
+    let children = if mixed_style { Some(super::scope::all_instructions(s, t)) } else { children };
     let children = children.or_else(|| {
         (area["key"].is_string() && visible(s, area)).then(|| {
             textarea(
@@ -421,7 +439,7 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             )
         })
     });
-    let ctrl = super::permissions::gate(key, ctrl, lock);
+    let ctrl = row().key(super::focus_key(search_title)).center_y().child(super::permissions::gate(key, ctrl, lock));
     let line = row().w_full().gap(32.0).center_y().child(copy).child(ctrl);
     // `SettingsRow` children sit under the copy and control: `pt-3 pb-1` instead of `py-3`.
     let row = match children {
@@ -537,7 +555,7 @@ pub fn textarea(s: &App, t: &T, key: &str, label: &str, placeholder: &str) -> El
 pub fn input(s: &App, t: &T, key: &str, width: f32, placeholder: &str, default_size: bool) -> El {
     let current = value(s, key);
     let edit = s.ui.settings.edits.get(key).cloned().unwrap_or_else(|| rune::TextEdit::new(super::input_text(&current)));
-    let (k1, k2) = (key.to_owned(), key.to_owned());
+    let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
     let (height, pad) = if default_size { (32.0, 11.0) } else { (28.0, 9.0) };
     rune::text_input(&edit, theme::TEXT_SM)
         .key(format!("setting-{key}"))
@@ -559,7 +577,19 @@ pub fn input(s: &App, t: &T, key: &str, width: f32, placeholder: &str, default_s
                 .entry(k1.clone())
                 .or_insert_with(|| edit.clone())
         })
-        .on_submit(move |s: &mut App, _| {
+        .on_input_key(move |s: &mut App, e, _| {
+            if e.key != rune::Key::Escape || !k3.starts_with("fontFamily") {
+                return false;
+            }
+            let mut restored = rune::TextEdit::new(super::input_text(&value(s, &k3)));
+            restored.focused = true;
+            s.ui.settings.edits.insert(k3.clone(), restored);
+            true
+        })
+        .on_submit(move |s: &mut App, tx| {
+            if k2.starts_with("project::") && k2.ends_with("::title") {
+                tx.blur();
+            }
             if let Some(text) = s.ui.settings.edits.get(&k2).map(|e| e.text.clone()) {
                 super::commit_text(s, &k2, &text);
             }

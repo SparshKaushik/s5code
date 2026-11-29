@@ -38,7 +38,7 @@ pub(crate) mod telemetry;
 pub(crate) mod project_icon;
 mod projects;
 pub(crate) mod providers;
-mod scope;
+pub(crate) mod scope;
 pub mod search;
 pub(crate) mod snapshots;
 mod snooze;
@@ -72,6 +72,8 @@ pub struct Ui {
     pub theme_conflict: Option<Value>,
     pub theme_search: themes::Search,
     pub theme_editor: Option<Value>,
+    /// The theme editor's open color picker.
+    pub theme_picker: Option<themes::Picker>,
     pub theme_name: TextEdit,
     pub theme_colors: HashMap<String, TextEdit>,
     pub peer_url: TextEdit,
@@ -101,9 +103,16 @@ pub struct Ui {
     pub fonts_applied: Option<(String, String)>,
     pub provider: Option<String>,
     pub project: Option<String>,
-    pub environment_only: bool,
+    /// The environment settings are scoped to (web's `machine` search param); None is all of them.
+    pub machine: Option<String>,
     pub environment_scope_open: bool,
     pub scope_open: bool,
+    /// The open scope menu's search, once it lists more than six choices.
+    pub scope_search: TextEdit,
+    /// Web's "Write custom instructions for all" draft, while the writing style is mixed.
+    pub all_instructions: Option<TextEdit>,
+    /// Groups expanded in the inheritance popover when environments resolve differently.
+    pub inheritance_open: std::collections::HashSet<usize>,
     pub open_select: Option<String>,
     /// The installed-font menus' search and open state, by setting key.
     pub font_pickers: HashMap<String, crate::kit::ComboboxState>,
@@ -124,6 +133,7 @@ pub struct Ui {
     pub edits: HashMap<String, TextEdit>,
     pub optimistic_settings: Option<Value>,
     pub pending: HashMap<u64, String>,
+    project_metadata: HashMap<u64, projects::MetadataWrite>,
     pub error: Option<String>,
     /// Open `AdvancedSettings` folds by page; like web's per-fold state, leaving a page closes them.
     pub advanced: std::collections::HashSet<String>,
@@ -159,6 +169,11 @@ pub fn appearance(client: &client::ClientSettings) -> Appearance {
         Some("dark") => Appearance::Dark,
         _ => Appearance::System,
     }
+}
+
+/// The environment Settings talks to for its scope; `env::follow` keeps it in focus there.
+pub fn scoped_environment(s: &App) -> String {
+    scope::environment(s)
 }
 
 pub fn server_settings(s: &App) -> &Value {
@@ -241,7 +256,7 @@ pub fn nested_object(s: &App, parent: &str) -> Value {
     complete_object(parent, value(s, parent))
 }
 
-fn complete_object(parent: &str, stored: Value) -> Value {
+pub(super) fn complete_object(parent: &str, stored: Value) -> Value {
     let mut object = scope::defaults()[parent].clone();
     if !object.is_object() {
         object = json!({});
@@ -334,9 +349,11 @@ pub fn update(s: &mut App, key: &str, value: Value) {
         return update(s, AUTO_SETTLE_DAYS, if value == true { days } else { Value::Null });
     }
     if let Some((parent, field)) = nested(key) {
+        // Other environments get the field alone and merge it into their own object.
+        let fan = json!({field: value.clone()});
         let mut object = nested_object(s, parent);
         object[field] = value;
-        return update(s, parent, object);
+        return write_server(s, parent, object, fan);
     }
     if let Some(key) = key.strip_prefix("project::") {
         if let Some((id, field)) = key.split_once("::") {
@@ -389,17 +406,20 @@ pub fn update(s: &mut App, key: &str, value: Value) {
             s.client_settings.save();
         }
     } else {
-        let patch = if let Some(project) =
-            s.ui.settings
-                .project
-                .as_ref()
-                .filter(|_| scope::project_key(key))
-        {
-            scope::override_patch(server_settings(s), project, key, Some(value))
-        } else {
-            json!({key:value})
-        };
-        request(s, "server.updateSettings", json!({"patch":patch}));
+        write_server(s, key, value.clone(), value);
+    }
+}
+
+/// Saves a server setting for the scope: a project override, or the environment's value, which
+/// "All environments" also sends to the other connected environments as `fan`.
+pub(super) fn write_server(s: &mut App, key: &str, value: Value, fan: Value) {
+    if let Some(project) = s.ui.settings.project.as_ref().filter(|_| scope::project_key(key)) {
+        let patch = scope::override_patch(server_settings(s), project, key, Some(value));
+        return request(s, "server.updateSettings", json!({"patch":patch}));
+    }
+    request(s, "server.updateSettings", json!({"patch": {key: value}}));
+    if s.ui.settings.project.is_none() {
+        scope::fan_out(s, move |_| json!({key: fan.clone()}));
     }
 }
 
@@ -656,7 +676,10 @@ pub fn poll(s: &mut App) -> bool {
         if let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) {
             let method = s.ui.settings.pending.remove(&id).unwrap();
             let provider_upsert = s.ui.settings.providers_ui.upserts.remove(&id);
-            if browser_profiles::answered(s, id, reply.is_ok()) {
+            if browser_profiles::answered(s, id, reply.is_ok())
+                || keybindings::answered(s, id, &method, &reply)
+                || projects::metadata_answered(s, id, &reply)
+            {
                 changed = true;
                 continue;
             }
@@ -911,6 +934,9 @@ fn open_result(s: &mut App, page: &str, title: &str) {
 
 /// Opens `page` scrolled to the setting titled `title`, as a settings search target does.
 pub fn open_setting(s: &mut App, page: &str, title: &str) {
+    if page == "keybindings" {
+        s.ui.settings.keybinding_search.clear();
+    }
     // Web keeps the `code-font` anchor on the simple Monospace row; only Prompt and Terminal
     // font need the separate rows (`revealSettingsSearchTarget`).
     let separate = value(s, "typographyAdvanced") == true;
@@ -925,6 +951,10 @@ pub fn open_setting(s: &mut App, page: &str, title: &str) {
 }
 
 /// The key on a setting's title text, so a search result can scroll to it.
+pub(super) fn focus_key(title: &str) -> String {
+    format!("setting-control-{}", search::normalize(title))
+}
+
 pub fn title_key(title: &str) -> String {
     format!("setting-title-{}", search::normalize(title))
 }
@@ -964,7 +994,7 @@ pub fn pulsed(s: &App, t: &T, title: &str, row: El) -> El {
 
 /// Web's `SettingsScopeBoundary`: a server page scoped to one environment that isn't connected.
 fn reconnect_notice(s: &App, path: &str) -> Option<String> {
-    if scope::device_only(path) || path == "projects" || !s.ui.settings.environment_only {
+    if scope::device_only(path) || path == "projects" || s.ui.settings.machine.is_none() {
         return None;
     }
     if matches!(s.state().conn, s5_net::Conn::Open) {
@@ -1200,6 +1230,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     // second result on the same page scrolls too.
     if let Some(title) = s.ui.settings.reveal.clone() {
         let key = title_key(&title);
+        let focus = focus_key(&title);
         scroller = scroller.child(el().key(format!("settings-reveal-{key}")).size(0.0, 0.0).on_layout_tx(
             move |s: &mut App, _, tx: &mut rune::Tx| {
                 if let Some(title) = s.ui.settings.reveal.take() {
@@ -1207,6 +1238,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
                     tx.wake_after(std::time::Duration::from_millis(PULSE_STEP_MS as u64));
                 }
                 tx.scroll_center_in(scroll.clone(), key.clone());
+                tx.focus_first_in(focus.clone());
             },
         ));
     }
@@ -1326,6 +1358,22 @@ fn scene_from_thread(s: &mut App) {
 }
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("settings-access-wsl", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, false);
+    }),
+    ("settings-access-wsl-distros", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, false);
+        s.ui.settings.connections.wsl.open = true;
+    }),
+    ("settings-access-wsl-confirm", |s| {
+        scene(s, "access");
+        s.ui.settings.connections.page = Some("access".into());
+        crate::desktop::wsl::scene(s, true);
+    }),
     ("settings-connections-add-remote", |s| {
         scene(s, "connections");
         connections::scene(s, "add-remote");
@@ -1404,6 +1452,34 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("settings-projects", |s| scene(s, "projects")),
     ("settings-source-control", |s| scene(s, "source-control")),
+    ("settings-scope-environment-menu", |s| {
+        scene(s, "source-control");
+        scope::scene_environments(s, [json!({}), json!({})]);
+        s.ui.env.saved.push(crate::env::Saved { id: "env-pi".into(), label: "Raspberry Pi".into(), base: "http://10.0.0.9:3773".into(), bearer: String::new() });
+        crate::env::park(s, "env-pi", crate::data::Source::Fixture(crate::data::empty_state()));
+        s.ui.settings.environment_scope_open = true;
+    }),
+    ("settings-source-control-mixed-style", |s| {
+        scene(s, "source-control");
+        scope::scene_environments(s, [json!({"sourceControlWritingStyle": {"mode": "custom", "customInstructions": "Keep titles short."}}), json!({})]);
+        s.ui.settings.all_instructions = Some(TextEdit::new("Write titles in the imperative mood."));
+    }),
+    ("settings-scope-inheritance-environments", |s| {
+        scene(s, "source-control");
+        scope::scene_environments(s, [json!({"sourceControlWritingStyle": {"mode": "custom", "customInstructions": "Keep titles short."}}), json!({})]);
+        s.ui.settings.inheritance = Some("sourceControlWritingStyle.mode".into());
+        s.ui.settings.inheritance_open.insert(0);
+    }),
+    ("settings-scope-same-on-all-machines", |s| {
+        scene(s, "source-control");
+        scope::scene_environments(s, [json!({}), json!({})]);
+        s.ui.settings.inheritance = Some("reviewGuidesEnabled".into());
+    }),
+    ("settings-projects-unavailable-environment", |s| {
+        scene(s, "projects");
+        scope::scene_environments(s, [json!({}), json!({})]);
+        s.ui.settings.machine = Some("env-gone".into());
+    }),
     ("settings-worktrees", |s| scene(s, "worktrees")),
     ("settings-connections", |s| scene(s, "connections")),
     ("settings-access", |s| scene(s, "access")),
@@ -1538,11 +1614,34 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene(s, "projects");
         s.ui.settings.project = s.state().projects.first().map(|p| crate::data::s(p, "id").to_owned());
     }),
+    ("settings-projects-mixed-actions", |s| {
+        scene(s, "projects");
+        let crate::data::Source::Fixture(local) = &mut s.src else { return };
+        let Some(project) = local.projects.first_mut() else { return };
+        project["repositoryIdentity"] = json!({"canonicalKey": "github.com/team/app"});
+        project["scripts"] = json!([{"id": "dev", "name": "Dev", "command": "bun dev", "icon": "play"}]);
+        s.ui.settings.project = project["id"].as_str().map(str::to_owned);
+        let mut other = project.clone();
+        other["id"] = json!("mixed-actions-remote");
+        other["scripts"] = json!([{"id": "build", "name": "Build", "command": "bun build", "icon": "build"}]);
+        let mut remote = crate::data::empty_state();
+        remote.config = Some(json!({"settings": {}}));
+        remote.projects.push(other);
+        crate::env::park(s, "mixed-actions-remote", crate::data::Source::Fixture(remote));
+        crate::env::drain(s);
+    }),
     ("settings-storage", |s| scene(s, "storage")),
     ("settings-diagnostics", |s| {
         scene(s, "diagnostics");
         diagnostics::fixture(s);
         resource_telemetry::fixture(s);
+    }),
+    ("settings-diagnostics-pinned-header", |s| {
+        scene(s, "diagnostics");
+        diagnostics::fixture(s);
+        resource_telemetry::fixture(s);
+        diagnostics::fixture_long_spans(s);
+        s.ui.settings.scene_bottom = true;
     }),
     ("settings-open-source-licenses", |s| {
         scene(s, "open-source-licenses");
@@ -1603,6 +1702,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene(s, "browser");
         s.client_settings.values.insert("browserDefaultViewport".into(), json!({"_tag": "preset", "width": 390, "height": 844, "presetId": "iphone-12-pro"}));
         open_setting(s, "browser", "Default browser viewport");
+        // One frame can't wait for the reveal's scroll; the open fold sits just above the page's end.
+        s.ui.settings.scene_bottom = true;
     }),
     ("settings-browser-profile-menu", |s| browser_profiles_scene(s, false, Some("profile-work"))),
     ("settings-browser-profile-menu-light", |s| browser_profiles_scene(s, true, Some("profile-work"))),
@@ -1660,6 +1761,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-theme-editor", |s| theme_editor_scene(s, "open")),
     ("settings-theme-editor-inspecting", |s| theme_editor_scene(s, "inspecting")),
     ("settings-theme-editor-resized", |s| theme_editor_scene(s, "resized")),
+    ("settings-theme-editor-picker", |s| theme_editor_scene(s, "picker")),
     ("settings-providers-codex-managed", providers_codex_managed),
     ("settings-providers-custom-model-options", providers_custom_model_options),
     ("settings-providers-custom-model-copy-from", |s| {
@@ -1907,6 +2009,10 @@ pub fn on_key(s: &mut App, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         {
             return true;
         }
+        if let Some(picker) = s.ui.settings.font_pickers.values_mut().find(|picker| picker.open) {
+            picker.close();
+            return true;
+        }
         if s.ui.settings.open_select.take().is_some() || background::escape(s) {
             return true;
         }
@@ -1938,9 +2044,6 @@ pub fn on_key(s: &mut App, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             return true;
         }
         if tasks::escape(s) || secrets::escape(s) || licenses::escape(s) {
-            return true;
-        }
-        if s.ui.settings.open_select.take().is_some() {
             return true;
         }
         if keybindings::escape(s) {
@@ -2129,6 +2232,7 @@ mod reveal_tests {
         rt.update(|s, _| crate::settings::open_setting(s, "general", "Thread notifications"));
         settle(&mut rt);
         assert!(in_view(&rt, "Thread notifications"), "FAILED: a second result on the same page scrolls too");
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("setting-control-thread notifications")));
     }
 
     /// Web settings this client doesn't draw yet; their results open the page without scrolling.

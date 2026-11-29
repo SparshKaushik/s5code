@@ -32,6 +32,7 @@ pub struct MenuItem {
     checked: Option<bool>,
     radio: bool,
     option: bool,
+    hide_indicator: bool,
     inset: bool,
     touch: bool,
     danger: bool,
@@ -63,6 +64,7 @@ impl MenuItem {
             checked: None,
             radio: false,
             option: false,
+            hide_indicator: false,
             inset: false,
             touch: false,
             danger: false,
@@ -124,6 +126,11 @@ impl MenuItem {
         self.option = true;
         self
     }
+    /// Web `SelectItem hideIndicator`: the picked option shows by its fill alone, without a check.
+    pub fn hide_indicator(mut self) -> Self {
+        self.hide_indicator = true;
+        self
+    }
     pub fn radio(mut self, value: bool) -> Self {
         self.checked = Some(value);
         self.radio = true;
@@ -160,6 +167,11 @@ impl MenuItem {
         self.acts.transform(f);
         self
     }
+    /// Menu bar commands still act on the field or selection below the bar.
+    pub(crate) fn preserve_editor_focus(self) -> Self {
+        self.transform(Box::new(|row| row.focusable(false).preserve_focus_on_press(true).keeps_text_selection()))
+    }
+
     pub fn on_select<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
         let f = Rc::new(f);
         let pick = f.clone();
@@ -384,7 +396,7 @@ impl MenuItem {
                     }),
             );
         }
-        if self.radio && !native {
+        if self.radio && !native && !self.hide_indicator {
             e = e.child(mark(self.checked == Some(true)));
         }
         if let Some(trailing) = self.trailing {

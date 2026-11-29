@@ -452,6 +452,9 @@ fn option_grid(s: &App, t: &T, featured: bool) -> El {
             .center_y()
             .role("radio")
             .label(label)
+            .focusable(true)
+            .focus_selected(checked)
+            .focus_ring(2.0, -2.0, t.c.ring)
             .checked(checked)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut App| {
@@ -480,7 +483,7 @@ fn option_grid(s: &App, t: &T, featured: bool) -> El {
         cards.push(option);
     }
     // Web's `grid sm:grid-cols-2` inside a `gap-3` radio group: two equal columns.
-    let mut grid = col().w_full().gap(12.0).role("radiogroup").label(if featured { "Provider" } else { "More providers" });
+    let mut grid = col().w_full().gap(12.0).role("radiogroup").focus_group().label(if featured { "Provider" } else { "More providers" });
     let mut cards = cards.into_iter();
     while let Some(first) = cards.next() {
         let mut pair = row().w_full().child(row().w_frac(0.5).pr(6.0).child(first));
@@ -1019,17 +1022,16 @@ pub fn dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 step = step.child(note);
             }
             if more_allowed {
-                step = step.child(
-                    row().pt(8.0).child(
-                        kit::Button::new(if w.more { "Show less" } else { "Show more" })
-                            .variant("ghost-muted")
-                            .size("xs")
-                            .icon(if w.more { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
-                            .on_press(|s: &mut App| wizard(s).more ^= true)
-                            .build(t)
-                            .expanded(w.more),
-                    ),
-                );
+                let more = kit::Button::new(if w.more { "Show less" } else { "Show more" })
+                    .variant("ghost-muted")
+                    .size("xs")
+                    .icon(if w.more { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
+                    .build(t)
+                    .expanded(w.more);
+                step = step.child(row().pt(8.0).child(super::controls::activate_on_return(
+                    more,
+                    |s: &mut App| wizard(s).more ^= true,
+                )));
             }
             if w.more && more_allowed {
                 step = step.child(col().w_full().pt(16.0).child(option_grid(s, t, false)));
@@ -1082,20 +1084,20 @@ pub fn dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 .build(t),
         );
     } else {
-        footer = footer.child(
-            kit::Button::new(if step == 0 { "Cancel" } else { "Back" })
-                .variant(if step == 0 { "ghost-muted" } else { "outline" })
-                .size("sm")
-                .disabled(busy)
-                .on_press(move |s: &mut App| {
-                    if step == 0 {
-                        s.ui.settings.provider_picker = false;
-                    } else {
-                        wizard(s).step = step - 1;
-                    }
-                })
-                .build(t),
-        );
+        let back = kit::Button::new(if step == 0 { "Cancel" } else { "Back" })
+            .variant(if step == 0 { "ghost-muted" } else { "outline" })
+            .size("sm")
+            .disabled(busy)
+            .build(t);
+        footer = footer.child(if busy { back } else {
+            super::controls::activate_on_return(back, move |s: &mut App| {
+                if step == 0 {
+                    s.ui.settings.provider_picker = false;
+                } else {
+                    wizard(s).step = step - 1;
+                }
+            })
+        });
         let last = step + 1 == step_labels(w).len();
         // A policy that pins Codex's setup mode leaves no managed ChatGPT account to add.
         let chatgpt = policy::config_reason(policy::of(s), "codex", "setupMode").is_none();
