@@ -1170,6 +1170,12 @@ pub fn scene_linked(app: &mut App, key: &str, name: &str, kind: Kind, failed: bo
     app.ui.chat.timeline.assets.media.entries.insert(key.to_owned(), Entry { media, request: None, loaded, failed });
 }
 
+/// Scenes: a sent video attachment ready under `id`, a clip made here where it can play.
+pub fn scene_ready(app: &mut App, id: &str, name: &str) {
+    let media = Media { kind: Kind::Video, name: name.to_owned(), reference: None, open_file: None };
+    app.ui.chat.timeline.assets.ready.insert(id.to_owned(), scene_loaded(&media));
+}
+
 /// Scenes: the lightbox open on the first of `gallery`.
 pub fn scene_open(app: &mut App, gallery: Vec<String>) {
     let assets = &mut app.ui.chat.timeline.assets;
