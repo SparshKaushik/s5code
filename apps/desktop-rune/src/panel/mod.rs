@@ -7,7 +7,7 @@ pub(crate) mod device;
 pub(crate) mod diff;
 pub mod drawer;
 mod favicon;
-mod file_preview;
+pub(crate) mod file_preview;
 mod file_viewers;
 pub const FILE_VIEWER_SCENES: &[(&str, fn(&mut App))] = file_viewers::SCENES;
 mod files;

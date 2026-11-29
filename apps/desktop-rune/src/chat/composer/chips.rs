@@ -366,33 +366,31 @@ pub fn with_skills(text: String, chips: Vec<Shown>, skills: &[&Value]) -> (Strin
 }
 
 /// skillPopoverDescription, or the popover's fallback.
-fn skill_help(skill: Option<&Value>) -> String {
+pub fn skill_help(skill: Option<&Value>) -> String {
     let description = skill.map(|k| [s(k, "description").trim(), s(k, "shortDescription").trim()]).and_then(|d| d.into_iter().find(|d| !d.is_empty()));
     description.unwrap_or("No description is available for this skill.").to_owned()
 }
 
-/// A bubble's skill chips as links: the description on hover; a press opens the instructions.
+/// A bubble's skill chips as links; a press opens the skill's popover (SkillChipPopover).
 pub fn skill_links(shown: &[Shown], skills: &[&Value]) -> Vec<Link> {
     let accent = look("skill", None).map_or(Color::TRANSPARENT, |(a, _)| a);
     shown
         .iter()
         .map(|c| {
-            let skill = skills.iter().find(|k| s(k, "name") == c.id).copied();
-            Link::new(c.range.clone(), format!("{SKILL_LINK}{}", c.id)).role("button").hover(LinkPaint::new().underline(accent)).help(skill_help(skill))
+            let label = skills.iter().find(|k| s(k, "name") == c.id).map_or_else(|| c.id.clone(), |k| skill_label(k));
+            Link::new(c.range.clone(), format!("{SKILL_LINK}{}", c.id)).role("button").hover(LinkPaint::new().underline(accent)).label(format!("Skill {label}. Show details"))
         })
         .collect()
 }
 
-/// "View instructions": a skill chip's press opens its SKILL.md in the Files panel. False for
-/// any other link.
-pub fn open_skill(app: &mut App, link: &str) -> bool {
-    let Some(name) = link.strip_prefix(SKILL_LINK) else { return false };
-    let path = timeline_skills(app).into_iter().find(|k| s(k, "name") == name).map(|k| s(k, "path").to_owned());
-    // Built-in skills name no file (`<built-in>`).
-    if let Some(path) = path.filter(|p| !p.is_empty() && !p.starts_with('<')) {
-        crate::panel::open_file(app, path);
-    }
-    true
+/// The skill a bubble's skill link names, or `None` for any other link.
+pub fn skill_link(link: &str) -> Option<&str> {
+    link.strip_prefix(SKILL_LINK)
+}
+
+/// "View instructions": the SKILL.md a skill names; built-in skills name no file (`<built-in>`).
+pub fn instructions(skill: &Value) -> Option<String> {
+    Some(s(skill, "path")).filter(|p| !p.is_empty() && !p.starts_with('<')).map(str::to_owned)
 }
 
 /// The skills a sent `$name` can name: the selected provider's, for the thread's cwd.

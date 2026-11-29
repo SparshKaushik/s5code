@@ -66,6 +66,8 @@ pub struct Ui {
     quote: Option<citation::Quote>,
     /// The sent chip whose details are open: message id and context id.
     pub chip: Option<(String, String)>,
+    /// The system's reduced-motion setting, read each frame for the activity shimmer.
+    reduced_motion: std::cell::Cell<bool>,
     /// The table whose copy menu is open: its button's key and its Markdown.
     table_menu: Option<(String, String)>,
     /// The Mermaid source drawn expanded over the chat.
@@ -308,7 +310,9 @@ fn compaction_view(app: &App, item: &Value, t: &T) -> El {
         .child(icon(if failed { &icons::CIRCLE_ALERT } else { &icons::MINIMIZE_2 }, 12.0).color(color));
     let spoken = match words {
         lifecycle::CompactionText::Plain(label) => {
-            content = content.child(text(label.clone()).font(theme::TEXT_XS).color(color));
+            // ContextCompactionTimelineRow's `active`: the compaction still running.
+            let shown = if s(item, "status") == "running" { work::shimmer(app, label.clone(), color, t) } else { text(label.clone()).color(color) };
+            content = content.child(shown.font(theme::TEXT_XS));
             label
         }
         lifecycle::CompactionText::Tokens { lead, before, after } => {
@@ -1003,6 +1007,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
         return el().grow(1.0);
     };
     let (follow, composer_h, banner_h) = pane(app, cx, thread_id);
+    app.ui.chat.timeline.reduced_motion.set(cx.is_reduced_motion());
     let (mut rows, meta) = rows::derive_with_meta(&view.projection, app.now_ms);
     // Sent messages show at once, until the server's copy takes their place.
     rows.extend(pending::shown(app, thread_id, &view.projection).into_iter().map(Row::User));
@@ -1121,7 +1126,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                                 body = body.link(link);
                             }
                             body = body.on_link(move |app: &mut App, id: &str, tx: &mut rune::Tx| {
-                                if !chips::open_skill(app, id) {
+                                if chips::skill_link(id).is_some() {
+                                    app.ui.chat.timeline.chip = Some((pressed.clone(), id.to_owned()));
+                                } else {
                                     chip::pressed(app, &pressed, id, &records, tx);
                                 }
                             });
@@ -1220,7 +1227,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
             ),
             // AssistantMetaTimelineRow: always shown, under the work it follows.
             Row::Meta { id, item } => (id, col().w_full().px(4.0).pb(8.0).child(row().child(actions::assistant(app, thread_id, item, t)))),
-            Row::Working { id, label, compacting } => (id, work::working_view(label, compacting, background.map(|snapshot| background_setup::chip(app, thread_id, snapshot, t)), t)),
+            Row::Working { id, label, compacting } => (id, work::working_view(app, label, compacting, background.map(|snapshot| background_setup::chip(app, thread_id, snapshot, t)), t)),
             Row::Work { id, label, items } => {
                 let expanded = app.ui.chat.timeline.expanded.contains(&id);
                 let toggle_id = id.clone();
@@ -1302,7 +1309,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                 let view = work::group_view(app, &id, &items, t);
                 (id, view)
             }
-            Row::Thinking { id } => (id, work::thinking_view(t)),
+            Row::Thinking { id } => (id, work::thinking_view(app, t)),
             Row::Attempt { id, items } => {
                 let view = work::attempt_view(app, &id, &items, t);
                 (id, view)
