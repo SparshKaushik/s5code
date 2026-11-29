@@ -2392,18 +2392,13 @@ fn stream_view(app: &App, state: &Value, session: &Value, t: &T, stage: Option<(
         }
     };
     let stream = app.ui.panel.device.stream.as_ref();
-    let body = if streams {
-        let mut body = row().grow(1.).min_h(0.).child(body.grow(1.).min_w(0.)).child(rail(app, stream, &name, t, overlays));
-        if let Some(tools) = &app.ui.panel.device.tools
-            && stream.is_some_and(|s| runs_host_commands(&s.kind))
-        {
-            let hub_ready = app.ui.panel.device.fixture.is_some() || app.src.net_ref().is_some();
-            body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t, overlays));
-        }
-        body
-    } else {
-        body
-    };
+    let mut body = row().grow(1.).min_h(0.).child(body.grow(1.).min_w(0.)).child(rail(app, stream, &name, t, overlays));
+    if let Some(tools) = &app.ui.panel.device.tools
+        && stream.is_some_and(|s| runs_host_commands(&s.kind))
+    {
+        let hub_ready = app.ui.panel.device.fixture.is_some() || app.src.net_ref().is_some();
+        body = body.child(tools_panel(stream, tools, host_diagnostics(state, data::s(session, "hostId")), hub_ready, t, overlays));
+    }
     col().grow(1.).min_h(0.).child(top).child(el().h(1.).w_full().fill(t.c.border)).child(body)
 }
 
