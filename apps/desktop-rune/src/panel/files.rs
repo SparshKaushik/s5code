@@ -70,9 +70,11 @@ pub struct Ui {
     writable: bool,
     /// The open path is a folder: its read said `path_not_file`, or a trail leads below it.
     folder: bool,
-    /// `folderTrail` by tab path ("" is the Files surface): the deepest path the breadcrumbs keep
-    /// after moving up, so they lead back down.
-    trails: HashMap<String, String>,
+    /// The host folder the explorer lists (`hostFolderPath`); `None` lists the workspace.
+    root: Option<String>,
+    /// Scroll the breadcrumbs to the deepest crumb, then to the current one (web's effect on
+    /// every path or trail change).
+    reveal_crumb: bool,
     /// A breadcrumb's folder menu: the crumb it opened from and the folder it lists.
     crumb_menu: Option<(String, String)>,
     /// Folder listings that failed, and folders the workspace index lists only in part.
@@ -200,7 +202,8 @@ impl Default for Ui {
             unsaved: HashMap::new(),
             writable: true,
             folder: false,
-            trails: HashMap::new(),
+            root: None,
+            reveal_crumb: false,
             crumb_menu: None,
             listing_failed: HashMap::new(),
             partial: HashSet::new(),
@@ -229,7 +232,7 @@ impl Default for Ui {
 
 /// Lists one folder's entries into the tree.
 pub fn load(app: &mut App, directory: String) {
-    let Some(cwd) = super::workspace(app) else {
+    let Some(cwd) = tree_cwd(app) else {
         return;
     };
     let ui = &mut app.ui.panel.files;
@@ -240,6 +243,54 @@ pub fn load(app: &mut App, directory: String) {
         app.ui.panel.files.listings.push((id, directory));
     }
     app.ui.panel.files.error = None;
+}
+
+/// Where the explorer lists from: the open host folder, else the workspace.
+fn tree_cwd(app: &App) -> Option<String> {
+    app.ui.panel.files.root.clone().or_else(|| super::workspace(app))
+}
+
+/// Points the explorer at a host folder or back at the workspace, starting its tree afresh as web
+/// remounts `FileBrowserPanel` for a new cwd.
+fn set_root(app: &mut App, root: Option<String>) {
+    let ui = &mut app.ui.panel.files;
+    if ui.root == root {
+        return;
+    }
+    ui.root = root;
+    ui.dirs.clear();
+    ui.listings.clear();
+    ui.expanded.clear();
+    ui.expand_all = false;
+    ui.listing_failed.clear();
+    ui.partial.clear();
+    ui.query = TextEdit::new("");
+    ui.found = None;
+    ui.searching = None;
+    ui.search_due = None;
+    ui.error = None;
+    load(app, String::new());
+}
+
+/// `joinHostPath`: a host folder's entry as the host path it opens.
+fn join_host(folder: &str, relative: &str) -> String {
+    let windows = folder.starts_with("\\\\") || matches!(folder.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    let sep = if windows { "\\" } else { "/" };
+    let base = if folder.ends_with(sep) { folder.to_owned() } else { format!("{folder}{sep}") };
+    base + &relative.split('/').collect::<Vec<_>>().join(sep)
+}
+
+/// `isListableHostFolder`: a UNC server lists no folder; its shares do.
+fn listable_host(path: &str) -> bool {
+    let unc_server = path.strip_prefix("\\\\").is_some_and(|rest| !rest.is_empty() && !rest.contains(['\\', '/']));
+    host_path(path) && !unc_server
+}
+
+/// `trailChildOf`: the crumb below `folder` on the trail, as the host tree's selected entry.
+fn trail_child(folder: &str, trail: &str) -> Option<String> {
+    let list = crumbs("", trail);
+    let at = list.iter().position(|c| c.path == crumb_path_of(folder))?;
+    list.get(at + 1).map(|c| c.label.clone())
 }
 
 /// Opens or closes a folder, listing it the first time.
@@ -301,6 +352,15 @@ fn rows(dirs: &HashMap<String, Vec<Value>>, expanded: &dyn Fn(&str) -> bool) -> 
     }
     let mut out = vec![];
     walk(dirs, expanded, "", 0, &mut out);
+    out
+}
+
+/// A host folder's search: the listed entries whose name holds the query, as the tree filters
+/// what it has loaded.
+fn listed_matches(dirs: &HashMap<String, Vec<Value>>, query: &str) -> Vec<Value> {
+    let query = query.to_lowercase();
+    let mut out: Vec<Value> = dirs.values().flatten().filter(|e| name(data::s(e, "path")).to_lowercase().contains(&query)).cloned().collect();
+    out.sort_by(|a, b| data::s(a, "path").cmp(data::s(b, "path")));
     out
 }
 
@@ -382,6 +442,7 @@ struct Child {
     label: String,
     path: String,
     dir: bool,
+    ignored: bool,
 }
 
 /// `fileBreadcrumbChildren`: a folder's own entries, folders first, in natural order.
@@ -392,7 +453,7 @@ fn crumb_children(entries: &[Value], dir: &str) -> Vec<Child> {
         .filter_map(|e| {
             let path = data::s(e, "path");
             let label = path.strip_prefix(prefix.as_str())?;
-            (!label.is_empty() && !label.contains('/')).then(|| Child { label: label.to_owned(), path: path.to_owned(), dir: e["kind"] == "directory" })
+            (!label.is_empty() && !label.contains('/')).then(|| Child { label: label.to_owned(), path: path.to_owned(), dir: e["kind"] == "directory", ignored: e["ignored"] == true })
         })
         .collect();
     out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| crate::settings::natural_cmp(&a.label.to_lowercase(), &b.label.to_lowercase())));
@@ -432,11 +493,11 @@ fn arrange(surfaces: &[Surface], source: Surface, target: Surface, keep_source: 
 /// keeps the way back down; "" is the Files surface.
 fn navigate_folder(app: &mut App, crumb: String) {
     let Some(source) = app.ui.panel.active else { return };
-    let ui = &app.ui.panel.files;
-    let Some(here) = crumb_path(ui) else { return };
-    let trail = crumb_trail(ui, &here);
+    let Some(here) = crumb_path(app) else { return };
+    let trail = crumb_trail(app, &here);
     let path = if crumb_path_of(&trail) == crumb { trail.clone() } else { crumb };
     let trail = retained_trail(Some(trail.as_str()), &path);
+    let ui = &app.ui.panel.files;
     let keep_source = !ui.selected.is_empty() && !ui.folder;
     let target = if path.is_empty() {
         Surface::Files
@@ -444,13 +505,14 @@ fn navigate_folder(app: &mut App, crumb: String) {
         let scope = app.ui.panel.stash_key.clone();
         Surface::Tab(app.ui.panel.tabs.intern(&scope, super::tabs::Target::File(path.clone())))
     };
-    let ui = &mut app.ui.panel.files;
+    let key = (app.ui.panel.stash_key.clone(), target);
     if trail == path {
-        ui.trails.remove(&path);
+        app.ui.panel.trails.remove(&key);
     } else {
-        ui.trails.insert(path.clone(), trail);
+        app.ui.panel.trails.insert(key, trail);
     }
-    ui.crumb_menu = None;
+    app.ui.panel.files.crumb_menu = None;
+    app.ui.panel.files.reveal_crumb = true;
     app.ui.panel.surfaces = arrange(&app.ui.panel.surfaces, source, target, keep_source);
     super::activate(app, target);
     app.ui.panel.tabs.reveal = Some(target);
@@ -458,21 +520,39 @@ fn navigate_folder(app: &mut App, crumb: String) {
 
 /// The path the breadcrumbs stand at: the open file or folder, or the workspace once a trail
 /// leads back down from it. `None` hides them.
-fn crumb_path(ui: &Ui) -> Option<String> {
+fn crumb_path(app: &App) -> Option<String> {
+    let ui = &app.ui.panel.files;
     if !ui.selected.is_empty() {
         Some(ui.selected.clone())
     } else {
-        ui.trails.contains_key("").then(String::new)
+        active_trail(app).map(|_| String::new())
     }
 }
 
-/// A tab opened afresh starts without a trail, as a new web surface does.
-pub(super) fn forget_trail(app: &mut App, path: &str) {
-    app.ui.panel.files.trails.remove(path);
+/// The trail of the surface on show, kept in the panel state with its tabs.
+fn active_trail(app: &App) -> Option<&str> {
+    let panel = &app.ui.panel;
+    panel.trails.get(&(panel.stash_key.clone(), panel.active?)).map(String::as_str)
 }
 
-fn crumb_trail(ui: &Ui, path: &str) -> String {
-    retained_trail(ui.trails.get(path).map(String::as_str), path)
+/// A tab opened afresh starts without a trail, as a new web surface does.
+pub(super) fn forget_trail(app: &mut App, surface: Surface) {
+    let key = (app.ui.panel.stash_key.clone(), surface);
+    app.ui.panel.trails.remove(&key);
+}
+
+fn crumb_trail(app: &App, path: &str) -> String {
+    retained_trail(active_trail(app), path)
+}
+
+/// The explorer row standing for the open path: the path, or in a host folder the trail's entry
+/// directly below it.
+fn tree_selected(app: &App) -> String {
+    let ui = &app.ui.panel.files;
+    match &ui.root {
+        Some(root) => trail_child(root, &crumb_trail(app, &ui.selected)).unwrap_or_default(),
+        None => ui.selected.clone(),
+    }
 }
 
 fn open_crumb_menu(app: &mut App, root: String) {
@@ -568,6 +648,11 @@ fn search_changed(app: &mut App, tx: &mut Tx) {
 }
 
 fn search(app: &mut App) {
+    // Host folders search only what is listed (`useProjectPathSearch` with no cwd).
+    if app.ui.panel.files.root.is_some() {
+        app.ui.panel.files.search_due = None;
+        return;
+    }
     let Some(cwd) = super::workspace(app) else {
         return;
     };
@@ -605,6 +690,7 @@ fn read_at(app: &mut App, path: String, line: Option<usize>) {
     } else {
         None
     };
+    let implied = active_trail(app).is_some();
     let ui = &mut app.ui.panel.files;
     ui.binary = image.is_none() && !kind.reads_text();
     ui.rendered = match kind {
@@ -615,8 +701,9 @@ fn read_at(app: &mut App, path: String, line: Option<usize>) {
     ui.viewer = viewer;
     ui.asset = None;
     ui.image = image;
-    ui.folder = ui.trails.contains_key(&path);
+    ui.folder = implied;
     ui.reveal_row = true;
+    ui.reveal_crumb = true;
     ui.crumb_menu = None;
     ui.selected = path;
     ui.environment = app.ui.env.active.clone();
@@ -728,6 +815,14 @@ fn prepare(ui: &mut Ui) {
 /// Opens `path` (relative to the workspace) in the Files surface, opening its folders in the tree
 /// (`loadFileAncestors`), and marks 1-based `line` once it loads.
 pub fn open(app: &mut App, path: String, line: Option<usize>) {
+    if host_path(&path) {
+        read_at(app, path.clone(), line);
+        if app.ui.panel.files.folder {
+            open_folder(app, path);
+        }
+        return;
+    }
+    set_root(app, None);
     let mut at = 0;
     let mut folders = vec![String::new()];
     while let Some(i) = path[at..].find('/') {
@@ -750,8 +845,13 @@ pub fn open(app: &mut App, path: String, line: Option<usize>) {
 
 /// A folder opened in its own tab shows the explorer with it open and selected.
 fn open_folder(app: &mut App, path: String) {
+    app.ui.panel.files.folder = true;
+    app.ui.panel.files.reveal_row = true;
+    if host_path(&path) {
+        set_root(app, Some(path));
+        return;
+    }
     let ui = &mut app.ui.panel.files;
-    ui.folder = true;
     ui.expanded.insert(path.clone());
     if !ui.dirs.contains_key(&path) {
         load(app, path);
@@ -794,6 +894,7 @@ pub(super) fn back_to_tree(app: &mut App) {
     ui.selected.clear();
     ui.folder = false;
     ui.crumb_menu = None;
+    ui.reveal_crumb = true;
     ui.line = None;
     ui.reveal = false;
     ui.image = None;
@@ -803,6 +904,7 @@ pub(super) fn back_to_tree(app: &mut App) {
     ui.binary = false;
     ui.asset = None;
     show(ui, String::new(), false);
+    set_root(app, None);
 }
 
 /// Puts server contents in the editor, resuming a draft that failed to save.
@@ -1156,12 +1258,25 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         app.ui.panel.files.reveal = false;
         changed = true;
     }
+    let showing = super::files_showing(app);
+    let row = tree_selected(app);
     let ui = &app.ui.panel.files;
-    let parent = ui.selected.rsplit_once('/').map_or("", |(p, _)| p);
-    if ui.reveal_row && !ui.selected.is_empty() && ui.dirs.contains_key(parent) && super::files_showing(app) {
-        tx.scroll_center(format!("files-row-{}", ui.selected));
-        tx.scroll_into_view(format!("files-crumb-{}", ui.selected));
+    let parent = row.rsplit_once('/').map_or("", |(p, _)| p);
+    if ui.reveal_row && !row.is_empty() && ui.dirs.contains_key(parent) && showing {
+        tx.scroll_center(format!("files-row-{row}"));
         app.ui.panel.files.reveal_row = false;
+        changed = true;
+    }
+    if app.ui.panel.files.reveal_crumb && showing {
+        // FileBreadcrumbs: the trail's end first, then the crumb standing for the open path.
+        if let Some(path) = crumb_path(app) {
+            let trail = crumbs("", &crumb_trail(app, &path));
+            if let Some(last) = trail.last() {
+                tx.scroll_into_view_in("files-crumbs", format!("files-crumb-{}", last.path));
+            }
+            tx.scroll_into_view_in("files-crumbs", format!("files-crumb-{}", crumb_path_of(&path)));
+        }
+        app.ui.panel.files.reveal_crumb = false;
         changed = true;
     }
     for i in next.into_iter().rev() {
@@ -1481,13 +1596,13 @@ fn subheader(app: &App, path: &str, wrap: bool, t: &T) -> El {
     header
 }
 
-/// `FileBreadcrumbs`: each folder navigates, each chevron lists its folder; a host path's crumbs
-/// only label.
+/// `FileBreadcrumbs`: each folder navigates, each chevron lists its folder; a host path has no
+/// chevron menus, and only its listable folders navigate.
 fn crumbs_view(app: &App, path: &str, t: &T) -> El {
     let ui = &app.ui.panel.files;
     let project = project_name(app);
     let host = host_path(path);
-    let list = crumbs(&project, &crumb_trail(ui, path));
+    let list = crumbs(&project, &crumb_trail(app, path));
     let here = crumb_path_of(path);
     let current = list.iter().position(|c| c.path == here);
     let muted = t.c.muted_foreground;
@@ -1498,7 +1613,7 @@ fn crumbs_view(app: &App, path: &str, t: &T) -> El {
         let item = row().key(format!("files-crumb-{}", crumb.path)).h(20.).px(2.).radius(4.).center_y().help(tip);
         let item = if Some(i) == current {
             item.child(label.font(theme::XS_MEDIUM).color(t.c.foreground))
-        } else if host {
+        } else if host && !listable_host(&crumb.path) {
             item.child(label.color(muted))
         } else {
             let to = crumb.path.clone();
@@ -1547,6 +1662,7 @@ fn crumbs_view(app: &App, path: &str, t: &T) -> El {
 
 /// `FileBrowserPanel`'s bar: refresh, search, and expand or collapse every folder.
 fn explorer_header(ui: &Ui, t: &T) -> El {
+    let host = ui.root.is_some();
     let button = |label: &str, glyph: &'static rune::Icon| kit::Button::new(label).icon(glyph).variant("ghost-muted").size("icon-xs");
     let reload = button("Refresh workspace files", &icons::REFRESH_CW).on_press(refresh).build(t).help("Refresh files");
     let search = text_input(&ui.query, theme::TEXT_SM)
@@ -1575,7 +1691,7 @@ fn explorer_header(ui: &Ui, t: &T) -> El {
         });
     let mut header = row().h(40.).px(8.).gap(4.).center_y().w_full().child(reload).child(search);
     let known = known_dirs(&ui.dirs);
-    if !known.is_empty() {
+    if !known.is_empty() && !host {
         let all_open = ui.expand_all || known.iter().all(|d| ui.expanded.contains(d));
         let (label, glyph) = if all_open { ("Collapse all folders", &icons::CHEVRONS_DOWN_UP) } else { ("Expand all folders", &icons::CHEVRONS_UP_DOWN) };
         header = header.child(button(label, glyph).on_press(toggle_all).build(t).help(label));
@@ -1584,7 +1700,8 @@ fn explorer_header(ui: &Ui, t: &T) -> El {
 }
 
 /// `FileExplorerPane` with `FileBrowserPanel`: the bar, then the tree or why it could not list.
-fn explorer(ui: &Ui, t: &T) -> El {
+fn explorer(app: &App, t: &T) -> El {
+    let ui = &app.ui.panel.files;
     let body = match &ui.error {
         Some(error) => scroll(
             row()
@@ -1598,7 +1715,7 @@ fn explorer(ui: &Ui, t: &T) -> El {
                 })
                 .child(text(format!("{error} Click to retry.")).font(theme::TEXT_XS).color(t.c.destructive).wrap().grow(1.)),
         ),
-        None => tree(ui, t),
+        None => tree(app, t),
     };
     col().grow(1.).min_h(0.).min_w(0.).role("region").label("File explorer")
         .child(explorer_header(ui, t))
@@ -1641,12 +1758,18 @@ fn explorer_handle(t: &T) -> El {
         })
 }
 
-fn tree(ui: &Ui, t: &T) -> El {
+fn tree(app: &App, t: &T) -> El {
+    let ui = &app.ui.panel.files;
+    let root = ui.root.clone();
+    let selected = tree_selected(app);
     let status = |label: &str| row().px(12.).py(4.).child(text(label.to_string()).font(theme::TEXT_XS).color(t.c.muted_foreground));
     let mut list = col().w_full().py(4.);
     let query = ui.query.text.trim();
     let (visible, loading) = if query.is_empty() {
         (rows(&ui.dirs, &|p| ui.expanded.contains(p)), !ui.dirs.contains_key(""))
+    } else if root.is_some() {
+        let found = listed_matches(&ui.dirs, query);
+        (rows(&search_tree(&found), &|_| true), false)
     } else {
         match &ui.found {
             Some((_, found, truncated)) => {
@@ -1664,7 +1787,7 @@ fn tree(ui: &Ui, t: &T) -> El {
         list = list.child(status("No matching files."));
     }
     for r in visible {
-        let selected = r.path == ui.selected;
+        let selected = r.path == selected;
         let glyph = match (r.dir, r.open) {
             (true, true) => icon(&icons::FOLDER_OPEN, 14.).size(14., 14.).color(t.c.muted_foreground),
             (true, false) => icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground),
@@ -1693,9 +1816,10 @@ fn tree(ui: &Ui, t: &T) -> El {
         if selected {
             line = line.fill(t.c.accent);
         }
-        let (path, menu_path) = (r.path.clone(), r.path.clone());
+        // A host folder's rows are relative to it; what they open and mention is the host path.
+        let full = root.as_deref().map_or_else(|| r.path.clone(), |root| join_host(root, &r.path));
+        let (path, menu_path, drag_path) = (r.path.clone(), full.clone(), full.clone());
         let dir = r.dir;
-        let drag_path = r.path;
         line = line
             .on_drag(move |s: &mut App, drag, tx| {
                 if drag.phase == rune::Phase::Up && !drag.cancelled() && drag.dx.hypot(drag.dy) > 4.0
@@ -1705,7 +1829,7 @@ fn tree(ui: &Ui, t: &T) -> El {
                 }
                 tx.live_only();
             })
-            .on_press(move |s: &mut App| if dir { toggle_dir(s, path.clone()) } else { super::open_file(s, path.clone()) })
+            .on_press(move |s: &mut App| if dir { toggle_dir(s, path.clone()) } else { super::open_file(s, full.clone()) })
             .on_secondary_press(move |s: &mut App, at: rune::PointerPress, _: &mut Tx| {
                 s.ui.panel.files.menu = Some((menu_path.clone(), (at.x, at.y)));
             });
@@ -1755,7 +1879,7 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
     let wrap = wrap_on(app);
     let file = !ui.selected.is_empty() && !ui.folder;
     let mut surface = col().grow(1.).min_h(0.);
-    if let Some(path) = crumb_path(ui) {
+    if let Some(path) = crumb_path(app) {
         surface = surface.child(subheader(app, &path, wrap, t)).child(el().h(1.).w_full().fill(t.c.border.alpha_mul(0.6)));
     }
     if let Some(error) = &ui.save_error {
@@ -1783,7 +1907,7 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
             .child(el().h(1.).w_full().fill(t.c.border));
     }
     if !file {
-        return surface.child(explorer(ui, t));
+        return surface.child(explorer(app, t));
     }
     if ui.truncated && ui.image.is_none() && !ui.binary && ui.viewer.is_none() {
         let notice = format!("Preview limited to the first 1 MB of a {} byte file.", grouped(ui.byte_length));
@@ -1802,7 +1926,7 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
     if explorer_open(app) && !host_path(&ui.selected) {
         body = body
             .child(explorer_handle(t))
-            .child(col().w(explorer_shown_width(app)).min_h(0.).self_stretch().child(explorer(ui, t)));
+            .child(col().w(explorer_shown_width(app)).min_h(0.).self_stretch().child(explorer(app, t)));
     }
     surface.child(body)
 }
@@ -1866,7 +1990,8 @@ fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
             for child in children {
                 let glyph = if child.dir { icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground) } else { crate::panel::diff::file_icon(&child.path, 14., t.dark) };
                 let path = child.path.clone();
-                let entry = MenuItem::new(child.label.clone()).leading(glyph);
+                let entry = MenuItem::new(child.label.clone()).leading(glyph).tooltip(child.path.clone());
+                let entry = if child.ignored { entry.label_color(t.c.muted_foreground) } else { entry };
                 entries.push(item(if child.dir {
                     entry.trailing(icon(&icons::CHEVRON_RIGHT, 14.).size(14., 14.).color(t.c.muted_foreground)).on_select(move |s: &mut App| crumb_menu_dir(s, path.clone()))
                 } else {
@@ -2018,16 +2143,38 @@ pub fn crumbs_fixture(app: &mut App, case: &str) {
         {"path": "src/index.ts", "kind": "file"},
         {"path": "src/terminals.ts", "kind": "file"},
         {"path": "src/types.ts", "kind": "file"},
-        {"path": "src/types.test.ts", "kind": "file"}
+        {"path": "src/types.test.ts", "kind": "file", "ignored": true}
     ]);
+    if case == "folder" {
+        let key = (app.ui.panel.stash_key.clone(), app.ui.panel.active.unwrap_or(Surface::Files));
+        let trail = app.ui.panel.files.selected.clone();
+        app.ui.panel.trails.insert(key, trail);
+    }
+    if case == "host" {
+        let key = (app.ui.panel.stash_key.clone(), app.ui.panel.active.unwrap_or(Surface::Files));
+        app.ui.panel.trails.insert(key, "/home/me/notes/todo.md".into());
+    }
     let ui = &mut app.ui.panel.files;
     ui.dirs.insert("src".into(), entries.as_array().cloned().unwrap_or_default());
     ui.expanded.insert("src".into());
     let menu = |root: &str, dir: &str| Some((root.to_owned(), dir.to_owned()));
     match case {
         "folder" => {
-            ui.trails.insert("src".into(), ui.selected.clone());
             ui.selected = "src".into();
+            ui.folder = true;
+        }
+        "host" => {
+            ui.dirs.clear();
+            ui.expanded.clear();
+            let listed = json!([
+                {"path": "drafts", "kind": "directory"},
+                {"path": "archive", "kind": "directory"},
+                {"path": "todo.md", "kind": "file"},
+                {"path": "ideas.md", "kind": "file"}
+            ]);
+            ui.dirs.insert(String::new(), listed.as_array().cloned().unwrap_or_default());
+            ui.root = Some("/home/me/notes".into());
+            ui.selected = "/home/me/notes".into();
             ui.folder = true;
         }
         "menu" => ui.crumb_menu = menu("src", "src"),
@@ -2040,6 +2187,11 @@ pub fn crumbs_fixture(app: &mut App, case: &str) {
             ui.crumb_menu = menu("src", "src/lib");
         }
         "menu-gone" => ui.crumb_menu = menu("src", "src/old"),
+        "menu-long" => {
+            ui.dirs.insert("src/panel".into(), vec![]);
+            ui.partial.insert("src/panel".into());
+            ui.crumb_menu = menu("src", "src/panel");
+        }
         "menu-partial" => {
             ui.listing_failed.insert("src".into(), "Network error".into());
             ui.partial.insert("src".into());
@@ -2087,6 +2239,29 @@ mod tests {
         assert_eq!(crumb_back("src", "src/panel"), Some("src".to_owned()));
         assert_eq!(crumb_back("src", "src"), None, "a crumb's menu stops at its own folder");
         assert_eq!(crumb_back("", "src"), Some(String::new()));
+        let ignored = json!([{"path":"src/dist","kind":"directory","ignored":true},{"path":"src/a.rs","kind":"file"}]);
+        let dimmed: Vec<(String, bool)> = crumb_children(ignored.as_array().unwrap(), "src").into_iter().map(|c| (c.label, c.ignored)).collect();
+        assert_eq!(dimmed, [("dist".to_owned(), true), ("a.rs".to_owned(), false)]);
+
+        assert_eq!(join_host("/home/me", "notes/a.md"), "/home/me/notes/a.md");
+        assert_eq!(join_host("/", "etc"), "/etc");
+        assert_eq!(join_host("C:\\work", "src/a.ts"), "C:\\work\\src\\a.ts");
+        assert_eq!(join_host("\\\\server\\share\\", "a.txt"), "\\\\server\\share\\a.txt");
+        assert!(listable_host("/home/me") && listable_host("C:\\") && listable_host("\\\\server\\share"));
+        assert!(!listable_host("\\\\server"), "a UNC server lists no folder");
+        assert!(!listable_host("src/panel"), "a workspace path is no host folder");
+        assert_eq!(trail_child("/home/me", "/home/me/notes/a.md").as_deref(), Some("notes"));
+        assert_eq!(trail_child("/home/me/", "/home/me/notes/a.md").as_deref(), Some("notes"));
+        assert_eq!(trail_child("/home/me/notes/a.md", "/home/me/notes/a.md"), None);
+        assert_eq!(trail_child("/srv", "/home/me/notes/a.md"), None);
+
+        let mut listed = HashMap::new();
+        listed.insert(String::new(), json!([{"path":"Notes","kind":"directory"},{"path":"todo.md","kind":"file"}]).as_array().cloned().unwrap());
+        listed.insert("Notes".to_owned(), json!([{"path":"Notes/plan.md","kind":"file"},{"path":"Notes/old","kind":"directory"}]).as_array().cloned().unwrap());
+        let found: Vec<String> = listed_matches(&listed, "NO").iter().map(|e| data::s(e, "path").to_owned()).collect();
+        assert_eq!(found, ["Notes"], "a host folder filters only what it has listed, by name");
+        let found: Vec<String> = listed_matches(&listed, ".md").iter().map(|e| data::s(e, "path").to_owned()).collect();
+        assert_eq!(found, ["Notes/plan.md", "todo.md"]);
     }
 
     #[test]
