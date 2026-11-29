@@ -1,0 +1,33 @@
+name: Rune lock (temporary)
+
+# Temporary: resolves Cargo.lock for new dependencies without a local cargo. Removed once the
+# lockfile is committed.
+
+on:
+  push:
+    branches: ["feat/rune-p3-browser"]
+    paths: [".github/workflows/rune-lock-tmp.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/desktop-rune
+    steps:
+      - uses: actions/checkout@v6
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Lock
+        run: |
+          cargo fetch
+          mkdir -p out && cp Cargo.lock out/
+          git diff --stat -- Cargo.lock
+          grep -E -A1 '^name = "(str0m|dimpl|aws-lc-rs|aws-lc-sys|openh264|openh264-sys2)"$' Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rune-lock
+          path: apps/desktop-rune/out
