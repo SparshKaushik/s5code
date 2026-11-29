@@ -143,11 +143,7 @@ pub fn has_default(project: &Value) -> bool {
 }
 
 pub fn set(s: &mut App, project: &str, favicon: Value, icon: Value) {
-    super::request(
-        s,
-        "projects.mutate",
-        json!({"type":"project.update","commandId":s5_net::uuid(),"projectId":project,"faviconPath":favicon,"projectIcon":icon}),
-    );
+    super::projects::update_group(s, project, json!({"faviconPath":favicon,"projectIcon":icon}));
 }
 
 const IMAGE_EXTS: [&str; 9] = ["avif", "gif", "icns", "ico", "jpg", "jpeg", "png", "svg", "webp"];

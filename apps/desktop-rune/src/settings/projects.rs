@@ -33,18 +33,25 @@ pub fn view(s: &App, cx: &mut rune::Cx<App>, t: &T) -> El {
     // Older servers drop pin and archive, so their projects don't offer them.
     let organize = config.is_some_and(|c| c["environment"]["capabilities"]["projectOrganization"] == true);
     let key = |field: &str| format!("project::{id}::{field}");
+    let members = group_members(s, &id);
+    let group_operate = members.iter().all(|(key, _)| super::permissions::can_on(s, key, "orchestration:operate"));
+    let group_denial = if members.len() > 1 { "Shared settings require permission to change every checkout in this group." } else { CANNOT_CHANGE };
     let operate = super::permissions::can(s, "orchestration:operate");
     let lock = || (!operate).then(|| CANNOT_CHANGE.to_owned());
+    let group_lock = || (!group_operate).then(|| group_denial.to_owned());
 
     let mut overview = Vec::new();
-    if !operate {
-        overview.push(text(CANNOT_CHANGE).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full().px(16.0).py(10.0));
+    if !group_operate {
+        overview.push(text(group_denial).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full().px(16.0).py(10.0));
     }
     overview.extend([
-        name_row(s, t, project, &key("title"), lock()),
-        super::permissions::gate("project-icon", super::project_icon::settings_row(s, t, project), lock()),
+        name_row(s, t, project, &key("title"), group_lock()),
+        super::permissions::gate("project-icon", super::project_icon::settings_row(s, t, project), group_lock()),
     ]);
-    if organize {
+    if organize && group_operate && members.iter().all(|(key, _)| {
+        crate::env::source(s, key).and_then(|src| src.state().config.as_ref())
+            .is_some_and(|config| config["environment"]["capabilities"]["projectOrganization"] == true)
+    }) {
         overview.push(c::setting_row(
             s,
             cx,
@@ -52,7 +59,7 @@ pub fn view(s: &App, cx: &mut rune::Cx<App>, t: &T) -> El {
             &json!({"key": key("pinned"), "title": "Pin", "kind": "switch",
                 "description": "Pinned projects come first in project pickers."}),
         ));
-        let archived = !project["archivedAt"].is_null();
+        let archived = group_flag(s, &id, "archivedAt", true);
         let archive = key("archived");
         overview.push(super::about::about_row(
             t,
@@ -161,7 +168,7 @@ fn name_row(s: &App, t: &T, project: &Value, key: &str, lock: Option<String>) ->
                 .wrap(),
         );
     let input = super::permissions::gate(key, c::input(s, t, key, 256.0, "Project name", false), lock);
-    let line = row().key(format!("row-{key}")).w_full().px(16.0).py(12.0).gap(32.0).center_y().child(copy).child(input);
+    let line = row().key(format!("row-{key}")).w_full().px(16.0).py(12.0).gap(32.0).center_y().child(copy).child(row().key(super::focus_key("Name")).child(input));
     super::pulsed(s, t, "Name", line)
 }
 
@@ -446,8 +453,8 @@ pub fn value(s: &App, id: &str, field: &str) -> Value {
     };
     match field {
         // The shell carries timestamps; the update command takes booleans.
-        "pinned" => json!(!project["pinnedAt"].is_null()),
-        "archived" => json!(!project["archivedAt"].is_null()),
+        "pinned" => json!(group_flag(s, id, "pinnedAt", false)),
+        "archived" => json!(group_flag(s, id, "archivedAt", true)),
         _ => project[field].clone(),
     }
 }
@@ -461,12 +468,55 @@ pub fn update(s: &mut App, id: &str, field: &str, value: Value) {
     } else {
         value
     };
-    request(
-        s,
-        "projects.mutate",
-        json!({"type":"project.update","commandId":s5_net::uuid(),"projectId":id,field:value}),
-    );
+    update_group(s, id, json!({field: value}));
+
 }
+fn group_rows<'a>(s: &'a App, id: &str) -> impl Iterator<Item = &'a Value> {
+    let grouping = crate::shell::sidebar::folders::Grouping::read(s);
+    let logical = s.state().projects.iter().find(|p| p["id"] == id).map(|p| grouping.key(p));
+    s.state().projects.iter().filter(move |project| logical.as_ref().is_some_and(|key| grouping.key(project) == *key))
+}
+
+fn group_flag(s: &App, id: &str, field: &str, all: bool) -> bool {
+    let mut members = group_rows(s, id);
+    if all {
+        members.all(|p| !p[field].is_null())
+    } else {
+        members.any(|p| !p[field].is_null())
+    }
+}
+
+fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
+    group_rows(s, id).map(|p| (crate::env::of(s, p), crate::data::s(p, "id").to_owned())).collect()
+}
+
+pub(super) fn update_group(s: &mut App, id: &str, fields: Value) {
+    let members = group_members(s, id);
+    let title = if fields.get("title").is_some() { "Failed to rename project" }
+        else if fields.get("pinned").is_some() { if fields["pinned"] == true { "Failed to pin project" } else { "Failed to unpin project" } }
+        else if fields.get("archived").is_some() { if fields["archived"] == true { "Failed to archive project" } else { "Failed to unarchive project" } }
+        else { "Failed to update project icon" };
+    if let Some((key, _)) = members.iter().find(|(key, _)| !super::permissions::can_on(s, key, "orchestration:operate") || !crate::env::connected(s, key)) {
+        let message = if !super::permissions::can_on(s, key, "orchestration:operate") {
+            CANNOT_CHANGE.to_owned()
+        } else {
+            format!("Connect {} and try again.", crate::env::label(s, key))
+        };
+        crate::shell::palette::toast_error_brief(s, title, Some(&message));
+        return;
+    }
+    for (key, member) in members {
+        let mut input = fields.clone();
+        input["type"] = json!("project.update");
+        input["commandId"] = json!(s5_net::uuid());
+        input["projectId"] = json!(member);
+        if let Some(net) = crate::env::net_of(s, &key) {
+            let request = net.request("projects.mutate", input);
+            s.ui.settings.pending.insert(request, title.to_owned());
+        }
+    }
+}
+
 pub const ARCHIVED_SNAPSHOT: &str = "orchestration.getArchivedShellSnapshot";
 /// The environment a row of the merged archive came from.
 const ENV: &str = "_env";
@@ -668,6 +718,12 @@ pub(super) fn failure_title(method: &str) -> Option<&'static str> {
     match method {
         UNARCHIVE => Some("Failed to unarchive thread"),
         DELETE => Some("Failed to delete thread"),
+        "Failed to rename project" => Some("Failed to rename project"),
+        "Failed to pin project" => Some("Failed to pin project"),
+        "Failed to unpin project" => Some("Failed to unpin project"),
+        "Failed to archive project" => Some("Failed to archive project"),
+        "Failed to unarchive project" => Some("Failed to unarchive project"),
+        "Failed to update project icon" => Some("Failed to update project icon"),
         _ => None,
     }
 }

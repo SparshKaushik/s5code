@@ -105,6 +105,8 @@ pub struct Ui {
     command: Option<String>,
     command_open: bool,
     saving: Option<(String, String)>,
+    writes: HashSet<u64>,
+    write_error: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -571,7 +573,7 @@ pub fn view(s: &App, t: &T) -> El {
     let rows = rows(s);
     let busy = saving(s);
     let query = s.ui.settings.keybinding_search.text.trim().to_lowercase();
-    let writable = super::permissions::can_write_settings(s);
+    let writable = writable(s);
     let mut page = col().w_full().gap(32.0).child(c::section("Keybindings", vec![toolbar(s, t, writable)], t));
     if !writable {
         let notice = if s.state().config.is_none() {
@@ -745,6 +747,7 @@ fn binding_row(s: &App, t: &T, r: &Row, rows: &[Row], busy: Option<&str>) -> El 
     let is_saving = busy == Some(r.command.as_str());
     let recording = ui.recording.as_deref() == Some(r.id.as_str()) && ui.recorder.focused;
     let conflicts = conflict_labels(rows, &r.id, &draft.key, &when_text, MAC);
+    let first = rows.iter().find(|other| other.command == r.command).is_some_and(|first| first.id == r.id);
     let title = row()
         .gap(8.0)
         .center_y()
@@ -752,7 +755,7 @@ fn binding_row(s: &App, t: &T, r: &Row, rows: &[Row], busy: Option<&str>) -> El 
         .child({
             let title = text(name.clone()).font(theme::SM_MEDIUM).color(t.c.foreground);
             // A search result lands on the command's first row (web's `keybinding-{command}`).
-            if rows.iter().find(|other| other.command == r.command).is_some_and(|first| first.id == r.id) {
+            if first {
                 title.key(super::title_key(&name))
             } else {
                 title
@@ -781,9 +784,9 @@ fn binding_row(s: &App, t: &T, r: &Row, rows: &[Row], busy: Option<&str>) -> El 
         );
     }
     controls = if !recording && !dirty && !r.key.is_empty() {
-        controls.child(pill(r, &name, t))
+        controls.child(row().key(if first { super::focus_key(&name) } else { format!("binding-pill-{}", r.id) }).child(pill(r, &name, t)))
     } else {
-        controls.child(key_field(s, t, &r.id, &r.key, &draft.key, &seed, &format!("Keybinding for {name}")))
+        controls.child(row().key(if first { super::focus_key(&name) } else { format!("binding-field-{}", r.id) }).child(key_field(s, t, &r.id, &r.key, &draft.key, &seed, &format!("Keybinding for {name}"))))
     };
     super::pulsed(s, t, &name, settings_row(title, when_line(&r.id, &name, draft, &seed, t), controls))
 }
@@ -972,6 +975,60 @@ fn record(s: &mut App, id: &str, reset: &str, e: &rune::KeyEvent, tx: &mut rune:
     true
 }
 
+fn targets(s: &App) -> Vec<String> {
+    crate::env::keys(s).into_iter().filter(|key| {
+        s.ui.settings.machine.as_ref().is_none_or(|selected| selected == key)
+            && crate::env::connected(s, key)
+            && crate::env::source(s, key).is_some_and(|src| src.state().config.is_some())
+    }).collect()
+}
+
+fn writable(s: &App) -> bool {
+    let targets = targets(s);
+    !targets.is_empty() && targets.iter().all(|key| super::permissions::can_on(s, key, "settings:write"))
+}
+
+fn write(s: &mut App, method: &str, command: &str, row: &str, payload: Value) {
+    if s.ui.settings.keybindings.saving.is_some() || !writable(s) {
+        return;
+    }
+    let mut writes = HashSet::new();
+    for key in targets(s) {
+        if let Some(net) = crate::env::net_of(s, &key) {
+            let id = net.request(method, payload.clone());
+            s.ui.settings.pending.insert(id, method.to_owned());
+            writes.insert(id);
+        }
+    }
+    if !writes.is_empty() {
+        let ui = &mut s.ui.settings.keybindings;
+        ui.writes = writes;
+        ui.saving = Some((command.to_owned(), row.to_owned()));
+    }
+}
+
+pub(super) fn answered(s: &mut App, id: u64, method: &str, result: &Result<Value, Value>) -> bool {
+    let ui = &mut s.ui.settings.keybindings;
+    if !ui.writes.remove(&id) {
+        return false;
+    }
+    if let Err(error) = result {
+        ui.write_error.get_or_insert_with(|| error.clone());
+    }
+    if ui.writes.is_empty() {
+        if let Some(error) = ui.write_error.take() {
+            failed(s);
+            if let Some((title, fallback)) = super::failure_toast(method, false) {
+                let detail = super::failure_detail(&error).unwrap_or_else(|| fallback.to_owned());
+                crate::shell::palette::toast_error(s, title, Some(&detail));
+            }
+        } else {
+            saved(s, method == "server.upsertKeybinding");
+        }
+    }
+    true
+}
+
 fn upsert(s: &mut App, id: &str, command: &str, key: &str, when: &str, replace: Option<Value>) {
     let mut payload = json!({"command": command, "key": key.trim()});
     if !when.trim().is_empty() {
@@ -980,8 +1037,7 @@ fn upsert(s: &mut App, id: &str, command: &str, key: &str, when: &str, replace: 
     if let Some(replace) = replace {
         payload["replace"] = replace;
     }
-    s.ui.settings.keybindings.saving = Some((command.to_owned(), id.to_owned()));
-    request(s, "server.upsertKeybinding", payload);
+    write(s, "server.upsertKeybinding", command, id, payload);
 }
 
 fn save_new(s: &mut App) {
@@ -1000,8 +1056,7 @@ fn reset(s: &mut App, r: &Row) {
 }
 
 fn remove(s: &mut App, r: &Row) {
-    s.ui.settings.keybindings.saving = Some((r.command.clone(), r.id.clone()));
-    request(s, "server.removeKeybinding", r.target());
+    write(s, "server.removeKeybinding", &r.command, &r.id, r.target());
 }
 
 fn close_add(ui: &mut Ui) {

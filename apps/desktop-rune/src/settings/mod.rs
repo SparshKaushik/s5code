@@ -675,7 +675,7 @@ pub fn poll(s: &mut App) -> bool {
         if let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) {
             let method = s.ui.settings.pending.remove(&id).unwrap();
             let provider_upsert = s.ui.settings.providers_ui.upserts.remove(&id);
-            if browser_profiles::answered(s, id, reply.is_ok()) {
+            if browser_profiles::answered(s, id, reply.is_ok()) || keybindings::answered(s, id, &method, &reply) {
                 changed = true;
                 continue;
             }
@@ -930,6 +930,9 @@ fn open_result(s: &mut App, page: &str, title: &str) {
 
 /// Opens `page` scrolled to the setting titled `title`, as a settings search target does.
 pub fn open_setting(s: &mut App, page: &str, title: &str) {
+    if page == "keybindings" {
+        s.ui.settings.keybinding_search.clear();
+    }
     // Web keeps the `code-font` anchor on the simple Monospace row; only Prompt and Terminal
     // font need the separate rows (`revealSettingsSearchTarget`).
     let separate = value(s, "typographyAdvanced") == true;
@@ -944,6 +947,10 @@ pub fn open_setting(s: &mut App, page: &str, title: &str) {
 }
 
 /// The key on a setting's title text, so a search result can scroll to it.
+pub(super) fn focus_key(title: &str) -> String {
+    format!("setting-control-{}", search::normalize(title))
+}
+
 pub fn title_key(title: &str) -> String {
     format!("setting-title-{}", search::normalize(title))
 }
@@ -1219,6 +1226,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     // second result on the same page scrolls too.
     if let Some(title) = s.ui.settings.reveal.clone() {
         let key = title_key(&title);
+        let focus = focus_key(&title);
         scroller = scroller.child(el().key(format!("settings-reveal-{key}")).size(0.0, 0.0).on_layout_tx(
             move |s: &mut App, _, tx: &mut rune::Tx| {
                 if let Some(title) = s.ui.settings.reveal.take() {
@@ -1226,6 +1234,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
                     tx.wake_after(std::time::Duration::from_millis(PULSE_STEP_MS as u64));
                 }
                 tx.scroll_center_in(scroll.clone(), key.clone());
+                tx.focus_first_in(focus.clone());
             },
         ));
     }
@@ -2203,6 +2212,7 @@ mod reveal_tests {
         rt.update(|s, _| crate::settings::open_setting(s, "general", "Thread notifications"));
         settle(&mut rt);
         assert!(in_view(&rt, "Thread notifications"), "FAILED: a second result on the same page scrolls too");
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("setting-control-thread notifications")));
     }
 
     /// Web settings this client doesn't draw yet; their results open the page without scrolling.
