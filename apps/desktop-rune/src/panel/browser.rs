@@ -316,6 +316,8 @@ pub enum Event {
     Picked { tab: TabId, element: Value, image: Option<Vec<u8>> },
     DevTools(Result<String, String>),
     Recorded(Result<PathBuf, String>),
+    /// The recording couldn't start (its encoder page didn't open).
+    RecordFailed(String),
     /// The page opened `alert`, `confirm` or `prompt` and waits for `Cmd::Dialog`.
     Dialog { tab: TabId, kind: String, message: String, default: String },
     DialogClosed(TabId),
@@ -1957,7 +1959,8 @@ impl Worker {
             Reply::RecCreated => {
                 let Some(target) = r["targetId"].as_str().map(str::to_owned) else {
                     let e = error["message"].as_str().unwrap_or("Chrome could not open the encoder.").to_string();
-                    return self.end_recording(Some(Err(e)));
+                    self.end_recording(None);
+                    return self.event(Event::RecordFailed(e));
                 };
                 match self.recording.as_mut() {
                     Some(rec) => {
@@ -3129,6 +3132,22 @@ mod tests {
         assert_eq!(shown[at - 1], "Page.stopScreencast");
         assert_eq!(shown[at + 1], "Page.captureScreenshot");
         assert!(!calls("hidden").iter().any(|m| m.contains("Screencast") || m == "Page.captureScreenshot"));
+    }
+
+    #[test]
+    fn a_recording_that_cannot_start_says_so() {
+        let mut events = vec![];
+        fake_chrome(|w| {
+            w.tabs.insert(1, Tab { pixels: Some(Pixels::new()), zoom: 1., session: Some("s".into()), ..Default::default() });
+            w.shared.lock().unwrap().tabs.insert(1, Status::default());
+            w.command(Cmd::Record { tab: 1, fps: 30, mouse: false, keys: false });
+            assert!(w.shared.lock().unwrap().tabs.get(&1).is_some_and(|s| s.recording));
+            w.reply(Reply::RecCreated, &json!({}), &json!({ "message": "Target.createTarget failed" }));
+            let shared = &mut w.shared.lock().unwrap();
+            assert!(!shared.tabs.get(&1).is_some_and(|s| s.recording), "the tab stops showing a recording");
+            events = std::mem::take(&mut shared.events);
+        });
+        assert!(matches!(events.as_slice(), [Event::RecordFailed(e)] if e == "Target.createTarget failed"), "a start failure is not reported as a stopped recording");
     }
 
     #[test]
