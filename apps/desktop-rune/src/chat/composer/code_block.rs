@@ -6,12 +6,12 @@
 
 use std::ops::Range;
 
-use rune::{Align, Block, Cursor, El, Side, TextEdit, col, icon, row, text};
+use rune::{Align, Block, Cursor, El, Key, KeyEvent, Side, TextEdit, Tx, col, icon, row, text, text_input};
 
 use super::{Draft, act, draft, draft_mut, keyed};
 use crate::App;
 use crate::icons;
-use crate::theme::{self, T, radius};
+use crate::theme::{self, AlphaMul, T, radius};
 
 /// CODE_BLOCK_LANGUAGES.
 const LANGUAGES: &[(&str, &str)] = &[
@@ -318,8 +318,53 @@ pub fn header(s: &App, t: &T, d: &Draft) -> Option<El> {
         .child(glyph(language, t))
         .child(text(shown).font(theme::TEXT_XS).color(t.c.muted_foreground).truncate().max_w(160.0))
         .child(icon(&icons::CHEVRON_DOWN, 12.0).color(t.c.muted_foreground).opacity(0.6))
-        .on_press(act(s, |s: &mut App| s.ui.chat.composer.code_menu = !s.ui.chat.composer.code_menu));
+        .on_press(act(s, toggle_menu));
     Some(row().w_full().px(10.0).pt(10.0).child(trigger))
+}
+
+/// Opens the picker with its search focused and empty, or closes it.
+fn toggle_menu(s: &mut App) {
+    let composer = &mut s.ui.chat.composer;
+    composer.code_menu = !composer.code_menu;
+    composer.code_query = TextEdit::new("");
+    composer.code_query.focused = composer.code_menu;
+}
+
+/// The languages a search keeps (ComboboxItem's label filter), case aside.
+fn matching<'a>(items: &'a [(String, String)], query: &str) -> Vec<&'a (String, String)> {
+    let query = query.trim().to_lowercase();
+    items.iter().filter(|(id, label)| query.is_empty() || label.to_lowercase().contains(&query) || id.contains(&query)).collect()
+}
+
+/// Enter picks the first match; Escape closes.
+fn on_search_key(s: &mut App, e: &KeyEvent, _: &mut Tx) -> bool {
+    match e.key {
+        Key::Escape => {
+            s.ui.chat.composer.code_menu = false;
+            true
+        }
+        Key::Enter => {
+            let first = draft(s).and_then(|d| {
+                let items = languages(d);
+                matching(&items, &s.ui.chat.composer.code_query.text).first().map(|(id, _)| id.clone())
+            });
+            if let Some(id) = first {
+                pick(s, &id);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Every language the picker offers for the caret's block, an unknown current one first.
+fn languages(d: &Draft) -> Vec<(String, String)> {
+    let current = target(&d.edit).map(|(n, _)| language_of(d.code_langs.get(n).map_or("", String::as_str))).map(|l| entry(l).map_or(l, |(id, _)| id).to_owned()).unwrap_or_default();
+    let mut items: Vec<(String, String)> = LANGUAGES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
+    if !LANGUAGES.iter().any(|(id, _)| *id == current) {
+        items.insert(0, (current.clone(), current));
+    }
+    items
 }
 
 /// The picker's list over the composer, the current language checked.
@@ -331,11 +376,11 @@ pub fn menu(s: &App, t: &T) -> Option<El> {
     let (n, _) = target(&d.edit)?;
     let language = language_of(d.code_langs.get(n).map_or("", String::as_str));
     let current = entry(language).map_or(language, |(id, _)| id).to_owned();
-    let mut items: Vec<(String, String)> = LANGUAGES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
-    if !LANGUAGES.iter().any(|(id, _)| *id == current) {
-        items.insert(0, (current.clone(), current.clone()));
-    }
-    let rows = items.into_iter().map(|(id, name)| {
+    let items = languages(d);
+    let query = &s.ui.chat.composer.code_query;
+    let shown = matching(&items, &query.text);
+    let empty = shown.is_empty().then(|| row().w_full().h(28.0).px(8.0).center_y().child(text("No matching languages.").font(theme::TEXT_SM).color(t.c.muted_foreground)));
+    let rows = shown.into_iter().cloned().map(|(id, name)| {
         let checked = id == current;
         let key = format!("composer-code-language-{}", if id.is_empty() { "plain" } else { id.as_str() });
         let mut item = row()
@@ -356,9 +401,21 @@ pub fn menu(s: &App, t: &T) -> Option<El> {
         }
         item.on_press(act(s, move |s: &mut App| pick(s, &id)))
     });
-    let list = col().w_full().max_h(280.0).scroll(rune::ScrollSpec { stick_bottom: false }).children(rows);
+    let list = col().w_full().max_h(280.0).scroll(rune::ScrollSpec { stick_bottom: false }).children(rows).children(empty);
+    let search = text_input(query, theme::TEXT_SM.lh(28.0))
+        .key(keyed(s, "composer-code-language-search"))
+        .single_line()
+        .w_full()
+        .px(8.0)
+        .label("Search languages")
+        .color(t.c.foreground)
+        .placeholder("Search languages", t.c.placeholder)
+        .caret(t.c.foreground, t.c.primary.alpha_mul(0.3))
+        .on_edit(|s: &mut App| &mut s.ui.chat.composer.code_query)
+        .on_input_key(super::act_key(s, on_search_key));
+    let search = col().w_full().child(search).child(rune::el().w_full().h(1.0).fill(t.c.border));
     let card = super::picker::menu_card(t, &keyed(s, "composer-code-language-menu")).w(224.0);
-    Some(card.anchored(keyed(s, "composer-code-language"), Side::Top, Align::Start, 4.0).child(list).modal(true, act(s, |s: &mut App| s.ui.chat.composer.code_menu = false)))
+    Some(card.anchored(keyed(s, "composer-code-language"), Side::Top, Align::Start, 4.0).child(search).child(list).modal(true, act(s, |s: &mut App| s.ui.chat.composer.code_menu = false)))
 }
 
 /// Sets the picked language on the block, keeping the rest of its info string, and puts the caret
@@ -419,6 +476,14 @@ mod tests {
         let mut empty = TextEdit::new("");
         empty.set_blocks(vec![Block::Code]);
         assert_eq!(fenced(&empty, &["go".to_owned()]).unwrap().text, "```go\n```");
+    }
+
+    #[test]
+    fn the_language_search_matches_labels_and_ids() {
+        let items: Vec<(String, String)> = super::LANGUAGES.iter().map(|(id, label)| ((*id).to_owned(), (*label).to_owned())).collect();
+        assert_eq!(super::matching(&items, "").len(), items.len());
+        assert!(super::matching(&items, "TYPE").iter().any(|(_, label)| label == "TypeScript"));
+        assert!(super::matching(&items, "zzz-none").is_empty());
     }
 
     #[test]

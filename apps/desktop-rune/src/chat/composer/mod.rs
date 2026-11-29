@@ -114,6 +114,8 @@ pub struct Ui {
     pub usage: usage_limits::Panel,
     /// The code block language picker is open.
     pub code_menu: bool,
+    /// What the code block language picker's search holds.
+    pub code_query: TextEdit,
     /// Threads whose send (composer.sendAndNewThread) opens their project's new-thread draft once
     /// it lands: the thread and its project.
     mention: menu::Mention,
@@ -422,7 +424,8 @@ fn save_queued_edit(s: &mut App, thread: String, run: &str) {
         return;
     }
     if kept.len() + files.len() > attachments::MAX_ATTACHMENTS {
-        crate::chat::timeline::error_banner::set_local(s, &thread, Some("Too many attachments."));
+        let message = format!("A message can have at most {} attachments.", attachments::MAX_ATTACHMENTS);
+        crate::chat::timeline::error_banner::set_local(s, &thread, Some(&message));
         return;
     }
     if let Some(error) = prompt_length_message(text) {
@@ -1466,6 +1469,10 @@ fn fold_paste(s: &mut App, text: &str, as_text: bool) -> bool {
 /// Queues files in the open route's draft; the route's banner says why one was refused. A folder
 /// becomes an @ mention instead, relative to the workspace it sits in.
 pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
+    // Answers carry no files here (useComposerAttachmentIntake without question attachments).
+    if question_editor(s).is_some() {
+        return crate::shell::palette::toast_error_brief(s, "This question cannot accept attachments.", None);
+    }
     let key = active_key(s);
     let root = menu::search_root(s);
     let (folders, files): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| std::path::Path::new(p).is_dir());
@@ -3620,6 +3627,15 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         code_block::open(&mut d.edit, &mut d.code_langs);
         d.edit.insert("fn main() {\n    let v: Vec<u8> = Vec::new();\n    v[0];\n}");
         s.ui.chat.composer.code_menu = true;
+    }),
+    // The language picker searched down to a few, then to none.
+    ("composer-code-block-search", |s| {
+        on_replay_showcase(s);
+        set_text(s, "Why does this panic?\n```rust");
+        let d = draft_mut(s);
+        code_block::open(&mut d.edit, &mut d.code_langs);
+        s.ui.chat.composer.code_menu = true;
+        s.ui.chat.composer.code_query = TextEdit::new("py");
     }),
     ("topbar-rename", |s| {
         on_replay_showcase(s);
