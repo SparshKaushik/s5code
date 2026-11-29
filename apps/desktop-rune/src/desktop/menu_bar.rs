@@ -57,8 +57,10 @@ impl Item {
     fn display(self) -> (&'static str, &'static str) {
         match self {
             Self::Settings => ("Settings...", "Ctrl+,"),
+            Self::Quit if cfg!(windows) => ("Exit", ""),
             Self::Quit => ("Quit", "Ctrl+Q"),
             Self::Undo => ("Undo", "Ctrl+Z"),
+            Self::Redo if cfg!(windows) => ("Redo", "Ctrl+Y"),
             Self::Redo => ("Redo", "Ctrl+Shift+Z"),
             Self::Cut => ("Cut", "Ctrl+X"),
             Self::Copy => ("Copy", "Ctrl+C"),
@@ -242,6 +244,18 @@ pub(super) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => ui.alt = None,
     }
+    if cfg!(windows)
+        && matches!(event.key, Key::Command('y' | 'Y'))
+        && event.mods.ctrl && !event.mods.shift && !event.mods.alt && !event.mods.logo
+        && tx.focused_editable()
+        && let Some(target) = tx.focused().and_then(Editor::from_key)
+        && target.read(s).is_some_and(|edit| !edit.is_secure())
+    {
+        s.ui.desktop.menu_bar.close();
+        target.apply(s, tx, |edit, _| edit.redo());
+        return true;
+    }
+    let ui = &mut s.ui.desktop.menu_bar;
     if !ui.visible {
         return false;
     }
@@ -349,7 +363,8 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
         };
         bar = bar.child(Menu::new(format!("app-menu-{}", group.label()))
             .trigger(button).entries(entries).open(active).placement(Placement::BottomStart)
-            .min_width(250.).gutter(2.).build(&k, &mut popups));
+            .min_width(if group == Group::View { 300. } else { 250. }).gutter(2.)
+            .build(&k, &mut popups).self_center());
     }
     overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT).transition(rune::Transition::none())
         .instant_changes().child(bar).child(el().w_full().h(1.).fill(t.c.border)));
