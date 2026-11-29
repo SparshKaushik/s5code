@@ -852,22 +852,28 @@ pub fn inline(app: &App, block: &str, font: rune::tok::TextStyle, ink: Color, t:
 /// `ChatMarkdownImage` standalone: the picture at its size within 30rem and `tallest`, a muted frame while it
 /// loads, and "Image unavailable" when it can't.
 fn picture(key: &str, media: &Media, loaded: Option<&Loaded>, failed: bool, framed: bool, tallest: f32, gallery: &[String], t: &T) -> El {
+    // An aspect-ratio box takes its height from the width before `max_w`, so the cap sits on a
+    // wrapper and the box fills it.
+    let capped = |width: f32, e: El| col().w_full().max_w(width).child(e.w_full());
     let widest = MAX_SIDE.min(tallest * 16.0 / 9.0);
     let frame = |e: El| e.radius(8.0).border(1.0, t.c.border.alpha_mul(0.4));
     let size = loaded.map(|l| l.pixels.size()).filter(|(w, h)| *w > 0 && *h > 0);
     if failed || loaded.is_some_and(Loaded::failed) {
-        return frame(col().w_full().max_w(widest).aspect_ratio(16.0 / 9.0).center().padding(8.0).fill(t.c.muted.alpha_mul(0.6)))
-            .role("alert")
-            .child(unavailable_label("Image unavailable", &media.name, theme::TEXT_XS, t));
+        return capped(
+            widest,
+            frame(col().aspect_ratio(16.0 / 9.0).center().padding(8.0).fill(t.c.muted.alpha_mul(0.6)))
+                .role("alert")
+                .child(unavailable_label("Image unavailable", &media.name, theme::TEXT_XS, t)),
+        );
     }
     let (Some(loaded), Some((w, h))) = (loaded, size) else {
-        return frame(el().w_full().max_w(widest).aspect_ratio(16.0 / 9.0).fill(t.c.muted.alpha_mul(0.6))).role("status").label("Loading image");
+        return capped(widest, frame(el().aspect_ratio(16.0 / 9.0).fill(t.c.muted.alpha_mul(0.6))).role("status").label("Loading image"));
     };
     let ratio = w as f32 / h as f32;
-    let shown = el().w_full().max_w((w as f32).min(MAX_SIDE).min(tallest * ratio)).aspect_ratio(ratio).pixels_fit(&loaded.pixels, SurfaceFit::Fit);
+    let shown = el().aspect_ratio(ratio).pixels_fit(&loaded.pixels, SurfaceFit::Fit);
     let shown = if framed { frame(shown).clip_rounded(8.0) } else { shown };
     let (open, gallery) = (key.to_owned(), gallery.to_vec());
-    shown
+    let shown = shown
         .focusable(true)
         .role("button")
         .cursor(rune::Cursor::Pointer)
@@ -876,7 +882,8 @@ fn picture(key: &str, media: &Media, loaded: Option<&Loaded>, failed: bool, fram
             let assets = &mut app.ui.chat.timeline.assets;
             assets.open = Some(open.clone());
             assets.gallery = gallery.clone();
-        })
+        });
+    capped((w as f32).min(MAX_SIDE).min(tallest * ratio), shown)
 }
 
 /// `ChatMarkdownMediaUnavailableLabel`.
