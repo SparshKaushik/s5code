@@ -2,7 +2,7 @@
 //! filePreview), the rendered markdown, table and notebook views, and AttachmentFilePreview's
 //! "No preview for this file" for unsupported formats.
 
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use serde_json::Value;
 
 use crate::theme::{self, AlphaMul, T};
@@ -275,8 +275,27 @@ pub(super) fn table_number(number: Option<usize>, t: &T) -> El {
         .children(number.map(|n| text(n.to_string()).font(theme::TEXT_XS).color(t.c.muted_foreground)))
 }
 
+const TABLE_SCROLL: &str = "file-table-scroll";
+
+fn table_row_key(row: usize) -> String {
+    format!("file-table-row-{row}")
+}
+
+fn table_row_at(parsed: &Table, line: usize) -> Option<usize> {
+    let last = parsed.rows.len().checked_sub(1)?;
+    Some(line.saturating_sub(1).min(last))
+}
+
+pub(super) fn reveal_table(parsed: &Table, line: usize, tx: &mut Tx) {
+    match table_row_at(parsed, line) {
+        Some(0) => tx.scroll_to_y(TABLE_SCROLL, 0.0),
+        Some(row) => tx.scroll_center_in_instant(TABLE_SCROLL, table_row_key(row)),
+        None => {}
+    }
+}
+
 /// LargeTextViewer's table: "N rows · C columns", the first row as the header.
-pub fn table(parsed: &Table, t: &T) -> El {
+pub fn table(parsed: &Table, line: Option<usize>, t: &T) -> El {
     let columns = parsed.rows.iter().map(Vec::len).max().unwrap_or(0);
     let body_rows = parsed.rows.len().saturating_sub(1);
     let mut summary = format!("{body_rows} rows · {columns} columns");
@@ -288,11 +307,15 @@ pub fn table(parsed: &Table, t: &T) -> El {
         (longest as f32 * 8. + 32.).clamp(64., 320.)
     };
     let widths: Vec<f32> = (0..columns).map(cell_w).collect();
+    let selected = line.and_then(|line| table_row_at(parsed, line));
     let mut grid = col();
     for (i, cells) in parsed.rows.iter().enumerate() {
         let header = i == 0;
-        let line = row().child(table_number((!header).then_some(i), t));
+        let line = row().key(table_row_key(i)).child(table_number((!header).then_some(i), t));
         let mut line = if header { line.fill(t.c.background).sticky_top(0.0) } else { line };
+        if selected == Some(i) {
+            line = line.fill(if header { t.c.accent } else { t.c.primary.alpha_mul(0.1) });
+        }
         for (c, w) in widths.iter().enumerate() {
             let value = cells.get(c).cloned().unwrap_or_default();
             let font = if header { theme::XS_MEDIUM } else { theme::TEXT_XS };
@@ -307,7 +330,7 @@ pub fn table(parsed: &Table, t: &T) -> El {
         .min_h(0.)
         .child(status(summary, t))
         .child(el().h(1.).w_full().fill(t.c.border))
-        .child(el().grow(1.).min_h(0.).min_w(0.).scroll_xy().child(grid))
+        .child(el().key(TABLE_SCROLL).grow(1.).min_h(0.).min_w(0.).scroll_xy().child(grid))
 }
 
 /// NotebookPreview: a count, the "never executed" notice, then each cell with its saved output.

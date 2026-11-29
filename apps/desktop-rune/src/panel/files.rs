@@ -372,7 +372,7 @@ fn read_at(app: &mut App, path: String, line: Option<usize>) {
     ui.binary = image.is_none() && !kind.reads_text();
     ui.rendered = match kind {
         Kind::Html => Some(html_rendered),
-        Kind::Table(_) | Kind::Markdown | Kind::Mermaid if line.is_some() => Some(false),
+        Kind::Markdown | Kind::Mermaid if line.is_some() => Some(false),
         _ => None,
     };
     ui.viewer = viewer;
@@ -381,7 +381,7 @@ fn read_at(app: &mut App, path: String, line: Option<usize>) {
     ui.selected = path;
     ui.environment = app.ui.env.active.clone();
     ui.line = line;
-    ui.reveal = false;
+    ui.reveal = line.is_some();
     ui.read_failure = None;
     ui.cwd = cwd;
     ui.reading = request;
@@ -526,7 +526,7 @@ pub(super) fn reveal_line(app: &mut App, path: &str, line: usize) {
         read_at(app, path.to_owned(), Some(line));
     }
     let ui = &mut app.ui.panel.files;
-    if matches!(kind, Kind::Table(_) | Kind::Markdown | Kind::Mermaid) {
+    if matches!(kind, Kind::Markdown | Kind::Mermaid) {
         ui.rendered = Some(false);
         prepare(ui);
     }
@@ -649,13 +649,7 @@ pub(super) fn pending_path(app: &App, path: &str) -> bool {
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = viewers::poll(app, tx);
-    let ui = &mut app.ui.panel.files;
-    if ui.reveal && ui.reading.is_none() && !ui.viewer.as_ref().is_some_and(viewers::Viewer::loading_full_text) {
-        ui.reveal = false;
-        viewers::reveal(app, tx);
-        changed = true;
-    }
+    let mut changed = viewers::poll(app);
     for (id, dir) in app.ui.panel.files.listings.clone() {
         let Some(reply) = app.src.net().and_then(|n| n.take_reply(id)) else { continue };
         let ui = &mut app.ui.panel.files;
@@ -741,10 +735,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     if matches!(kind, Kind::Text | Kind::Table(_)) {
                         load_full = Some((viewers::Mode::Large(delimiter), ui.cwd.clone(), ui.selected.clone()));
                     }
-                }
-                if ui.line.is_some() {
-                    tx.instant();
-                    tx.scroll_center("file-line");
                 }
                 if ui.editor.text != ui.sent {
                     ui.due = Some(Instant::now() + DEBOUNCE);
@@ -833,6 +823,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         .collect();
     if let Some((mode, cwd, path)) = load_full {
         app.ui.panel.files.viewer = Viewer::start(app, mode, &cwd, &path);
+    }
+    let ui = &app.ui.panel.files;
+    if ui.reveal && ui.reading.is_none() && super::files_showing(app)
+        && !ui.viewer.as_ref().is_some_and(Viewer::loading_full_text)
+    {
+        if !viewers::reveal(app, tx) {
+            if let Some((table, line)) = ui.table.as_ref().zip(ui.line).filter(|_| rendered_on(ui)) {
+                fp::reveal_table(table, line, tx);
+            } else {
+                tx.instant();
+                tx.scroll_center("file-line");
+            }
+        }
+        app.ui.panel.files.reveal = false;
+        changed = true;
     }
     for i in next.into_iter().rev() {
         let w = app.ui.panel.files.writes.remove(i);
@@ -1341,7 +1346,7 @@ fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
     if let Some(viewer) = &ui.viewer {
         if viewer.loading_full_text() {
             let first_screen = match &ui.table {
-                Some(table) if rendered_on(ui) => fp::table(table, t),
+                Some(table) if rendered_on(ui) => fp::table(table, ui.line, t),
                 _ => editor(ui, t, wrap, width),
             };
             return col().grow(1.0).min_h(0.0).child(first_screen)
@@ -1356,7 +1361,7 @@ fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
         (Kind::Notebook, _, Some(Ok(notebook))) => fp::notebook_view(app, &ui.selected, notebook, notebook.cells.len(), t, |_, _, _| el()),
         (Kind::Notebook, _, Some(Err(e))) => no_preview(Some(e.as_str())),
         (Kind::Markdown, ..) if rendered_on(ui) => fp::markdown(app, &ui.selected, &ui.editor.text, t),
-        (Kind::Table(_), Some(table), _) if rendered_on(ui) => fp::table(table, t),
+        (Kind::Table(_), Some(table), _) if rendered_on(ui) => fp::table(table, ui.line, t),
         (Kind::Mermaid, ..) if rendered_on(ui) => match crate::chat::timeline::markdown::diagram(&ui.editor.text, t) {
             Some(diagram) => fp::diagram(diagram),
             None => no_preview(Some("This diagram type can't be drawn here.")),

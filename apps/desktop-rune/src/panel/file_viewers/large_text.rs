@@ -16,8 +16,12 @@ const SCROLL: &str = "full-file-scroll";
 const TABLE_SCROLL: &str = "full-table-scroll";
 const TABLE_ROW_HEIGHT: f32 = 29.0;
 
+fn row_id(index: usize) -> String {
+    format!("full-file-row-{index}")
+}
+
 fn row_key(_: &App, index: usize) -> Cow<'_, str> {
-    Cow::Owned(format!("full-file-row-{index}"))
+    Cow::Owned(row_id(index))
 }
 
 pub(super) struct LargeText {
@@ -116,12 +120,17 @@ impl LargeText {
 
     pub(super) fn reveal(&self, line: Option<usize>, rendered: bool, tx: &mut Tx) {
         let Some(line) = line else { return };
-        let (key, count, header, height) = match self.display_table(rendered) {
-            Some((_, index)) => (TABLE_SCROLL, index.count(), 1, TABLE_ROW_HEIGHT),
-            None => (SCROLL, self.lines.count(), 0, LINE_HEIGHT),
-        };
-        let row = line.saturating_sub(1).min(count.saturating_sub(1)).saturating_sub(header);
-        tx.scroll_to_y(key, row.saturating_sub(2) as f32 * height);
+        if let Some((_, index)) = self.display_table(rendered) {
+            let row = line.saturating_sub(1).min(index.count().saturating_sub(1));
+            if row == 0 {
+                tx.scroll_to_y(TABLE_SCROLL, 0.0);
+            } else {
+                tx.scroll_center_in_instant(TABLE_SCROLL, row_id(row - 1));
+            }
+        } else if self.lines.count() != 0 {
+            let row = line.saturating_sub(1).min(self.lines.count() - 1);
+            tx.scroll_center_in_instant(SCROLL, row_id(row));
+        }
     }
 
     pub(super) fn view(&self, app: &App, rendered: bool, wrap: bool, t: &T) -> El {
@@ -218,28 +227,32 @@ mod tests {
     }
 
     #[test]
-    fn the_table_header_stays_above_virtual_rows_and_shares_their_horizontal_offset() {
-        let mut app = App::new();
-        let scene = super::super::SCENES.iter().find(|(name, _)| *name == "panel-file-large-table").unwrap().1;
-        scene(&mut app);
-        let mut runtime = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::new(true, 1.));
-        runtime.frame(0.);
-        runtime.frame(0.016);
+    fn jumping_to_a_csv_line_keeps_the_header_aligned_with_the_revealed_row() {
+        let render = |name| {
+            let mut app = App::new();
+            let scene = super::super::SCENES.iter().find(|(scene, _)| *scene == name).unwrap().1;
+            scene(&mut app);
+            let mut runtime = rune::Runtime::new(app, crate::view, (1440., 900.), rune::Env::new(true, 1.));
+            runtime.update(|app, tx| { crate::panel::poll(app, tx); });
+            runtime.frame(0.);
+            runtime
+        };
         let header = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
             .find(|element| element.key.as_deref() == Some("full-table-header")).unwrap();
-        let before = header(&runtime);
+        let before = header(&render("panel-file-large-table"));
+        let mut runtime = render("panel-file-large-table-scrolled");
+        let target = |runtime: &rune::Runtime<App>| runtime.elements().into_iter()
+            .find(|element| element.key.as_deref() == Some("full-file-row-500"))
+            .expect("the row numbered 501 is mounted");
+        let row = target(&runtime);
+        assert!(row.scrolled[1] > 0. && row.rect[1] >= before.rect[1] + before.rect[3] - 0.5 && row.rect[1] < 900.);
         runtime.update(|_, tx| {
-            tx.scroll_to_y(TABLE_SCROLL, 870.);
             tx.scroll_to_x("full-table-horizontal", 220.);
         });
         runtime.frame(0.016);
         let after = header(&runtime);
         assert!((after.rect[1] - before.rect[1]).abs() < 0.5);
         assert!(after.scrolled[0] > 0.);
-        let row = runtime.elements().into_iter().find(|element| {
-            element.key.as_deref().and_then(|key| key.strip_prefix("full-file-row-"))
-                .and_then(|index| index.parse::<usize>().ok()).is_some_and(|index| index >= 30)
-        }).expect("later rows are mounted");
-        assert_eq!(row.scrolled[0], after.scrolled[0]);
+        assert_eq!(target(&runtime).scrolled[0], after.scrolled[0]);
     }
 }
