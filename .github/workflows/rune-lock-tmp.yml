@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 env:
-  RUNE_REV: 68c67b9c014c11784aac744d98f15499a63af028
+  RUNE_REV: 564ab055771010c6e90b3bac1b4725fd294ab630
 
 jobs:
   lock:
