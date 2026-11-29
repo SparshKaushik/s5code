@@ -180,12 +180,21 @@ fn poll_host(s: &mut App) -> bool {
             }
         }
         #[cfg(windows)]
-        host::Event::WslOffline { generation, error } => {
+        host::Event::WslOffline { generation, error, fatal } => {
             if desktop::wsl::runtime::current(generation) {
-                // Electron's "WSL backend couldn't start" box when WSL-only falls back to Windows.
+                // Electron's boxes when WSL-only falls back to Windows: for good, or while WSL retries.
                 if let Some(reason) = error.as_deref().filter(|_| host::wsl_only() || desktop::wsl::saved().only) {
-                    let body = format!("{reason}\n\nUsing the Windows backend so S5 Code stays usable. Fix the distro, then choose the WSL backend again in Settings > Sharing & access.");
-                    shell::palette::toast_error(s, "WSL backend couldn't start", Some(&body));
+                    if fatal {
+                        match desktop::wsl::save_windows_fallback() {
+                            Ok(settings) => s.ui.settings.connections.wsl.settings = settings,
+                            Err(error) => eprintln!("s5code-rune: couldn't save the Windows fallback: {error}"),
+                        }
+                        let body = format!("{reason}\n\nFalling back to the Windows backend so S5 Code can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.");
+                        shell::palette::toast_error(s, "WSL backend couldn't start", Some(&body));
+                    } else if s.ui.desktop.wsl_error.is_none() {
+                        let body = format!("{reason}\n\nS5 Code is using the Windows backend for now.");
+                        shell::palette::toast_error(s, "WSL backend is still unavailable", Some(&body));
+                    }
                 }
                 s.ui.desktop.wsl_error = error;
                 s.ui.desktop.wsl_only_pending = None;

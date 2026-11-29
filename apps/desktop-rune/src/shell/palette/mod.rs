@@ -2208,7 +2208,9 @@ fn footer(s: &App, rows: &[Item], t: &T) -> El {
     }
     bar
 }
-fn row_view(s: &App, i: usize, v: &Item, raw: bool, t: &T, layers: &mut Vec<El>) -> El {
+type ChildRequests = std::collections::HashMap<String, crate::shell::sidebar::logic::ChildRequest>;
+
+fn row_view(s: &App, i: usize, v: &Item, raw: bool, requests: &ChildRequests, t: &T, layers: &mut Vec<El>) -> El {
     let ui = &s.ui.shell.palette;
     let muted = t.c.contrast_muted_foreground;
     let title = match &v.highlight {
@@ -2219,7 +2221,10 @@ fn row_view(s: &App, i: usize, v: &Item, raw: bool, t: &T, layers: &mut Vec<El>)
         },
     };
     let state = s.state();
-    let thread = v.thread.and_then(|at| state.threads.get(at)).map(|value| (value, crate::shell::sidebar::logic::Thread::from_shell(value)));
+    let thread = v.thread.and_then(|at| state.threads.get(at)).map(|value| {
+        let request = requests.get(&crate::shell::sidebar::logic::thread_key(&crate::env::of(s, value), crate::data::s(value, "id"))).copied();
+        (value, crate::shell::sidebar::logic::Thread::from_shell(value).with_child_request(request))
+    });
     // `titleLeadingContent` sits on the title line; `titleTrailingContent` follows the flex-1 title, at the row's end.
     let title = match &thread {
         Some((_, th)) => match thread_row::leading(t, th) {
@@ -2427,6 +2432,7 @@ fn palette(s: &App, t: &T) -> Vec<El> {
     let mut layers = vec![];
     let mut list = col().w_full().padding(8.);
     let mut group = "";
+    let requests = if rows.iter().any(|v| v.thread.is_some()) { crate::shell::sidebar::child_requests(s) } else { ChildRequests::new() };
     for (i, v) in rows.iter().enumerate() {
         if group != v.group {
             group = v.group;
@@ -2442,7 +2448,7 @@ fn palette(s: &App, t: &T) -> Vec<El> {
                 );
             }
         }
-        list = list.child(row_view(s, i, v, raw, t, &mut layers));
+        list = list.child(row_view(s, i, v, raw, &requests, t, &mut layers));
     }
     let browse_error = add_project::browsing(s).then(|| add_project::browse_error(s)).flatten();
     if let Some(error) = browse_error {
