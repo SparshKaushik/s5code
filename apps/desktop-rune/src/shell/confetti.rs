@@ -1,11 +1,12 @@
 //! The star thanks' one burst: canvas-confetti's physics with web's options (160 pieces, a full
-//! circle at 38, gravity 1.6, 140 ticks from 83% across and 15% down). It redraws at 60 Hz for
-//! its 2.3 s, then stops; reduced motion skips it, as `disableForReducedMotion` does.
+//! circle at 38, gravity 1.6, 140 ticks from 83% across and 15% down), each piece the turned
+//! quad or ellipse its canvas draws, all in one shape. It redraws at 60 Hz for its 2.3 s, then
+//! stops; reduced motion skips it, as `disableForReducedMotion` does.
 
 use std::f32::consts::PI;
 use std::time::Duration;
 
-use rune::{Color, Cx, El, el};
+use rune::{Color, Cx, El, Shape, canvas};
 
 use crate::App;
 
@@ -73,14 +74,22 @@ impl Random {
 
 #[derive(Debug, PartialEq)]
 struct Piece {
-    /// The box the shape fills, from its top left.
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    round: bool,
+    /// The outline canvas-confetti fills: a fluttering quad, or a turned ellipse.
+    points: Vec<[f32; 2]>,
     color: u32,
     alpha: f32,
+}
+
+/// Points around canvas `ellipse(x, y, rx, ry, rotation)`.
+fn ellipse(centre: (f32, f32), radii: (f32, f32), rotation: f32) -> Vec<[f32; 2]> {
+    let (sin, cos) = rotation.sin_cos();
+    (0..16)
+        .map(|k| {
+            let t = k as f32 * PI / 8.;
+            let (ex, ey) = (radii.0 * t.cos(), radii.1 * t.sin());
+            [centre.0 + ex * cos - ey * sin, centre.1 + ex * sin + ey * cos]
+        })
+        .collect()
 }
 
 /// Piece `i` after `tick` updates of `randomPhysics` and `updateFetti`, in closed form.
@@ -105,18 +114,15 @@ fn piece(seed: u64, i: u32, tick: u32, origin: (f32, f32)) -> Piece {
     let (x1, y1) = (x + flutter * tilt.cos(), y + flutter * tilt.sin());
     let (x2, y2) = (wobble_x + flutter * tilt.cos(), wobble_y + flutter * tilt.sin());
     let alpha = 1. - (n - 1.) / TICKS as f32;
-    if round {
-        let (rx, ry) = (((x2 - x1) * 0.6).abs().max(0.5), ((y2 - y1) * 0.6).abs().max(0.5));
-        return Piece { x: x - rx, y: y - ry, w: rx * 2., h: ry * 2., round, color, alpha };
-    }
-    let xs = [x, wobble_x, x2, x1];
-    let ys = [y, y1, y2, wobble_y];
-    let (left, top) = (xs.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MAX, f32::min));
-    let (right, bottom) = (xs.iter().copied().fold(f32::MIN, f32::max), ys.iter().copied().fold(f32::MIN, f32::max));
-    Piece { x: left, y: top, w: (right - left).max(1.), h: (bottom - top).max(1.), round, color, alpha }
+    let points = if round {
+        ellipse((x, y), (((x2 - x1) * 0.6).abs(), ((y2 - y1) * 0.6).abs()), PI / 10. * wobble)
+    } else {
+        [[x, y], [wobble_x, y1], [x2, y2], [x1, wobble_y]].map(|[px, py]| [px.floor(), py.floor()]).to_vec()
+    };
+    Piece { points, color, alpha }
 }
 
-/// The burst's layer over the whole window; it takes no input.
+/// The burst's layer over the whole window: one shape of every piece, which takes no input.
 pub fn view(s: &App, cx: &mut Cx<App>) -> Option<El> {
     let (tick, seed) = tick(s)?;
     if cx.is_reduced_motion() {
@@ -124,17 +130,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> Option<El> {
     }
     let [w, h] = cx.layout_size("confetti").unwrap_or([0., 0.]);
     let origin = (w * ORIGIN.0, h * ORIGIN.1);
-    let pieces = (0..PARTICLES).map(|i| piece(seed, i, tick, origin)).filter(|p| p.x < w && p.y < h && p.x + p.w > 0. && p.y + p.h > 0.).map(|p| {
+    let shape = (0..PARTICLES).map(|i| piece(seed, i, tick, origin)).fold(Shape::new(), |shape, p| {
         let channel = |shift: u32| ((p.color >> shift) & 0xff) as f32 / 255.;
-        let color = Color { r: channel(16), g: channel(8), b: channel(0), a: p.alpha.clamp(0., 1.) };
-        el().absolute(p.x, p.y).w(p.w).h(p.h).radius(if p.round { p.w.min(p.h) / 2. } else { 0. }).fill(color)
+        shape.fill(p.points, Color { r: channel(16), g: channel(8), b: channel(0), a: p.alpha.clamp(0., 1.) })
     });
-    Some(el().key("confetti").absolute(0., 0.).w_full().h_full().children(pieces.collect::<Vec<_>>()))
+    Some(canvas(shape).key("confetti").absolute(0., 0.).w_full().h_full().transition(rune::Transition::none()))
 }
 
-/// The burst's first frame.
+/// The burst half a second in.
 pub(crate) fn scene(s: &mut App) {
-    s.ui.shell.confetti = Ui { burst: Some((0, 7)), pinned: Some(1) };
+    s.ui.shell.confetti = Ui { burst: Some((0, 7)), pinned: Some(30) };
 }
 
 #[cfg(test)]
@@ -151,16 +156,29 @@ mod tests {
     #[test]
     fn pieces_fly_out_from_the_origin_then_fall_and_fade() {
         let origin = (800., 120.);
+        let centre = |p: &Piece| {
+            let n = p.points.len() as f32;
+            (p.points.iter().map(|q| q[0]).sum::<f32>() / n, p.points.iter().map(|q| q[1]).sum::<f32>() / n)
+        };
         for i in 0..PARTICLES {
             let first = piece(9, i, 1, origin);
-            let (cx, cy) = (first.x + first.w / 2., first.y + first.h / 2.);
+            let (cx, cy) = centre(&first);
             let reach = ((cx - origin.0).powi(2) + (cy - origin.1).powi(2)).sqrt();
             assert!(reach < START_VELOCITY * 1.5 + 4.8 + 14., "piece {i} starts near the origin ({reach})");
             assert_eq!(first.alpha, 1.);
             let last = piece(9, i, TICKS, origin);
-            assert!(last.y > first.y, "gravity wins by the end");
+            assert!(centre(&last).1 > cy, "gravity wins by the end");
             assert!(last.alpha < 0.01);
             assert_eq!(piece(9, i, 40, origin), piece(9, i, 40, origin), "a seed draws the same burst every frame");
         }
+    }
+
+    #[test]
+    fn an_ellipse_turns_about_its_centre() {
+        let points = ellipse((10., 20.), (6., 2.), PI / 2.);
+        let [x, y] = points[0];
+        assert!((x - 10.).abs() < 1e-4 && (y - 26.).abs() < 1e-4, "a quarter turn stands the long axis up: {x},{y}");
+        let flat = ellipse((0., 0.), (6., 2.), 0.);
+        assert!(flat.iter().all(|p| p[0].abs() <= 6. + 1e-4 && p[1].abs() <= 2. + 1e-4));
     }
 }
