@@ -86,6 +86,7 @@ fn ask_to_repair(s: &mut App, key: &str, label: &str) {
     let on_close: Rc<dyn Fn(&mut App)> = Rc::new(move |s: &mut App| dismiss(s, &close));
     toast.actions = vec![not_now, settings];
     toast.on_close = Some(on_close);
+    toast.stacked = true;
     stack::add(s, toast, None);
 }
 
