@@ -1630,6 +1630,39 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         crate::env::park(s, "mixed-actions-remote", crate::data::Source::Fixture(remote));
         crate::env::drain(s);
     }),
+    ("settings-projects-actions-override", |s| {
+        scene(s, "projects");
+        let crate::data::Source::Fixture(local) = &mut s.src else { return };
+        let Some(id) = local.projects.first().and_then(|p| p["id"].as_str()).map(str::to_owned) else { return };
+        let config = local.config.get_or_insert_with(|| json!({"settings": {}}));
+        config["settings"]["projectSettingsOverrides"][&id]["defaultProjectScripts"] =
+            json!([{"id": "dev", "name": "Dev", "command": "bun dev", "icon": "play"}]);
+        s.ui.settings.project = Some(id);
+    }),
+    ("settings-projects-import-scripts", |s| {
+        scene(s, "projects");
+        let Some(project) = s.state().projects.iter().find(|p| !crate::data::s(p, "workspaceRoot").is_empty()).cloned() else { return };
+        let id = crate::data::s(&project, "id").to_owned();
+        crate::chat::details::scripts::scene_file(
+            s,
+            &project,
+            vec![
+                json!({"name": "Lint", "command": "bun lint", "icon": "lint"}),
+                json!({"name": "Test", "command": "bun run test", "icon": "test"}),
+            ],
+        );
+        crate::chat::details::scripts::toggle_imports(s, &id);
+        s.ui.settings.project = Some(id);
+        s.ui.settings.scene_bottom = true;
+    }),
+    ("settings-providers-device-unavailable", |s| {
+        scene(s, "providers");
+        s.ui.settings.machine = Some("removed-machine".into());
+    }),
+    ("settings-providers-add-wizard", |s| {
+        scene(s, "providers");
+        add_provider::open(s);
+    }),
     ("settings-storage", |s| scene(s, "storage")),
     ("settings-diagnostics", |s| {
         scene(s, "diagnostics");

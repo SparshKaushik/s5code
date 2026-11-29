@@ -1004,7 +1004,7 @@ fn project_marker(s: &App, t: &T, id: &str, name: &str) -> El {
             .child(icon(&icons::LAYERS, 12.0).color(t.c.primary)),
     );
     let blocked = usage::read_only(s) || !super::permissions::can_write_settings(s);
-    let reset = kit::Button::new(format!("Reset {name} enablement"))
+    let reset = kit::Button::new(format!("Reset {name} enablement to default"))
         .variant("ghost-muted")
         .size("icon-micro")
         .icon(&icons::UNDO_2)
@@ -1235,12 +1235,8 @@ fn header_action(s: &App, t: &T, r: &Row, live: Option<&Value>, enabled: bool) -
         let id = r.id.clone();
         tail = tail.child(
             el().size(20.0, 20.0).center().child(
-                kit::Button::new(format!("Reset {} provider settings", label(&r.driver)))
-                    .variant("ghost-muted")
-                    .size("icon-micro")
-                    .icon(&icons::UNDO_2)
-                    .on_press(move |s: &mut App| s.ui.settings.providers_ui.confirm = Some((id.clone(), true)))
-                    .build(t),
+                super::controls::reset_button(t, format!("Reset {} provider settings to default", label(&r.driver)), false)
+                    .on_press(move |s: &mut App| s.ui.settings.providers_ui.confirm = Some((id.clone(), true))),
             ),
         );
     }
@@ -2355,13 +2351,21 @@ fn section(title_action: Option<El>, header_action: Option<El>, body: El, t: &T)
     col().w_full().gap(10.0).child(header).child(body)
 }
 
+/// The empty state in place of the card: web's "Device unavailable" while the picked machine
+/// is gone, else this device's connection state until its config arrives.
+fn unavailable_copy(s: &App) -> Option<(&'static str, &'static str, Option<&str>)> {
+    if s.ui.settings.machine.as_ref().is_some_and(|m| !crate::env::keys(s).contains(m)) {
+        return Some(("Device unavailable", "Reconnect this device to set up its provider, or select another device.", None));
+    }
+    s.state().config.is_none().then(|| match &s.state().conn {
+        s5_net::Conn::Closed(reason) => ("Could not connect to this device", "Failed to connect. Reconnecting...", Some(reason.as_str())),
+        s5_net::Conn::Connecting => ("Loading provider settings", "Waiting for this device's configuration.", None),
+        _ => ("Provider settings are unavailable", "Connect an environment to set up its providers.", None),
+    })
+}
+
 pub fn view(s: &App, cx: &rune::Cx<App>, t: &T) -> El {
-    if s.state().config.is_none() {
-        let (title, description, error) = match &s.state().conn {
-            s5_net::Conn::Closed(reason) => ("Could not connect to this device", "Failed to connect. Reconnecting...", Some(reason.as_str())),
-            s5_net::Conn::Connecting => ("Loading provider settings", "Waiting for this device's configuration.", None),
-            _ => ("Provider settings are unavailable", "Connect an environment to set up its providers.", None),
-        };
+    if let Some((title, description, error)) = unavailable_copy(s) {
         return section(None, None, placeholder(cx, t, title, description, error), t);
     }
     let rows = rows(s);
@@ -2574,6 +2578,15 @@ mod tests {
             json!({"name": "OPENAI_API_KEY", "value": "", "sensitive": true, "valueRedacted": true})
         );
         assert_eq!(settings["providerInstances"]["work"]["environment"][0]["value"], "https://proxy.internal/v1");
+    }
+
+    #[test]
+    fn a_picked_machine_that_is_gone_shows_device_unavailable() {
+        let mut app = App::new();
+        app.ui.settings.machine = Some("removed-machine".into());
+        assert_eq!(unavailable_copy(&app).map(|c| c.0), Some("Device unavailable"));
+        app.ui.settings.machine = Some(crate::env::LOCAL.into());
+        assert_ne!(unavailable_copy(&app).map(|c| c.0), Some("Device unavailable"));
     }
 
     #[test]

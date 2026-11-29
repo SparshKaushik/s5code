@@ -1027,6 +1027,7 @@ pub fn dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                     .size("xs")
                     .icon(if w.more { &icons::CHEVRON_UP } else { &icons::CHEVRON_DOWN })
                     .build(t)
+                    .key("add-provider-more")
                     .expanded(w.more);
                 step = step.child(row().pt(8.0).child(super::controls::activate_on_return(
                     more,

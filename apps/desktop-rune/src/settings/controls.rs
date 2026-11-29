@@ -16,6 +16,28 @@ pub fn press_if(control: El, allowed: bool, f: impl Fn(&mut App) + 'static) -> E
     if allowed { control.on_press(f) } else { control.disabled(true).inert().opacity(0.64) }
 }
 
+/// Web `SettingResetButton`'s accessible name: "Reset chat width to default", from the row
+/// title in lower case unless it opens with an acronym.
+pub(super) fn reset_label(title: &str) -> String {
+    let mut chars = title.chars();
+    let lowered = match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if !second.is_uppercase() => first.to_lowercase().chain(title[first.len_utf8()..].chars()).collect(),
+        _ => title.to_owned(),
+    };
+    format!("Reset {lowered} to default")
+}
+
+/// Web `SettingResetButton`: the undo icon with its tooltip, which reads "Reset to inherited
+/// value" where a project override is cleared.
+pub(super) fn reset_button(t: &T, label: String, inherited: bool) -> El {
+    crate::kit::Button::new(label)
+        .variant("ghost-muted")
+        .size("icon-micro")
+        .icon(&icons::UNDO_2)
+        .build(t)
+        .help(if inherited { "Reset to inherited value" } else { "Reset to default" })
+}
+
 pub(super) fn activate_on_return(control: El, press: impl Fn(&mut App) + Clone + 'static) -> El {
     control.on_press(press.clone()).on_key(move |s: &mut App, event, tx| {
         if event.key != rune::Key::Enter || event.mods != rune::Mods::default() {
@@ -323,12 +345,15 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
         && !project_workspace && customized && lock.is_none() {
         let owned = key.to_owned();
         let size_key = size_key.clone();
+        // A project override's reset names the row as titled; web's own reset buttons lower it.
+        let inherited = s.ui.settings.project.is_some() && super::scope::project_key(key);
+        let label = match spec["resetLabel"].as_str() {
+            Some(l) if !inherited => format!("Reset {l} to default"),
+            _ if inherited => format!("Reset {title} to default"),
+            _ => reset_label(title),
+        };
         heading = heading.child(
-            crate::kit::Button::new(spec["resetLabel"].as_str().map_or_else(|| format!("Reset {title}"), |l| format!("Reset {l} to default")))
-                .variant("ghost-muted")
-                .size("icon-micro")
-                .icon(&icons::UNDO_2)
-                .build(t)
+            reset_button(t, label, inherited)
                 .on_press_tx(move |s: &mut App, tx: &mut rune::Tx| {
                     if owned == "threadDetailsItems" {
                         return super::thread_details::reset(s);
@@ -793,6 +818,13 @@ pub(crate) fn modifier_cap(modifier: &str, mac: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_labels_lower_the_title_like_web_unless_it_opens_with_an_acronym() {
+        assert_eq!(reset_label("Chat width"), "Reset chat width to default");
+        assert_eq!(reset_label("SSH timeout"), "Reset SSH timeout to default");
+        assert_eq!(reset_label("t3.json"), "Reset t3.json to default");
+    }
 
     #[test]
     fn a_custom_search_url_needs_the_query_after_an_http_authority() {

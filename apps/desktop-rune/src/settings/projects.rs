@@ -144,7 +144,7 @@ fn name_row(s: &App, t: &T, project: &Value, key: &str, lock: Option<String>) ->
     if project["isScratch"] == true && crate::data::s(project, "title") != SCRATCH_TITLE {
         let id = crate::data::s(project, "id").to_owned();
         heading = heading.child(
-            crate::kit::Button::new("Reset project name")
+            crate::kit::Button::new("Reset project name to default")
                 .variant("ghost-muted")
                 .size("icon-micro")
                 .icon(&crate::icons::UNDO_2)
@@ -153,7 +153,8 @@ fn name_row(s: &App, t: &T, project: &Value, key: &str, lock: Option<String>) ->
                     s.ui.settings.edits.remove(&format!("project::{id}::title"));
                     update(s, &id, "title", json!(SCRATCH_TITLE));
                 })
-                .build(t),
+                .build(t)
+                .help("Reset to default"),
         );
     }
     let copy = col()
@@ -260,6 +261,10 @@ fn listed(thread: &Value) -> bool {
     thread["lineage"]["relationshipToParent"] != "subagent" && thread["lineage"]["sideChat"] != true
 }
 
+fn overrides_actions(settings: &Value, project: &Value) -> bool {
+    settings["projectSettingsOverrides"][crate::data::s(project, "id")].get("defaultProjectScripts").is_some()
+}
+
 /// Web `ProjectActionsSettings`: the project's actions with their shortcuts, added and edited in
 /// the same dialog the thread's scripts menu opens.
 fn actions(s: &App, t: &T, project: &Value) -> El {
@@ -281,19 +286,20 @@ fn actions(s: &App, t: &T, project: &Value) -> El {
                     .disabled(locked)
                     .on_press(move |s: &mut App| scripts::toggle_imports(s, &toggle))
                     .build(t)
+                    .child(rune::icon(&crate::icons::CHEVRON_DOWN, 14.0).color(t.c.contrast_foreground).a11y_hidden())
                     .expanded(open),
             ),
         );
     }
-    if targets.iter().any(|(_, project, settings)| settings["projectSettingsOverrides"][crate::data::s(project, "id")].get("defaultProjectScripts").is_some()) {
+    // Web's `SettingResetButton`: shown while any checkout overrides the list, hidden where the
+    // settings can't be written.
+    let reset = (!targets.is_empty()
+        && targets.iter().all(|(key, _, _)| super::permissions::can_on(s, key, "settings:write"))
+        && targets.iter().any(|(_, project, settings)| overrides_actions(settings, project)))
+    .then(|| {
         let reset = id.clone();
-        controls = controls.child(crate::kit::Button::new("Reset override")
-            .variant("ghost")
-            .size("xs")
-            .disabled(locked)
-            .on_press(move |s: &mut App| scripts::reset_for_project(s, &reset))
-            .build(t));
-    }
+        c::reset_button(t, "Reset Actions to default".into(), true).key("project-actions-reset").on_press(move |s: &mut App| scripts::reset_for_project(s, &reset))
+    });
     controls = controls.child(
         crate::kit::Button::new("Add action")
             .variant("outline")
@@ -304,9 +310,10 @@ fn actions(s: &App, t: &T, project: &Value) -> El {
             .build(t)
             .key("project-add-action"),
     );
-    let mut rows = vec![super::about::about_row(
+    let mut rows = vec![super::about::about_row_with(
         t,
         "Actions",
+        reset,
         "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
         controls,
     )];
