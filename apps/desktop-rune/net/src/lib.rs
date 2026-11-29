@@ -417,10 +417,17 @@ impl Net {
         let id = self.history_page(thread_id, &[("cursor", cursor.as_str()), ("view", "work"), ("throughEntryId", anchor)])?;
         Some((id, cursor))
     }
+    /// Fetches a thread's whole transcript (`threadTranscript`), on the RPC reply channel.
+    pub fn thread_transcript(&mut self, thread_id: &str) -> Option<u64> {
+        self.thread_get(thread_id, "transcript", &[])
+    }
     fn history_page(&self, thread_id: &str, query: &[(&str, &str)]) -> Option<u64> {
+        self.thread_get(thread_id, "history", query)
+    }
+    fn thread_get(&self, thread_id: &str, view: &str, query: &[(&str, &str)]) -> Option<u64> {
         let id = next_id();
         let mut url = url::Url::parse(&self.base_url).ok()?;
-        url.path_segments_mut().ok()?.clear().extend(["api", "orchestration", "threads", thread_id, "history"]);
+        url.path_segments_mut().ok()?.clear().extend(["api", "orchestration", "threads", thread_id, view]);
         url.query_pairs_mut().clear().extend_pairs(query.iter().copied());
         url.set_fragment(None);
         let auth = self.auth.clone();

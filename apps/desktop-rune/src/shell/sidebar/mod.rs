@@ -283,6 +283,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         s.ui.shell.sidebar.expanded.extend([Shelf::Snoozed, Shelf::Settled]);
     }),
+    ("sidebar-child-approval", |s| {
+        scene_home(s);
+        scene_child_approval(s);
+    }),
     ("sidebar-search", |s| {
         scene_home(s);
         let ui = &mut s.ui.shell.sidebar;
@@ -375,6 +379,20 @@ fn scene_drafts(s: &mut App) {
 }
 
 /// The web's `/` redirects to the newest thread; the reference shots open on "New thread".
+/// Scene: a live hidden subagent of "Docs site navigation ideas" waiting on an approval.
+pub fn scene_child_approval(s: &mut App) {
+    let Some(parent) = s.state().threads.iter().find(|t| t["title"] == "Docs site navigation ideas").cloned() else { return };
+    let crate::data::Source::Fixture(state) = &mut s.src else { return };
+    let mut child = parent.clone();
+    child["id"] = serde_json::json!("child-approval-subagent");
+    child["title"] = serde_json::json!("Check the docs links");
+    child["status"] = serde_json::json!("running");
+    child["activityRunStatus"] = serde_json::json!("running");
+    child["lineage"] = serde_json::json!({"parentThreadId": parent["id"], "relationshipToParent": "subagent"});
+    child["pendingRuntimeRequest"] = serde_json::json!({"kind": "command"});
+    state.threads.push(child);
+}
+
 fn scene_home(s: &mut App) {
     scene_on(s, "New thread");
 }
@@ -434,17 +452,28 @@ pub fn boring(s: &App) -> bool {
     crate::settings::value(s, "boringSidebarEnabled") == true || crate::settings::value(s, "legacySidebarEnabled") == true
 }
 
+/// Hidden children's requests by parent [`logic::thread_key`], across every loaded environment.
+pub fn child_requests(s: &App) -> std::collections::HashMap<String, logic::ChildRequest> {
+    let envs: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
+    let rows: Vec<(&str, &serde_json::Value)> = envs.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
+    logic::child_requests(&rows)
+}
+
 impl Model {
     pub fn build(s: &App) -> Model {
         let state = s.state();
         let ui = &s.ui.shell.sidebar;
         let scope = &ui.project_scope;
         let (hidden, _) = tag_hidden(s);
+        let requests = child_requests(s);
         let threads = state
             .threads
             .iter()
             .filter(|v| hidden.is_empty() || !hidden.contains(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))))
-            .map(|v| patched(Thread::from_shell(v), &ui.patches))
+            .map(|v| {
+                let request = requests.get(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))).copied();
+                patched(Thread::from_shell(v).with_child_request(request), &ui.patches)
+            })
             .filter(|t| scope.is_empty() || scope.contains(&t.project_id))
             .collect::<Vec<_>>();
         let config = state.config.as_ref();
@@ -1243,22 +1272,34 @@ pub fn dragged_ids(s: &App, model: &Model, key: &str) -> Vec<String> {
 }
 
 /// A sidebar drag dropped on the composer: each thread joins the draft as a context chip.
+/// A thread from another machine the composer's agents can't read comes in as its transcript.
 pub fn add_thread_contexts(s: &mut App, ids: &[String]) {
-    let environment = s.state().config.as_ref().map(|c| crate::data::s(&c["environment"], "environmentId").to_string()).unwrap_or_default();
     let model = Model::build(s);
-    let records: Vec<Value> = ids
-        .iter()
-        .filter_map(|id| model.thread(id))
-        .map(|th| {
-            json!({
-                "version": 1, "kind": "thread", "contextId": crate::chat::composer::chips::context_id("thread", &th.id),
-                "label": crate::chat::composer::chips::sanitize_label(&th.title, "thread"),
-                "title": th.title, "environmentId": environment, "threadId": th.id,
-            })
-        })
-        .collect();
+    let target = crate::chat::composer::env_key(s);
+    let linked = crate::chat::composer::linked_environment_ids(s);
+    let environment_id = |key: &str| {
+        let config = crate::env::source(s, key).and_then(|src| src.state().config.as_ref());
+        config.map(|c| crate::data::s(&c["environment"], "environmentId").to_string()).unwrap_or_default()
+    };
+    let (mut records, mut imports) = (Vec::new(), Vec::new());
+    for th in ids.iter().filter_map(|id| model.thread(id)) {
+        let key = th.env.clone().unwrap_or_else(|| s.ui.env.active.clone());
+        let environment = environment_id(&key);
+        if key != target && !linked.contains(&environment) {
+            imports.push((key, environment, th.id.clone()));
+            continue;
+        }
+        records.push(json!({
+            "version": 1, "kind": "thread", "contextId": crate::chat::composer::chips::context_id("thread", &th.id),
+            "label": crate::chat::composer::chips::sanitize_label(&th.title, "thread"),
+            "title": th.title, "environmentId": environment, "threadId": th.id,
+        }));
+    }
     for record in records {
         crate::chat::composer::add_context(s, record);
+    }
+    for (key, environment, thread) in imports {
+        crate::chat::composer::import_thread(s, &key, environment, &thread);
     }
 }
 

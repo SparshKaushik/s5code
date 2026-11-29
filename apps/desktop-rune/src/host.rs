@@ -20,7 +20,8 @@ pub enum Event {
     #[cfg(windows)]
     WslReady { generation: u64, distro: String, instance_id: String, url: String, token: String, only: bool },
     #[cfg(windows)]
-    WslOffline { generation: u64, error: Option<String> },
+    /// `fatal`: a WSL-only launch falls back to Windows for good, as Electron saves it.
+    WslOffline { generation: u64, error: Option<String>, fatal: bool },
     Failed(String),
     /// The server keeps exiting before it is ready; the supervisor still retries.
     Failing(StartupFailure),

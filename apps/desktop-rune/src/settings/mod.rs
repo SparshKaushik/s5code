@@ -28,7 +28,7 @@ mod font_picker;
 mod keybindings;
 pub(crate) use keybindings::unshift;
 pub(crate) mod machines;
-mod models;
+pub(crate) mod models;
 mod host_logos;
 mod icon_index;
 mod pages;

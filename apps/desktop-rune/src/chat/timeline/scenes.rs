@@ -281,6 +281,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-media-actions", media_actions),
     ("timeline-run-in-terminal", run_in_terminal),
     ("timeline-table-copy", table_copy),
+    ("timeline-file-link-preview", file_link_preview),
+    ("timeline-citation-unavailable", citation_unavailable),
     ("timeline-mermaid", mermaid),
     ("timeline-mermaid-expanded", mermaid_expanded),
     ("timeline-video-fallback", video_fallback),
@@ -549,6 +551,18 @@ fn table_copy(app: &mut App) {
     let text = format!("{TABLE}\n\nEvery step finished.");
     push_visible(app, vec![serde_json::json!({"id": "scene-table", "type": "assistant_message", "status": "completed", "text": text, "createdAt": "2026-01-01T00:00:00Z"})]);
     app.ui.chat.timeline.table_menu = Some((super::markdown::table_anchor("scene-table-0", 0), TABLE.to_owned()));
+}
+/// A reply's link to a picture, its menu open: Preview media leads.
+fn file_link_preview(app: &mut App) {
+    showcase(app);
+    let text = "The capture is in [docs/shot.png](/home/me/app/docs/shot.png).";
+    push_visible(app, vec![serde_json::json!({"id": "scene-file-link", "type": "assistant_message", "status": "completed", "text": text, "createdAt": "2026-01-01T00:00:00Z"})]);
+    crate::panel::markdown_file_menu(app, "/home/me/app/docs/shot.png".into(), Some("docs/shot.png".into()), None, (420.0, 320.0));
+}
+/// Go to source on a response the thread no longer has: the warning web raises.
+fn citation_unavailable(app: &mut App) {
+    citations(app);
+    super::citation::scene_unavailable(app);
 }
 /// Mermaid fences: a diagram with its toggle and copy, a type Rune can't draw with its error, and
 /// a diagram toggled to its code.
