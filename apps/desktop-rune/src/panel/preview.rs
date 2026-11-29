@@ -3958,7 +3958,7 @@ fn unreachable(t: &T, tab: TabId, failure: &browser::Failure, details: bool, mov
         }
         list.push("Checking the proxy and the firewall");
         for tip in list {
-            tips = tips.child(text(format!("•  {tip}")).font(theme::TEXT_SM).color(t.c.muted_foreground));
+            tips = tips.child(text(format!("•  {tip}")).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().w_full());
         }
         body = body.child(
             col()
