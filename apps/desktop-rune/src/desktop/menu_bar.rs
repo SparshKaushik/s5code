@@ -299,12 +299,13 @@ pub(super) fn focus(s: &mut App, focused: bool, _: &mut Tx) {
     }
 }
 
-pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) -> El {
+pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
     let ui = &s.ui.desktop.menu_bar;
     let k = kit::theme(t);
     overlays.push(el().key("app-menu-outside").pin(Some(0.), Some(HEIGHT), Some(0.), Some(0.))
         .preserve_focus_on_press(true).keeps_text_selection()
         .on_press(|s: &mut App| s.ui.desktop.menu_bar.close()));
+    let mut popups = Vec::new();
     let mut bar = row().key("app-menu-bar").role("menubar").label("Application menu")
         .w_full().h(HEIGHT - 1.).px(5.).gap(2.).center_y().fill(t.c.background)
         .preserve_focus_on_press(true).keeps_text_selection()
@@ -345,9 +346,11 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) -> El {
         };
         bar = bar.child(Menu::new(format!("app-menu-{}", group.label()))
             .trigger(button).entries(entries).open(active).placement(Placement::BottomStart)
-            .min_width(228.).gutter(2.).build(&k, overlays));
+            .min_width(250.).gutter(2.).build(&k, &mut popups));
     }
-    col().w_full().h(HEIGHT).child(bar).child(el().w_full().h(1.).fill(t.c.border))
+    overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT)
+        .child(bar).child(el().w_full().h(1.).fill(t.c.border)));
+    overlays.extend(popups);
 }
 
 pub(super) fn scene(s: &mut App) {
@@ -382,7 +385,8 @@ mod tests {
     fn the_visible_bar_handles_pointer_dismissal_and_invokes_its_commands() {
         fn draw(s: &App, cx: &mut rune::Cx<App>) -> El {
             let theme = theme::theme(true);
-            super::super::frame(s, cx, el().key("menu-test-content").w_full().h_full(), &theme)
+            let content = el().key("menu-test-content").w_full().h_full().modal(false, |_: &mut App| {});
+            super::super::frame(s, cx, content, &theme)
         }
 
         if cfg!(target_os = "macos") {

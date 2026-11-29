@@ -599,8 +599,11 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
     }
     let mut overlays = Vec::new();
     if !cfg!(target_os = "macos") {
-        let bar = menu_visible.then(|| menu_bar::view(s, t, &mut overlays));
-        app = rune::col().w_full().h_full().children(bar)
+        if menu_visible {
+            menu_bar::view(s, t, &mut overlays);
+        }
+        app = rune::col().w_full().h_full()
+            .children(menu_visible.then(|| el().h(menu_height)))
             .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
     }
     let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays)
