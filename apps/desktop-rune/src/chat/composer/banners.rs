@@ -423,6 +423,15 @@ pub fn notice_popover(s: &App, cx: &Cx<App>, t: &T) -> Option<El> {
     Some(if n.pinned { body.modal(true, |s: &mut App| ui(s).notice = None) } else { body })
 }
 
+/// Scene: a feedback failure too long for its line, its details pinned open.
+pub(super) fn scene_notice_details(s: &mut App) {
+    super::on_replay_showcase(s);
+    let Route::Thread(thread) = super::route(s) else { return };
+    let long = "The upload was rejected because the attached session log is larger than the 25 MB limit. Trim the log, or send the feedback without the transcript, and try again.";
+    ui(s).feedback.insert(thread, vec![("scene".into(), FeedbackStatus::Failed(long.into()))]);
+    press_notice(s, "composer-banner:feedback:scene:description:details", long);
+}
+
 fn ui_ref(s: &App) -> &State {
     &s.ui.chat.banners
 }

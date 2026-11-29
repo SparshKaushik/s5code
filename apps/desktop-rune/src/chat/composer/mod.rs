@@ -3616,6 +3616,40 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("composer-auto-update-running", system_banners::scene_running),
     ("composer-auto-update-failed", system_banners::scene_failed),
     ("composer-auto-update-machines", system_banners::scene_machines),
+    ("composer-notice-details", banners::scene_notice_details),
+    ("composer-chip-unresolved", |s| {
+        on_replay_showcase(s);
+        let own = s.state().config.as_ref().map(|c| data::s(&c["environment"], "environmentId").to_owned()).unwrap_or_default();
+        set_text(s, "Compare ");
+        add_context(s, chips::thread("elsewhere", "t-9", "Reconnect fix on Build box"));
+        add_context(s, chips::thread(&own, "t-gone", "Deleted spike"));
+        let d = draft_mut(s);
+        d.edit.insert_pill(format!("{}thread/lost", chips::PILL), "Lost context");
+        d.edit.insert(" ");
+    }),
+    ("composer-question-files", |s| {
+        let thread = s.state().thread_views.iter().find(|(_, v)| data::s(&v.projection["thread"], "title") == "Timeline question fixture").map(|(id, _)| id.clone());
+        let Some(thread) = thread else { return };
+        s.navigate(Route::Thread(thread));
+        if let data::Source::Fixture(state) = &mut s.src {
+            state.config.get_or_insert_with(|| json!({}));
+        }
+        let dir = std::env::temp_dir().join("s5-scene-attachments");
+        let pdf = dir.join("schema-notes.pdf");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(&pdf, vec![b'%'; 96 * 1024]);
+        }
+        let video = data::fixtures_dir().join("video/high-bframes.mp4");
+        if let Some(key) = question::files_key(s) {
+            s.ui.chat.composer.drafts.entry(key).or_default().attachments = vec![pdf.display().to_string(), video.display().to_string()];
+        }
+    }),
+    ("composer-video-preview", |s| {
+        on_replay_showcase(s);
+        let video = data::fixtures_dir().join("video/high-bframes.mp4").display().to_string();
+        draft_mut(s).attachments = vec![video.clone()];
+        crate::chat::timeline::media::preview_local_video(s, &video);
+    }),
     ("home-empty", on_home),
     ("home-typed", |s| {
         on_home(s);

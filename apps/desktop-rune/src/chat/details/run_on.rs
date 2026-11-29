@@ -36,7 +36,7 @@ enum Prepare {
     /// `projects.ensureScratch` in flight.
     Request(u64),
     /// The Scratch project it named, until its row arrives or the deadline passes.
-    Await(String, u64),
+    Await(String, i64),
 }
 
 const SWITCH_FAILED: &str = "Could not switch machine";
@@ -319,7 +319,7 @@ mod tests {
 
         // ensureScratch answered with a project whose row hasn't arrived: the draft waits, then moves.
         let from = composer::draft_key(&s, &s.route.clone());
-        s.ui.chat.details.run_on.preparing = Some(("box".into(), from, Prepare::Await("box-scratch".into(), u64::MAX)));
+        s.ui.chat.details.run_on.preparing = Some(("box".into(), from, Prepare::Await("box-scratch".into(), i64::MAX)));
         assert!(preparing(&s), "FAILED: send says Preparing machine");
         assert!(!poll_prepare(&mut s), "nothing to do until the row arrives");
         let row = json!({"id": "box-scratch", "title": "Scratch", "workspaceRoot": "/scratch"});
