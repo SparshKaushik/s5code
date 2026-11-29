@@ -1,6 +1,10 @@
 //! The window caption off macOS when Rune drops the system frame (`rune::custom_caption`):
-//! Electron's `titleBarOverlay` buttons over the top bar's right end, and the resize edges the
-//! frameless window no longer has.
+//! Electron 44's `titleBarOverlay` buttons over the top bar's right end, and the resize band the
+//! frameless window no longer has. Windows draws `WinCaptionButton`'s buttons; Linux draws
+//! `FreedesktopNavButtonProvider`'s, in the desktop's style (Adwaita, or Breeze under a Breeze
+//! GTK theme) and button order.
+
+use std::sync::OnceLock;
 
 use rune::{Color, Cursor, El, Icon, ResizeEdge, Tx, el, icon, row};
 
@@ -9,33 +13,160 @@ use crate::theme::T;
 
 /// Electron's `TITLEBAR_HEIGHT`.
 pub const HEIGHT: f32 = 40.0;
-/// Electron's `WinCaptionButton`: Windows 10's 45 DIP caption button plus its 1 DIP gap.
-const BUTTON_W: f32 = 46.0;
-/// The overlay's width: minimize, maximize or restore, and close.
-pub const WIDTH: f32 = 3.0 * BUTTON_W;
-/// The resize border inside the frameless window, and how far it reaches along an edge from
-/// each corner.
-const EDGE: f32 = 4.0;
-const CORNER: f32 = 8.0;
+/// `FramelessView`'s `kResizeInsideBoundsSize` and `kResizeAreaCornerSize`: the resize band
+/// inside the window, and how far each corner reaches along its edges.
+const EDGE: f32 = 5.0;
+const CORNER: f32 = 16.0;
 /// `.electron-windows`' `--desktop-window-right-resize-inset`: the page stops short of the right
-/// edge on Windows so the resize border there doesn't cover scroll bars.
+/// edge on Windows so the resize band there doesn't cover scroll bars.
 pub const RIGHT_INSET: f32 = if cfg!(windows) { 6.0 } else { 0.0 };
 /// `TITLEBAR_DARK_SYMBOL_COLOR` and `TITLEBAR_LIGHT_SYMBOL_COLOR`.
 const SYMBOL: [&str; 2] = ["#f8fafc", "#1f2937"];
-/// `WinCaptionButton`'s close red, and the alphas of its other buttons' hover and press.
-const CLOSE_RED: &str = "#e81123";
-const HOVER_ALPHA: f32 = 0x1a as f32 / 255.0;
-const PRESS_ALPHA: f32 = 0x33 as f32 / 255.0;
-const CLOSE_PRESS_ALPHA: f32 = 0x98 as f32 / 255.0;
 
-static MINIMIZE: Icon = Icon { name: "caption-minimize", view: 10.0, body: "<path d=\"M0 5.5h10\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
-static MAXIMIZE: Icon = Icon { name: "caption-maximize", view: 10.0, body: "<rect x=\".5\" y=\".5\" width=\"9\" height=\"9\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
-static RESTORE: Icon = Icon {
-    name: "caption-restore",
-    view: 10.0,
-    body: "<rect x=\".5\" y=\"2.5\" width=\"7\" height=\"7\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/><path d=\"M2.5 2.5V.5h7v7h-2\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>",
-};
-static CLOSE: Icon = Icon { name: "caption-close", view: 10.0, body: "<path d=\"M0 0l10 10M10 0 0 10\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Button {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code, reason = "each platform builds only its own styles")]
+enum Style {
+    Windows10,
+    Windows11,
+    Adwaita,
+    Breeze,
+}
+
+struct Look {
+    style: Style,
+    /// Left to right.
+    buttons: Vec<Button>,
+}
+
+/// One button's box and the spacing around it: `ButtonStyle` on Linux, `WinCaptionButton` on
+/// Windows (45 DIP buttons a 1 DIP gap apart).
+struct Metrics {
+    width: f32,
+    margin: f32,
+    gap: f32,
+    end: f32,
+}
+
+impl Style {
+    fn metrics(self) -> Metrics {
+        match self {
+            Style::Windows10 | Style::Windows11 => Metrics { width: 45.0, margin: 0.0, gap: 1.0, end: 0.0 },
+            Style::Adwaita => Metrics { width: 24.0, margin: 5.0, gap: 3.0, end: 5.0 },
+            Style::Breeze => Metrics { width: 18.0, margin: 2.0, gap: 0.0, end: 6.0 },
+        }
+    }
+}
+
+/// The overlay's width: `FrameViewLayoutLinux` lays trailing buttons out from the end spacing
+/// inward, each inside its margins, `gap` apart.
+fn overlay_width(style: Style, buttons: usize) -> f32 {
+    let m = style.metrics();
+    if buttons == 0 { return 0.0 }
+    m.end + buttons as f32 * (m.width + 2.0 * m.margin) + (buttons - 1) as f32 * m.gap
+}
+
+static LOOK: OnceLock<Look> = OnceLock::new();
+
+fn look() -> &'static Look {
+    LOOK.get_or_init(detect)
+}
+
+/// Reads the platform's caption look off the first frame's path; the view waits for it only if
+/// it hasn't finished.
+pub(super) fn prepare() {
+    if cfg!(any(windows, target_os = "linux")) {
+        std::thread::spawn(look);
+    }
+}
+
+#[cfg(windows)]
+fn detect() -> Look {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    // SAFETY: OSVERSIONINFOW is plain data; all zeroes is a valid value.
+    let mut v: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    v.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+    // SAFETY: fills the struct whose size it carries.
+    let win11 = unsafe { RtlGetVersion(&mut v) } == 0 && v.dwBuildNumber >= 22000;
+    Look { style: if win11 { Style::Windows11 } else { Style::Windows10 }, buttons: vec![Button::Minimize, Button::Maximize, Button::Close] }
+}
+
+#[cfg(not(windows))]
+fn detect() -> Look {
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_ascii_lowercase().contains("kde"));
+    let ini = gtk_settings_ini();
+    let ini = |key: &str| ini.as_deref().and_then(|s| ini_value(s, key));
+    let gsettings = |schema: &str, key: &str| {
+        let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
+        out.status.success().then(|| gsettings_string(&String::from_utf8_lossy(&out.stdout)))
+    };
+    // GTK reads these from XSettings, which GNOME fills from gsettings and KDE from the same
+    // settings.ini it writes for GTK apps.
+    let pick = |key: &str, schema: &str, gkey: &str| if kde { ini(key).or_else(|| gsettings(schema, gkey)) } else { gsettings(schema, gkey).or_else(|| ini(key)) };
+    let theme = std::env::var("GTK_THEME").ok().map(|t| t.split(':').next().unwrap_or_default().to_owned())
+        .or_else(|| pick("gtk-theme-name", "org.gnome.desktop.interface", "gtk-theme"))
+        .unwrap_or_default();
+    let layout = pick("gtk-decoration-layout", "org.gnome.desktop.wm.preferences", "button-layout");
+    Look { style: style_for_theme(&theme), buttons: layout.as_deref().map_or_else(|| parse_layout(DEFAULT_LAYOUT), parse_layout) }
+}
+
+/// GTK's default `gtk-decoration-layout`, and Chromium's button order without one.
+#[cfg(not(windows))]
+const DEFAULT_LAYOUT: &str = "menu:minimize,maximize,close";
+
+#[cfg(not(windows))]
+fn gtk_settings_ini() -> Option<String> {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    std::fs::read_to_string(config.join("gtk-3.0/settings.ini")).ok()
+}
+
+#[cfg(not(windows))]
+fn ini_value(ini: &str, key: &str) -> Option<String> {
+    ini.lines().find_map(|line| {
+        let (k, v) = line.split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').to_owned())
+    })
+}
+
+/// A `gsettings get` string: `'appmenu:close'` in single quotes.
+#[cfg(not(windows))]
+fn gsettings_string(out: &str) -> String {
+    out.trim().trim_matches('\'').to_owned()
+}
+
+/// `DetectButtonStyle`: Breeze themes get Breeze's buttons, everything else Adwaita's.
+#[cfg(not(windows))]
+fn style_for_theme(theme: &str) -> Style {
+    if theme.to_ascii_lowercase().starts_with("breeze") { Style::Breeze } else { Style::Adwaita }
+}
+
+/// The trailing buttons of a `gtk-decoration-layout` (`leading:trailing`, comma-separated).
+/// The overlay only reserves the top bar's right end, so a layout that puts every button on the
+/// left keeps them, in order, on the right.
+#[cfg(not(windows))]
+fn parse_layout(layout: &str) -> Vec<Button> {
+    let names = |side: &str| -> Vec<Button> {
+        side.split(',')
+            .filter_map(|name| match name.trim() {
+                "minimize" => Some(Button::Minimize),
+                "maximize" => Some(Button::Maximize),
+                "close" => Some(Button::Close),
+                _ => None,
+            })
+            .collect()
+    };
+    let (leading, trailing) = layout.split_once(':').unwrap_or(("", layout));
+    let trailing = names(trailing);
+    if trailing.is_empty() { names(leading) } else { trailing }
+}
 
 /// Whether the app draws the caption now: Rune dropped the system frame and the window isn't
 /// full screen (Electron hides the overlay there too).
@@ -46,24 +177,30 @@ pub fn active() -> bool {
 /// A top bar's right padding in app points: its own `pad`, or, when its right end
 /// meets the overlay, `--workspace-native-controls-inset` (the overlay plus 0.75rem).
 pub fn bar_pr(s: &App, pad: f32, meets_overlay: bool) -> f32 {
-    if meets_overlay && active() { WIDTH / super::content_scale(s) + 12.0 } else { pad }
+    if !meets_overlay || !active() { return pad }
+    let look = look();
+    overlay_width(look.style, look.buttons.len()) / super::content_scale(s) + 12.0
 }
 
-/// The resize border of a `w` by `h` window as `[x, y, width, height]`: corners first, so they
-/// win where they meet an edge.
-fn edges(w: f32, h: f32) -> [(ResizeEdge, [f32; 4]); 8] {
+/// The resize band of a `w` by `h` window as `[x, y, width, height]`, corners first so they win
+/// where they meet an edge: each corner reaches `CORNER` along both its edges.
+fn edges(w: f32, h: f32) -> [(ResizeEdge, [f32; 4]); 12] {
     use ResizeEdge as E;
-    let right = EDGE.max(RIGHT_INSET);
+    let r = EDGE.max(RIGHT_INSET);
     let (long_x, long_y) = ((w - 2.0 * CORNER).max(0.0), (h - 2.0 * CORNER).max(0.0));
     [
-        (E::NorthWest, [0.0, 0.0, CORNER, CORNER]),
-        (E::NorthEast, [w - CORNER, 0.0, CORNER, CORNER]),
-        (E::SouthWest, [0.0, h - CORNER, CORNER, CORNER]),
-        (E::SouthEast, [w - CORNER, h - CORNER, CORNER, CORNER]),
+        (E::NorthWest, [0.0, 0.0, CORNER, EDGE]),
+        (E::NorthWest, [0.0, 0.0, EDGE, CORNER]),
+        (E::NorthEast, [w - CORNER, 0.0, CORNER, EDGE]),
+        (E::NorthEast, [w - r, 0.0, r, CORNER]),
+        (E::SouthWest, [0.0, h - EDGE, CORNER, EDGE]),
+        (E::SouthWest, [0.0, h - CORNER, EDGE, CORNER]),
+        (E::SouthEast, [w - CORNER, h - EDGE, CORNER, EDGE]),
+        (E::SouthEast, [w - r, h - CORNER, r, CORNER]),
         (E::North, [CORNER, 0.0, long_x, EDGE]),
         (E::South, [CORNER, h - EDGE, long_x, EDGE]),
         (E::West, [0.0, CORNER, EDGE, long_y]),
-        (E::East, [w - right, CORNER, right, long_y]),
+        (E::East, [w - r, CORNER, r, long_y]),
     ]
 }
 
@@ -77,36 +214,102 @@ fn cursor(edge: ResizeEdge) -> Cursor {
     }
 }
 
-/// Pushes the caption buttons and, unless maximized, the resize edges of a window `size` big.
+/// `Windows10IconPainter`: 10 DIP glyphs in 1 DIP strokes.
+static WIN_MINIMIZE: Icon = Icon { name: "caption-win-minimize", view: 10.0, body: "<path d=\"M0 5.5h10\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
+static WIN_MAXIMIZE: Icon = Icon { name: "caption-win-maximize", view: 10.0, body: "<rect x=\".5\" y=\".5\" width=\"9\" height=\"9\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
+static WIN_RESTORE: Icon = Icon {
+    name: "caption-win-restore",
+    view: 10.0,
+    body: "<rect x=\".5\" y=\"2.5\" width=\"7\" height=\"7\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/><path d=\"M2.5 2.5V.5h7v7h-2\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>",
+};
+static WIN_CLOSE: Icon = Icon { name: "caption-win-close", view: 10.0, body: "<path d=\"M0 0l10 10M10 0 0 10\" stroke=\"currentColor\" stroke-width=\"1.05\" fill=\"none\"/>" };
+/// `Windows11IconPainter`: the boxes get `floor(1.5 px)` corners (1 DIP at 100% and 125%), the
+/// restore's back box twice that at its top right.
+static WIN11_MAXIMIZE: Icon = Icon { name: "caption-win11-maximize", view: 10.0, body: "<rect x=\".5\" y=\".5\" width=\"9\" height=\"9\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>" };
+static WIN11_RESTORE: Icon = Icon {
+    name: "caption-win11-restore",
+    view: 10.0,
+    body: "<rect x=\".5\" y=\"2.5\" width=\"7\" height=\"7\" rx=\"1\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/><path d=\"M2.5 1.5A1 1 0 0 1 3.5 .5h4a2 2 0 0 1 2 2v4A1 1 0 0 1 9 7.37\" stroke=\"currentColor\" stroke-width=\"1\" fill=\"none\"/>",
+};
+/// Adwaita's `window-*-symbolic` icons.
+static ADW_MINIMIZE: Icon = Icon { name: "caption-adw-minimize", view: 16.0, body: "<path d=\"m4 10.0078h8v1.98828h-8z\" fill=\"currentColor\"/>" };
+static ADW_MAXIMIZE: Icon = Icon { name: "caption-adw-maximize", view: 16.0, body: "<path d=\"M3.988281 3.992188v8.011718H12V3.992188zm2 2H10v4.011718H5.988281z\" fill=\"currentColor\"/>" };
+static ADW_RESTORE: Icon = Icon { name: "caption-adw-restore", view: 16.0, body: "<path d=\"M4.988281 4.992188v6.011718H11V4.992188zm2 2H9v2.011718H6.988281z\" fill=\"currentColor\"/>" };
+static ADW_CLOSE: Icon = Icon {
+    name: "caption-adw-close",
+    view: 16.0,
+    body: "<path d=\"M4 4h1.03125c.253906.011719.511719.128906.6875.3125L8 6.59375l2.3125-2.28125c.265625-.230469.445312-.304688.6875-.3125h1v1c0 .285156-.035156.550781-.25.75L9.46875 8.03125l2.25 2.25c.1875.1875.28125.453125.28125.71875v1h-1c-.265625 0-.53125-.09375-.71875-.28125L8 9.4375l-2.28125 2.28125C5.53125 11.90625 5.265625 12 5 12H4v-1c0-.265625.09375-.53125.28125-.71875l2.28125-2.25L4.28125 5.75C4.070312 5.554688 3.976562 5.28125 4 5z\" fill=\"currentColor\"/>",
+};
+/// Breeze's `window-*-symbolic` icons.
+static BREEZE_MINIMIZE: Icon = Icon { name: "caption-breeze-minimize", view: 16.0, body: "<path d=\"M8 11.707l-6-6L2.707 5 8 10.293 13.293 5l.707.707-6 6z\" fill=\"currentColor\"/>" };
+static BREEZE_MAXIMIZE: Icon = Icon { name: "caption-breeze-maximize", view: 16.0, body: "<path d=\"M8 4.293l-6 6 .707.707L8 5.707 13.293 11l.707-.707-6-6z\" fill=\"currentColor\"/>" };
+static BREEZE_RESTORE: Icon = Icon { name: "caption-breeze-restore", view: 16.0, body: "<path d=\"M8 2.293l-.354.353L2.293 8 8 13.707 13.707 8zm0 1.414L12.293 8 8 12.293 3.707 8z\" fill=\"currentColor\"/>" };
+static BREEZE_CLOSE: Icon = Icon {
+    name: "caption-breeze-close",
+    view: 16.0,
+    body: "<path d=\"M4 3.152 3.152 4l4 4-4 4 .848.848 4-4 4 4 .848-.848-4-4 4-4L12 3.152l-4 4z\" fill=\"currentColor\"/>",
+};
+
+fn glyph(style: Style, button: Button, maximized: bool) -> &'static Icon {
+    use Button as B;
+    match (style, button, maximized) {
+        (Style::Windows10 | Style::Windows11, B::Minimize, _) => &WIN_MINIMIZE,
+        (Style::Windows10, B::Maximize, false) => &WIN_MAXIMIZE,
+        (Style::Windows10, B::Maximize, true) => &WIN_RESTORE,
+        (Style::Windows11, B::Maximize, false) => &WIN11_MAXIMIZE,
+        (Style::Windows11, B::Maximize, true) => &WIN11_RESTORE,
+        (Style::Windows10 | Style::Windows11, B::Close, _) => &WIN_CLOSE,
+        (Style::Adwaita, B::Minimize, _) => &ADW_MINIMIZE,
+        (Style::Adwaita, B::Maximize, false) => &ADW_MAXIMIZE,
+        (Style::Adwaita, B::Maximize, true) => &ADW_RESTORE,
+        (Style::Adwaita, B::Close, _) => &ADW_CLOSE,
+        (Style::Breeze, B::Minimize, _) => &BREEZE_MINIMIZE,
+        (Style::Breeze, B::Maximize, false) => &BREEZE_MAXIMIZE,
+        (Style::Breeze, B::Maximize, true) => &BREEZE_RESTORE,
+        (Style::Breeze, B::Close, _) => &BREEZE_CLOSE,
+    }
+}
+
+/// The overlay alpha that, over a hover overlay at `hover`, leaves the pair at `total`: Rune
+/// lays a press over the hover, where Chromium swaps one for the other.
+fn press_over(hover: f32, total: f32) -> f32 {
+    1.0 - (1.0 - total) / (1.0 - hover)
+}
+
+/// Pushes the caption buttons and, unless maximized, the resize band of a window `size` big.
 pub(super) fn view(s: &App, t: &T, size: Option<[f32; 2]>, overlays: &mut Vec<El>) {
     let Some([w, h]) = size.filter(|_| active()) else { return };
+    let look = look();
     let maximized = super::with_window(rune::WindowHandle::is_maximized).unwrap_or(false);
     let hex = |h: &str| rune::color::hex(h).unwrap_or(t.c.foreground);
     let symbol = hex(SYMBOL[usize::from(!t.dark)]);
-    let button = |glyph: &'static Icon, label: &str, ink: Color| el().w(BUTTON_W).h(HEIGHT).center().role("button").label(label).child(icon(glyph, 10.0).color(ink));
-    // The press overlay lands on the hover's, so together they reach the press alpha.
-    let plain = |b: El| b.hover(symbol.alpha(HOVER_ALPHA)).press(symbol.alpha(1.0 - (1.0 - PRESS_ALPHA) / (1.0 - HOVER_ALPHA)));
-    let (glyph, label) = if maximized { (&RESTORE, "Restore") } else { (&MAXIMIZE, "Maximize") };
-    let close_ink = if s.ui.desktop.caption_close_hot { Color::WHITE } else { symbol };
-    let bar = row()
-        .key("caption-buttons")
-        .role("group")
-        .label("Window controls")
-        .pin(None, Some(0.0), Some(0.0), None)
-        .h(HEIGHT)
-        .child(plain(button(&MINIMIZE, "Minimize", symbol)).on_press_tx(|_: &mut App, tx| tx.minimize()))
-        .child(plain(button(glyph, label, symbol)).on_press(|_: &mut App| {
-            let _ = super::with_window(|w| w.set_maximized(!w.is_maximized()));
-        }))
-        .child(
-            // Over the opaque red hover, the bar's colour at the press alpha's complement leaves
-            // the red at the press alpha, as `WinCaptionButton` paints it.
-            button(&CLOSE, "Close", close_ink)
-                .hover(hex(CLOSE_RED))
-                .press(t.c.background.alpha(1.0 - CLOSE_PRESS_ALPHA))
-                .on_hover_change(|s: &mut App, on, _: &mut Tx| s.ui.desktop.caption_close_hot = on)
-                .on_press_tx(|_: &mut App, tx| tx.close_window()),
-        );
+    let m = look.style.metrics();
+    let windows = matches!(look.style, Style::Windows10 | Style::Windows11);
+    // Restored, Windows keeps a 1 DIP strip above the buttons for resizing (`WindowTopY`).
+    let top = if windows && !maximized { 1.0 } else { 0.0 };
+    let mut bar = row().key("caption-buttons").role("group").label("Window controls").pin(None, Some(top), Some(0.0), None).h(HEIGHT - top).gap(m.gap).pr(m.end);
+    for &button in &look.buttons {
+        let label = match button {
+            Button::Minimize => "Minimize",
+            Button::Maximize if maximized => "Restore",
+            Button::Maximize => "Maximize",
+            Button::Close => "Close",
+        };
+        let glyph = glyph(look.style, button, maximized);
+        let press = move |b: El| match button {
+            Button::Minimize => b.on_press_tx(|_: &mut App, tx: &mut Tx| tx.minimize()),
+            Button::Maximize => b.on_press(|_: &mut App| {
+                let _ = super::with_window(|w| w.set_maximized(!w.is_maximized()));
+            }),
+            Button::Close => b.on_press_tx(|_: &mut App, tx: &mut Tx| tx.close_window()),
+        };
+        let face = move |b: El| {
+            let b = press(b).role("button").label(label);
+            if button == Button::Maximize { b.window_maximize() } else { b }
+        };
+        let b = if windows { face(win_button(t, symbol, button, glyph)) } else { linux_button(s, t, look.style, symbol, button, glyph, face, press) };
+        bar = bar.child(el().px(m.margin).h_full().child(b));
+    }
     overlays.push(bar);
     if maximized {
         return;
@@ -116,37 +319,114 @@ pub(super) fn view(s: &App, t: &T, size: Option<[f32; 2]>, overlays: &mut Vec<El
     }
 }
 
+/// `WinCaptionButton`: hover and press wash the whole button in the frame's contrast colour
+/// (0x1A and 0x33, raised by 1.3 since the overlay's colour isn't fully transparent); close goes
+/// `#E81123`, its glyph white.
+fn win_button(t: &T, symbol: Color, button: Button, glyph: &'static Icon) -> El {
+    const HOVER: f32 = 0x22 as f32 / 255.0;
+    const PRESS: f32 = 0x42 as f32 / 255.0;
+    const CLOSE_PRESS: f32 = 0x98 as f32 / 255.0;
+    let b = el().w(45.0).h_full().center().hover_group();
+    if button == Button::Close {
+        let red = rune::color::hex("#e81123").unwrap_or(Color::WHITE);
+        // Over the opaque red hover, the bar's colour at the press alpha's complement leaves
+        // the red at the press alpha.
+        return b.hover(red).press(t.c.background.alpha(1.0 - CLOSE_PRESS)).child(icon(glyph, 10.0).color(symbol).group_color(Color::WHITE));
+    }
+    let wash = if t.dark { Color::WHITE } else { Color::BLACK };
+    b.hover(wash.alpha(HOVER)).press(wash.alpha(press_over(HOVER, PRESS))).child(icon(glyph, 10.0).color(symbol))
+}
+
+/// `FreedesktopButtonImageSource`: a pill behind a 16 px glyph in the full-height button.
+/// Adwaita's pill is always there, at 10%, 15% hovered and 30% pressed; Breeze's shows only
+/// hovered, opaque (half pressed) with the glyph in the overlay's colour, and red for close.
+/// An inactive window's glyphs fade to 38%.
+///
+/// `face` makes the pill the button, so it hovers and presses; `press` lets the rest of the
+/// full-height column press it too, as Electron's full-height button image does.
+fn linux_button(s: &App, t: &T, style: Style, symbol: Color, button: Button, glyph: &'static Icon, face: impl Fn(El) -> El, press: impl Fn(El) -> El) -> El {
+    let ink = if s.ui.notify.background { symbol.alpha(symbol.a * 0.38) } else { symbol };
+    let d = style.metrics().width;
+    let pill = el().size(d, d).radius(d / 2.0).center().hover_group();
+    let pill = match style {
+        Style::Breeze => {
+            // The overlay colour, made opaque: `#01000000` is all but black.
+            let inverse = Color::BLACK;
+            let (hovered, pressed) = match button {
+                Button::Close => (rune::color::hex("#ff98a2").unwrap_or(symbol), rune::color::hex("#6d2229").unwrap_or(symbol)),
+                _ => (symbol, t.c.background.alpha(0.5)),
+            };
+            pill.hover(hovered).press(pressed).child(icon(glyph, 16.0).color(ink).group_color(inverse))
+        }
+        _ => pill
+            .fill(symbol.alpha(0.10))
+            .hover(symbol.alpha(press_over(0.10, 0.15)))
+            .press(symbol.alpha(press_over(0.15, 0.30)))
+            .child(icon(glyph, 16.0).color(ink)),
+    };
+    press(el().w(d).h_full().center().child(face(pill)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_resize_border_rings_the_window_without_gaps() {
+    fn the_resize_band_rings_the_window_with_electrons_corners() {
         let (w, h) = (800.0, 600.0);
         let all = edges(w, h);
         let at = |x: f32, y: f32| all.iter().find(|(_, [ex, ey, ew, eh])| x >= *ex && x < ex + ew && y >= *ey && y < ey + eh).map(|(e, _)| *e);
         use ResizeEdge as E;
         assert_eq!(at(0.0, 0.0), Some(E::NorthWest));
-        assert_eq!(at(w - 1.0, 0.0), Some(E::NorthEast), "the corner wins over the top edge");
+        assert_eq!(at(CORNER - 1.0, 0.0), Some(E::NorthWest), "a corner reaches along the top");
+        assert_eq!(at(0.0, CORNER - 1.0), Some(E::NorthWest), "and down the side");
+        assert_eq!(at(CORNER - 1.0, CORNER - 1.0), None, "but only within the band");
+        assert_eq!(at(w - 1.0, 0.0), Some(E::NorthEast));
         assert_eq!(at(0.0, h - 1.0), Some(E::SouthWest));
         assert_eq!(at(w - 1.0, h - 1.0), Some(E::SouthEast));
         assert_eq!(at(w / 2.0, 0.0), Some(E::North));
+        assert_eq!(at(w / 2.0, EDGE - 1.0), Some(E::North));
+        assert_eq!(at(w / 2.0, EDGE), None);
         assert_eq!(at(w / 2.0, h - 1.0), Some(E::South));
         assert_eq!(at(0.0, h / 2.0), Some(E::West));
         assert_eq!(at(w - 1.0, h / 2.0), Some(E::East));
         assert_eq!(at(w - RIGHT_INSET.max(EDGE), h / 2.0), Some(E::East), "the east edge covers the page's right inset");
         assert_eq!(at(w / 2.0, h / 2.0), None, "the middle stays the app's");
-        assert_eq!(at(EDGE, h / 2.0), None);
-        // Each edge turns the pointer into the cursor for its direction.
-        assert_eq!(all.map(|(e, _)| cursor(e)), [
-            Cursor::ResizeNwse,
-            Cursor::ResizeNesw,
-            Cursor::ResizeNesw,
-            Cursor::ResizeNwse,
-            Cursor::ResizeRow,
-            Cursor::ResizeRow,
-            Cursor::ResizeColumn,
-            Cursor::ResizeColumn,
-        ]);
+        let cursors: Vec<_> = all.iter().map(|(e, _)| cursor(*e)).collect();
+        assert_eq!(cursors[..8].iter().filter(|c| **c == Cursor::ResizeNwse).count(), 4, "corners turn the pointer diagonal");
+        assert_eq!(&cursors[8..], [Cursor::ResizeRow, Cursor::ResizeRow, Cursor::ResizeColumn, Cursor::ResizeColumn]);
+    }
+
+    #[test]
+    fn the_overlay_is_as_wide_as_electron_lays_its_buttons_out() {
+        assert_eq!(overlay_width(Style::Windows11, 3), 137.0, "45 + 46 + 46");
+        assert_eq!(overlay_width(Style::Adwaita, 3), 113.0, "5 + 3 × 34 + 2 × 3");
+        assert_eq!(overlay_width(Style::Adwaita, 1), 39.0, "GNOME's default: close alone");
+        assert_eq!(overlay_width(Style::Breeze, 3), 72.0, "6 + 3 × 22");
+        assert_eq!(overlay_width(Style::Adwaita, 0), 0.0);
+    }
+
+    #[test]
+    fn a_press_laid_over_the_hover_reaches_the_press_alpha() {
+        let (hover, press) = (0x22 as f32 / 255.0, 0x42 as f32 / 255.0);
+        let total = 1.0 - (1.0 - hover) * (1.0 - press_over(hover, press));
+        assert!((total - press).abs() < 1e-6);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_desktops_button_layout_and_theme_pick_the_buttons() {
+        use Button as B;
+        assert_eq!(parse_layout("appmenu:close"), [B::Close], "GNOME's default");
+        assert_eq!(parse_layout(":minimize,maximize,close"), [B::Minimize, B::Maximize, B::Close]);
+        assert_eq!(parse_layout("icon:close,maximize,minimize"), [B::Close, B::Maximize, B::Minimize], "in the desktop's order");
+        assert_eq!(parse_layout("close,minimize,maximize:"), [B::Close, B::Minimize, B::Maximize], "left-hand buttons stay on the right");
+        assert_eq!(parse_layout(DEFAULT_LAYOUT), [B::Minimize, B::Maximize, B::Close]);
+        assert_eq!(gsettings_string("'appmenu:close'\n"), "appmenu:close");
+        let ini = "[Settings]\ngtk-theme-name=Breeze-Dark\ngtk-decoration-layout=icon:minimize,maximize,close\n";
+        assert_eq!(ini_value(ini, "gtk-theme-name").as_deref(), Some("Breeze-Dark"));
+        assert_eq!(style_for_theme("Breeze-Dark"), Style::Breeze);
+        assert_eq!(style_for_theme("Yaru"), Style::Adwaita);
+        assert_eq!(style_for_theme(""), Style::Adwaita, "no theme falls back to Adwaita");
     }
 }
