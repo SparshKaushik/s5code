@@ -75,7 +75,7 @@ impl Duo {
         self.queued.as_ref().or(self.active.as_ref().map(|a| &a.1))
     }
 
-    fn enqueue(&mut self, command: Value, now: Instant) {
+    pub fn enqueue(&mut self, command: Value, now: Instant) {
         if command["control"] == "angle" && !command["value"].as_f64().is_some_and(|v| (0. ..=180.).contains(&v)) {
             return;
         }
