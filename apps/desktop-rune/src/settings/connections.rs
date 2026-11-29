@@ -1056,6 +1056,12 @@ fn add_remote(s: &mut App) {
     }
 }
 
+fn submit_ssh(s: &mut App, _: &mut rune::Tx) {
+    if !s.ui.env.ssh.host.text.trim().is_empty() {
+        add_ssh(s);
+    }
+}
+
 fn add_ssh(s: &mut App) {
     s.ui.settings.connections.ssh_suggest = false;
     match s.ui.settings.connections.route_target.clone() {
@@ -1241,7 +1247,7 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.host)
         .on_change(|s: &mut App, _| s.ui.settings.connections.ssh_suggest = true)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut host_field = col().w_full().gap(6.0).child(text("SSH host or alias").font(theme::XS_MEDIUM).color(t.c.foreground)).child(host);
@@ -1293,14 +1299,14 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .placeholder("root")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.username)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let port = kit::Input::new(&ui.port)
         .placeholder("22")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.port)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut body = col()
@@ -1907,6 +1913,17 @@ mod tests {
 
     fn link(status: &str, expires_at: &str, error: Option<&str>) -> Value {
         json!({"status": status, "expiresAt": expires_at, "lastError": error})
+    }
+
+    #[test]
+    fn enter_in_ssh_fields_waits_until_a_host_is_entered() {
+        let mut app = App::new();
+        app.ui.env.ssh.host = TextEdit::new("   ");
+        submit_ssh(&mut app, &mut rune::Tx::default());
+        assert!(app.ui.env.ssh.error.is_none());
+
+        add_ssh(&mut app);
+        assert_eq!(app.ui.env.ssh.error.as_deref(), Some("SSH host or alias is required."));
     }
 
     #[test]
