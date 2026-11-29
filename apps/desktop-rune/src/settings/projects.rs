@@ -298,7 +298,7 @@ fn actions(s: &App, t: &T, project: &Value) -> El {
         && targets.iter().any(|(_, project, settings)| overrides_actions(settings, project)))
     .then(|| {
         let reset = id.clone();
-        c::reset_button(t, "Reset Actions to default".into(), true).on_press(move |s: &mut App| scripts::reset_for_project(s, &reset))
+        c::reset_button(t, "Reset Actions to default".into(), true).key("project-actions-reset").on_press(move |s: &mut App| scripts::reset_for_project(s, &reset))
     });
     controls = controls.child(
         crate::kit::Button::new("Add action")
