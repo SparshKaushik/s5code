@@ -625,6 +625,11 @@ pub fn signature(app: &App, source: &str) -> String {
 }
 
 /// The media a key names, from Markdown or a sent attachment.
+/// The entry under `key` could not be read.
+pub fn load_failed(app: &App, key: &str) -> bool {
+    app.ui.chat.timeline.assets.media.entries.get(key).is_some_and(|e| e.failed)
+}
+
 pub fn find(app: &App, key: &str) -> Option<(Media, Option<Loaded>)> {
     let assets = &app.ui.chat.timeline.assets;
     if let Some(e) = assets.media.entries.get(key) {

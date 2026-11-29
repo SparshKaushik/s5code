@@ -155,12 +155,8 @@ pub fn settings_row(s: &App, t: &T, project: &Value) -> El {
     if !has_default(project) {
         let (id, icon) = (id.clone(), default_icon(project));
         heading = heading.child(
-            kit::Button::new("Reset project icon")
-                .variant("ghost-muted")
-                .size("icon-micro")
-                .icon(&icons::UNDO_2)
-                .on_press(move |s: &mut App| set(s, &id, Value::Null, icon.clone()))
-                .build(t),
+            super::controls::reset_button(t, "Reset project icon to default".into(), false)
+                .on_press(move |s: &mut App| set(s, &id, Value::Null, icon.clone())),
         );
     }
     let chosen = project.clone();

@@ -655,10 +655,82 @@ pub fn on_key(app: &mut App, e: &rune::KeyEvent) -> bool {
 
 /// The open image over the chat (ExpandedImageDialog): click outside, X or Escape closes it, and
 /// right-click offers the media actions.
+/// The lightbox on a picture it can't show (ExpandedImageDialog's ExpandedMediaFailure), or one
+/// still loading: the way on to the others and out stays.
+fn unavailable(app: &App, id: &str, source: &media::Media) -> El {
+    let button = |key: &str, glyph: &'static rune::Icon, label: &str| {
+        el().key(key.to_owned())
+            .size(32.0, 32.0)
+            .center()
+            .radius(theme::radius::FULL)
+            .fill(rune::Color::BLACK.alpha(0.5))
+            .hover(rune::Color::BLACK.alpha(0.7))
+            .cursor(rune::Cursor::Pointer)
+            .role("button")
+            .label(label.to_owned())
+            .help(label.to_owned())
+            .child(icon(glyph, 16.0).color(rune::Color::WHITE))
+    };
+    let original = match &source.reference {
+        Some(media::Reference::Url(url)) if url.starts_with("https://") || url.starts_with("http://") => Some(url.clone()),
+        _ => None,
+    };
+    let mut card = col()
+        .w(512.0)
+        .h(192.0)
+        .center()
+        .gap(12.0)
+        .padding(24.0)
+        .radius(theme::radius::LG)
+        .fill(rune::Color::BLACK)
+        .border(1.0, theme::theme(true).c.border.alpha_mul(0.7));
+    if media::load_failed(app, id) {
+        let message = if original.is_some() { "This image could not be loaded." } else { "Image unavailable. The file may have been moved or deleted." };
+        card = card.role("alert").child(text(message).font(theme::TEXT_SM).color(rune::Color::WHITE).wrap());
+        if let Some(url) = original {
+            let open = crate::kit::Button::new("Open original").variant("secondary").size("sm").build(&theme::theme(true));
+            card = card.child(open.on_press_tx(move |_: &mut App, tx: &mut Tx| {
+                let _ = tx.open_url(&url);
+            }));
+        }
+    }
+    let place = place(&app.ui.chat.timeline.assets);
+    let caption = match place {
+        Some((index, count)) => format!("{} ({}/{count})", source.name, index + 1),
+        None => source.name.clone(),
+    };
+    let stage = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .gap(8.0)
+        .child(el().key(STAGE).w_full().grow(1.0).min_h(0.0).center().child(card))
+        .child(row().w_full().justify_center().child(text(caption).font(theme::TEXT_XS).color(rune::Color::WHITE.alpha(0.8)).truncate()));
+    let dialog = el()
+        .w_full()
+        .h_full()
+        .role("dialog")
+        .label("Image preview")
+        .modal(true, close)
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .gap(12.0)
+                .center_y()
+                .children(place.map(|_| button("image-lightbox-previous", &icons::CHEVRON_LEFT, "Previous media").on_press(|app: &mut App| step(app, -1))))
+                .child(stage)
+                .children(place.map(|_| button("image-lightbox-next", &icons::CHEVRON_RIGHT, "Next media").on_press(|app: &mut App| step(app, 1)))),
+        )
+        .child(row().pin(None, Some(0.0), Some(0.0), None).child(button("image-lightbox-close", &icons::X, "Close").on_press(close)));
+    let lightbox = el().key("image-lightbox").absolute(0.0, 0.0).w_full().h_full().padding(48.0).center().fill(rune::Color::BLACK.alpha(0.8)).child(dialog);
+    el().key("image-lightbox-layer").absolute(0.0, 0.0).w_full().h_full().child(lightbox)
+}
+
 pub fn lightbox(app: &App) -> Option<El> {
     let id = app.ui.chat.timeline.assets.open.as_ref()?;
     let (source, loaded) = media::find(app, id)?;
-    let loaded = loaded?;
+    let Some(loaded) = loaded else { return Some(unavailable(app, id, &source)) };
     let url = loaded.url.clone();
     let zoom = app.ui.chat.timeline.assets.zoom.as_ref().filter(|(k, z, _)| k == id && z.pixels.size().0 > 0);
     // The thumbnail fills in, fitted, until the full picture decodes and can zoom.

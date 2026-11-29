@@ -203,17 +203,18 @@ pub fn overlay(app: &App, t: &T, out: &mut Vec<El>) {
         if let Some(reveal) = reveal {
             entries.push(MenuEntry::item(MenuItem::new(reveal).on_select_tx(act(Action::Reveal))));
         }
-        if let Some(relative) = relative.clone() {
-            entries.push(MenuEntry::item(MenuItem::new("Copy relative path").on_select_tx(move |s: &mut App, tx| {
+        // markdownFileCopyMenuItems: the full path, then the workspace-relative one; each toasts.
+        let copy = |label: &'static str, title: &'static str, value: String| {
+            MenuEntry::item(MenuItem::new(label).on_select_tx(move |s: &mut App, tx: &mut Tx| {
                 close(s);
-                tx.copy(relative.clone());
-            })));
+                tx.copy(value.clone());
+                crate::shell::palette::toast(s, &format!("{title} copied"), Some(&value));
+            }))
+        };
+        entries.push(copy("Copy full path", "Full path", absolute.clone()));
+        if let Some(relative) = relative.clone() {
+            entries.push(copy("Copy relative path", "Relative path", relative));
         }
-        let absolute = absolute.clone();
-        entries.push(MenuEntry::item(MenuItem::new("Copy full path").on_select_tx(move |s: &mut App, tx| {
-            close(s);
-            tx.copy(absolute.clone());
-        })));
     } else {
         if open {
             entries.push(MenuEntry::item(MenuItem::new("Open").on_select_tx(act(Action::Open))));

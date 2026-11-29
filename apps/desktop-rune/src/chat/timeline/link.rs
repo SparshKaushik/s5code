@@ -624,7 +624,8 @@ pub fn view(app: &App, item: &Value, thread: &str, t: &T) -> El {
         crate::data::Source::Fixture(_) => true,
     };
     if !allowed {
-        return card.children(errors);
+        let note = text("Only a session that manages access here can answer this.").font(theme::TEXT_XS).color(t.c.muted_foreground).wrap();
+        return card.children(errors).child(note);
     }
     let (decline_item, decline_thread, open_item) = (item.clone(), thread.to_owned(), item.clone());
     card.children(errors).child(

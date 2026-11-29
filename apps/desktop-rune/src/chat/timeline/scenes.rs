@@ -304,6 +304,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-snapshot", snapshot),
     ("timeline-snapshot-lightbox", snapshot_lightbox),
     ("timeline-lightbox-nav", lightbox_nav),
+    ("timeline-lightbox-unavailable", lightbox_unavailable),
     ("timeline-optimistic-send", optimistic_send),
     ("chat-drop-overlay", drop_overlay),
     ("timeline-offline-reconnecting", offline_reconnecting),
@@ -469,6 +470,14 @@ fn lightbox_nav(app: &mut App) {
     let assets = &mut app.ui.chat.timeline.assets;
     assets.open = keys.get(1).cloned();
     assets.gallery = keys;
+}
+
+/// The lightbox stepped onto a screenshot whose file is gone (ExpandedMediaFailure).
+fn lightbox_unavailable(app: &mut App) {
+    lightbox_nav(app);
+    let root = super::workspace_root(app).unwrap_or_else(|| "/tmp".into());
+    let src = format!("{}/docs/after.png", root.trim_end_matches('/'));
+    super::media::scene_entry(app, "After", &src, true);
 }
 
 /// A prompt quoting the showcase's first reply twice, the first quote's popover open.
