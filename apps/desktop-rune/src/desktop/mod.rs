@@ -76,6 +76,10 @@ pub struct Ui {
     menu_bar: menu_bar::Ui,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
+    #[cfg(windows)]
+    pub wsl_error: Option<String>,
+    #[cfg(windows)]
+    pub wsl_only_pending: Option<u64>,
     pub exposure: exposure::State,
     /// Why the bundled server keeps failing before it ever started, for the recovery screen.
     pub startup_failure: Option<crate::host::StartupFailure>,

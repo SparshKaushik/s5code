@@ -302,18 +302,18 @@ pub(super) fn focus(s: &mut App, focused: bool, _: &mut Tx) {
 pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
     let ui = &s.ui.desktop.menu_bar;
     let k = kit::theme(t);
-    overlays.push(el().key("app-menu-outside").pin(Some(0.), Some(HEIGHT), Some(0.), Some(0.))
+    overlays.push(kit::motion::layer().key("app-menu-outside")
         .preserve_focus_on_press(true).keeps_text_selection()
         .on_press(|s: &mut App| s.ui.desktop.menu_bar.close()));
     let mut popups = Vec::new();
-    let mut bar = row().key("app-menu-bar").role("menubar").label("Application menu")
+    let mut bar = row().key("app-menu-bar").transition(rune::Transition::none()).role("menubar").label("Application menu")
         .w_full().h(HEIGHT - 1.).px(5.).gap(2.).center_y().fill(t.c.background)
         .preserve_focus_on_press(true).keeps_text_selection()
         .on_press(|s: &mut App| s.ui.desktop.menu_bar.close());
     for group in Group::ALL {
         let selected = ui.group == group;
         let active = selected && ui.open;
-        let button = row().h(22.).px(8.).center_y().radius(4.)
+        let button = row().h(22.).px(8.).center_y().radius(4.).transition(rune::Transition::none())
             .role("menuitem").label(group.label())
             .preserve_focus_on_press(true).keeps_text_selection()
             .fill(if selected { t.c.accent } else { rune::Color::TRANSPARENT })
@@ -348,7 +348,7 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
             .trigger(button).entries(entries).open(active).placement(Placement::BottomStart)
             .min_width(250.).gutter(2.).build(&k, &mut popups));
     }
-    overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT)
+    overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT).transition(rune::Transition::none())
         .child(bar).child(el().w_full().h(1.).fill(t.c.border)));
     overlays.extend(popups);
 }
@@ -411,7 +411,7 @@ mod tests {
 
         tap_alt(&mut runtime);
         click(&mut runtime, 580., 150.);
-        assert!(!runtime.state.ui.desktop.menu_bar.visible);
+        assert!(!runtime.state.ui.desktop.menu_bar.visible, "clicking outside must immediately hide the revealed bar");
 
         tap_alt(&mut runtime);
         let (x, y) = runtime.find("app-menu-File-trigger").expect("File menu trigger");
@@ -420,7 +420,7 @@ mod tests {
         let (x, y) = runtime.find("app-menu-File-item0").expect("Settings command");
         click(&mut runtime, x, y);
         assert_eq!(runtime.state.route, crate::Route::Settings("general".into()));
-        assert!(!runtime.state.ui.desktop.menu_bar.visible);
+        assert!(!runtime.state.ui.desktop.menu_bar.visible, "choosing Settings must hide the bar");
     }
 
     #[test]

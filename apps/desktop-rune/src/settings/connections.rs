@@ -165,7 +165,7 @@ pub fn poll(s: &mut App) -> bool {
         if page.as_deref() == Some("connections") {
             s.ui.settings.connections.local_disabled = desktop_settings().get::<bool>(LOCAL_KEY) == Some(false);
             #[cfg(windows)]
-            if crate::host::managed() {
+            if crate::host::wsl_managed() {
                 s.ui.settings.connections.wsl.load(s.ui.panel.waker.clone());
             }
         }
@@ -228,7 +228,7 @@ pub fn poll(s: &mut App) -> bool {
 pub fn escape(s: &mut App) -> bool {
     let ui = &mut s.ui.settings.connections;
     #[cfg(windows)]
-    if std::mem::take(&mut ui.wsl.open) { return true; }
+    if std::mem::take(&mut ui.wsl.open) || ui.wsl.confirm.take().is_some() { return true; }
     let icon_was_open = std::mem::take(&mut ui.env_icon_menu);
     let closed = icon_was_open || ui.env_menu.take().is_some()
         || ui.remove.take().is_some()
@@ -262,8 +262,9 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
         Some("connections") => {
             local_confirm(s, t, layers);
             #[cfg(windows)]
-            if crate::host::managed() {
+            if crate::host::wsl_managed() {
                 let _ = crate::desktop::wsl::controls::rows(s, t, layers);
+                crate::desktop::wsl::controls::confirm(s, t, layers);
             }
             add_dialog(s, t, layers);
             env_menu(s, t, layers);
@@ -289,10 +290,11 @@ pub fn view(s: &App, t: &T) -> El {
     if s.ui.cloud.account.isolated {
         return page.children(crate::cloud::account::sections(s, t));
     }
-    if crate::host::managed() {
-        let rows = vec![local_row(s, t)];
-        #[cfg(windows)]
-        let rows = rows.into_iter().chain(crate::desktop::wsl::controls::rows(s, t, &mut Vec::new())).collect();
+    let rows = crate::host::managed().then(|| local_row(s, t)).into_iter();
+    #[cfg(windows)]
+    let rows = rows.chain(crate::host::wsl_managed().then(|| crate::desktop::wsl::controls::rows(s, t, &mut Vec::new())).into_iter().flatten());
+    let rows: Vec<_> = rows.collect();
+    if !rows.is_empty() {
         page = page.child(c::section("This app", rows, t));
     }
     let add = kit::Button::new("Add environment")
@@ -1056,6 +1058,12 @@ fn add_remote(s: &mut App) {
     }
 }
 
+fn submit_ssh(s: &mut App, _: &mut rune::Tx) {
+    if !s.ui.env.ssh.host.text.trim().is_empty() {
+        add_ssh(s);
+    }
+}
+
 fn add_ssh(s: &mut App) {
     s.ui.settings.connections.ssh_suggest = false;
     match s.ui.settings.connections.route_target.clone() {
@@ -1241,7 +1249,7 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.host)
         .on_change(|s: &mut App, _| s.ui.settings.connections.ssh_suggest = true)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut host_field = col().w_full().gap(6.0).child(text("SSH host or alias").font(theme::XS_MEDIUM).color(t.c.foreground)).child(host);
@@ -1293,14 +1301,14 @@ fn ssh_fields(s: &App, t: &T) -> El {
         .placeholder("root")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.username)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let port = kit::Input::new(&ui.port)
         .placeholder("22")
         .disabled(adding)
         .on_edit(|s: &mut App| &mut s.ui.env.ssh.port)
-        .on_submit(|s: &mut App, _| add_ssh(s))
+        .on_submit(submit_ssh)
         .build(t)
         .single_line();
     let mut body = col()
@@ -1907,6 +1915,17 @@ mod tests {
 
     fn link(status: &str, expires_at: &str, error: Option<&str>) -> Value {
         json!({"status": status, "expiresAt": expires_at, "lastError": error})
+    }
+
+    #[test]
+    fn enter_in_ssh_fields_waits_until_a_host_is_entered() {
+        let mut app = App::new();
+        app.ui.env.ssh.host = TextEdit::new("   ");
+        submit_ssh(&mut app, &mut rune::Tx::default());
+        assert!(app.ui.env.ssh.error.is_none());
+
+        add_ssh(&mut app);
+        assert_eq!(app.ui.env.ssh.error.as_deref(), Some("SSH host or alias is required."));
     }
 
     #[test]

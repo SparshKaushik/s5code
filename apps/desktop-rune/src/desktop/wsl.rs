@@ -1,5 +1,9 @@
 use serde_json::{Map, Value, json};
 
+mod release;
+#[cfg(windows)]
+pub(crate) mod runtime;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Distro {
     pub name: String,
@@ -92,8 +96,11 @@ pub fn linux_to_unc(distro: &str, path: &str) -> Option<String> {
     Some(format!(r"\\wsl.localhost\{distro}{}", path.replace('/', "\\")))
 }
 
-pub fn instance_id(distro: &str) -> Option<String> {
-    valid_distro(distro).then(|| format!("wsl:{distro}"))
+pub fn instance_id(distro: Option<&str>) -> Option<String> {
+    match distro {
+        Some(distro) => valid_distro(distro).then(|| format!("wsl:{distro}")),
+        None => Some("wsl:default".into()),
+    }
 }
 
 #[cfg(windows)]
@@ -113,6 +120,7 @@ mod windows {
         pub distros: Option<Vec<Distro>>,
         pub error: Option<String>,
         pub open: bool,
+        pub confirm: Option<Settings>,
         pending: Option<Receiver<Result<Vec<Distro>, String>>>,
     }
 
@@ -120,7 +128,7 @@ mod windows {
         crate::host::t3_home().join("userdata").join("desktop-settings.json")
     }
 
-    fn document() -> Result<Map<String, Value>, String> {
+    pub(super) fn document() -> Result<Map<String, Value>, String> {
         match std::fs::read_to_string(settings_path()) {
             Ok(text) => match crate::settings::client::lenient_json(&text) {
                 Some(Value::Object(doc)) => Ok(doc),
@@ -131,7 +139,7 @@ mod windows {
         }
     }
 
-    fn list_distros() -> Result<Vec<Distro>, String> {
+    pub(super) fn list_distros() -> Result<Vec<Distro>, String> {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let mut child = match Command::new("wsl.exe").args(["-l", "-v"])
             .creation_flags(CREATE_NO_WINDOW).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
@@ -204,7 +212,11 @@ mod windows {
                 crate::settings::client::write(&settings_path(), &doc).map_err(|error| error.to_string())
             });
             match result {
-                Ok(()) => { self.settings = settings; self.error = None; }
+                Ok(()) => {
+                    self.settings = settings;
+                    self.error = None;
+                    crate::host::apply_wsl_setting();
+                }
                 Err(error) => self.error = Some(error),
             }
         }
@@ -252,8 +264,9 @@ mod tests {
         assert_eq!(drive_to_linux(r"C:\Users\me"), Some("/mnt/c/Users/me".into()));
         assert_eq!(drive_to_linux(r"C:relative"), None);
         assert_eq!(linux_to_unc("Ubuntu", "/tmp/a"), Some(r"\\wsl.localhost\Ubuntu\tmp\a".into()));
-        assert_eq!(instance_id("Dev Distro").as_deref(), Some("wsl:Dev Distro"));
-        assert!(instance_id("../Ubuntu").is_none());
+        assert_eq!(instance_id(Some("Dev Distro")).as_deref(), Some("wsl:Dev Distro"));
+        assert!(instance_id(Some("../Ubuntu")).is_none());
+        assert_eq!(instance_id(None).as_deref(), Some("wsl:default"));
     }
 }
 
@@ -269,6 +282,7 @@ pub(crate) mod controls {
     pub fn rows(s: &App, t: &T, layers: &mut Vec<El>) -> Vec<El> {
         let state = &s.ui.settings.connections.wsl;
         let setting = &state.settings;
+        let startup_error = s.ui.desktop.wsl_error.as_ref().map(|error| format!("WSL backend couldn't start: {error}"));
         let Some(distros) = &state.distros else {
             return state.error.as_ref().map(|error| {
                 let retry = kit::Button::new("Retry").variant("outline").size("sm").on_press(|s: &mut App| {
@@ -280,9 +294,15 @@ pub(crate) mod controls {
         if distros.is_empty() {
             if !setting.enabled && !setting.only { return Vec::new(); }
             let off = kit::Button::new("Switch to Windows").variant("outline").size("sm").on_press(|s: &mut App| {
-                s.ui.settings.connections.wsl.save(Settings::default());
+                let state = &mut s.ui.settings.connections.wsl;
+                let next = Settings { distro: state.settings.distro.clone(), ..Settings::default() };
+                if state.settings.only {
+                    state.confirm = Some(next);
+                } else {
+                    state.save(next);
+                }
             }).build(t);
-            return vec![setting_row(t, "WSL backend", "WSL is unavailable, so Windows is running instead. Turn WSL off to clear this preference.", None, off)];
+            return vec![setting_row(t, "WSL backend", "WSL is unavailable, so Windows is running instead. Turn WSL off to clear this preference.", startup_error.as_deref(), off)];
         }
 
         let current = if setting.enabled { setting.effective_distro(distros).unwrap_or(DEFAULT) } else { OFF };
@@ -301,29 +321,86 @@ pub(crate) mod controls {
             .on_toggle(|s: &mut App| s.ui.settings.connections.wsl.open ^= true)
             .on_close(|s: &mut App| s.ui.settings.connections.wsl.open = false)
             .on_choose(|s: &mut App, value: &str, _: &mut rune::Tx| {
+                let running = crate::env::wsl_running(s);
                 let state = &mut s.ui.settings.connections.wsl;
                 state.open = false;
-                let next = if value == OFF { Settings::default() } else {
+                let next = if value == OFF {
+                    Settings { distro: state.settings.distro.clone(), ..Settings::default() }
+                } else {
                     Settings { enabled: true, distro: (value != DEFAULT).then(|| value.to_owned()), only: state.settings.only }
                 };
-                state.save(next);
+                let distros = state.distros.as_deref().unwrap_or_default();
+                if next == state.settings || (next.enabled && state.settings.enabled
+                    && next.effective_distro(distros) == state.settings.effective_distro(distros))
+                {
+                    return;
+                }
+                if !state.settings.enabled || state.settings.only || running {
+                    state.confirm = Some(next);
+                } else {
+                    state.save(next);
+                }
             });
         for distro in distros.iter().filter(|d| d.is_default && d.name != current) {
             select = select.option_name(&distro.name, format!("{} (default)", distro.name));
         }
         let control = select.build(&kit::theme(t), layers);
-        let status = state.error.as_deref().or_else(|| setting.enabled.then_some("The WSL backend is configured. Starting it requires the WSL server runtime."));
+        let status = state.error.as_deref().or(startup_error.as_deref()).or_else(|| {
+            (setting.enabled && !crate::env::wsl_running(s)).then_some("Starting the WSL backend…")
+        });
         let mut rows = vec![setting_row(t, "WSL backend", "Run the selected WSL distro alongside Windows. Projects remain on their current filesystem.", status, control)];
         if setting.enabled {
             let switch = kit::Switch::new(setting.only).label("Run WSL only").hide_label().on_toggle(|s: &mut App| {
                 let state = &mut s.ui.settings.connections.wsl;
                 let mut next = state.settings.clone();
                 next.only = !next.only;
-                state.save(next);
+                state.confirm = Some(next);
             }).build(&kit::theme(t));
             rows.push(setting_row(t, "WSL only", "Run only the WSL backend. T3 Code restarts when this changes.", None, switch));
         }
         rows
+    }
+
+    pub fn confirm(s: &App, t: &T, layers: &mut Vec<El>) {
+        let state = &s.ui.settings.connections.wsl;
+        let Some(next) = &state.confirm else { return };
+        let previous = &state.settings;
+        let close = |s: &mut App| s.ui.settings.connections.wsl.confirm = None;
+        let enabling = next.enabled && !previous.enabled;
+        let (title, description, action) = if enabling {
+            ("Start the WSL backend", "Run the WSL backend alongside the Windows one, or stop the Windows backend and use only WSL? You can change this later from Settings.", "Run both backends")
+        } else if !next.enabled && previous.only {
+            ("Turn off WSL and switch back to Windows?", "T3 Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.", "Switch to Windows")
+        } else if !next.enabled {
+            ("Disable WSL backend?", "The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in T3 Code until you re-enable WSL.", "Disable WSL")
+        } else if next.distro != previous.distro {
+            ("Switch WSL distro?", "T3 Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.", "Switch distro")
+        } else if next.only {
+            ("Run only the WSL backend?", "T3 Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.", "Restart and enable")
+        } else {
+            ("Re-enable the Windows backend?", "T3 Code will restart and bring the Windows backend back up alongside WSL.", "Restart and disable")
+        };
+        let mut buttons = row().w_full().gap(8.0).justify_end()
+            .child(kit::Button::new("Cancel").variant("outline").on_press(close).build(t));
+        if enabling {
+            buttons = buttons.child(kit::Button::new("Use only WSL").variant("outline").on_press(|s: &mut App| {
+                let state = &mut s.ui.settings.connections.wsl;
+                if let Some(mut next) = state.confirm.take() {
+                    next.only = true;
+                    state.save(next);
+                }
+            }).build(t));
+        }
+        let variant = if !next.enabled || (!enabling && next.only && !previous.only) { "destructive" } else { "default" };
+        kit::Dialog::new("wsl-confirm", title).open(true).alert().description(description).on_close(close)
+            .child(buttons.child(kit::Button::new(action).variant(variant).on_press(move |s: &mut App| {
+                let state = &mut s.ui.settings.connections.wsl;
+                if let Some(mut next) = state.confirm.take() {
+                    if enabling { next.only = false; }
+                    state.save(next);
+                }
+            }).build(t)))
+            .build(t, layers);
     }
 
     fn setting_row(t: &T, title: &str, description: &str, status: Option<&str>, control: El) -> El {

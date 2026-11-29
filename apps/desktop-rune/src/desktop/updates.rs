@@ -283,7 +283,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Streams `reader` to `out`, returning its SHA-256 and length.
-fn copy_hashed(reader: &mut dyn Read, out: &mut dyn Write, total: u64, progress: &dyn Fn(f32)) -> std::io::Result<(String, u64)> {
+pub(crate) fn copy_hashed(reader: &mut dyn Read, out: &mut dyn Write, total: u64, progress: &dyn Fn(f32)) -> std::io::Result<(String, u64)> {
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let (mut buf, mut done, mut shown) = (vec![0u8; 256 * 1024], 0u64, -1i64);
     loop {

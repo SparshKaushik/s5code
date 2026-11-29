@@ -159,6 +159,8 @@ fn poll_host(s: &mut App) -> bool {
     let Some(event) = s.host.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
     match event {
         host::Event::Ready { url, token } => {
+            #[cfg(windows)]
+            if host::wsl_only() { return true; }
             let waker = s.ui.panel.waker.clone().expect("setup stores the waker");
             s.ui.desktop.server = Some((url.clone(), token.clone()));
             s.ui.desktop.startup_failure = None;
@@ -169,7 +171,23 @@ fn poll_host(s: &mut App) -> bool {
             }
         }
         #[cfg(windows)]
-        host::Event::WslReady { distro, url, token } => env::register_wsl(s, &distro, &url, &token),
+        host::Event::WslReady { generation, distro, instance_id, url, token, only } => {
+            if desktop::wsl::runtime::current(generation) {
+                s.ui.desktop.wsl_error = None;
+                env::register_wsl(s, instance_id, &distro, &url, &token);
+                s.ui.desktop.wsl_only_pending = only.then_some(generation);
+                if !only { host::set_wsl_only(false); }
+            }
+        }
+        #[cfg(windows)]
+        host::Event::WslOffline { generation, error } => {
+            if desktop::wsl::runtime::current(generation) {
+                s.ui.desktop.wsl_error = error;
+                s.ui.desktop.wsl_only_pending = None;
+                env::unregister_wsl(s);
+                host::set_wsl_only(false);
+            }
+        }
         // Electron keeps the first failure's details while later attempts retry.
         host::Event::Failing(failure) => {
             s.ui.desktop.startup_failure.get_or_insert(failure);
@@ -184,6 +202,10 @@ fn poll_host(s: &mut App) -> bool {
             state.conn = s5_net::Conn::Closed(host::LOCAL_OFF.into());
             state.shell_ready = true;
             *env::local_mut(s) = Source::Fixture(state);
+            #[cfg(windows)]
+            if host::wsl_only() && s.ui.env.active == env::LOCAL {
+                s.navigate(Route::Home { project_id: None });
+            }
         }
         host::Event::Failed(reason) => {
             eprintln!("s5code-rune: {reason}");
@@ -198,6 +220,15 @@ fn poll_host(s: &mut App) -> bool {
 fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let mut changed = poll_host(s);
     changed |= env::drain(s);
+    #[cfg(windows)]
+    if let Some(generation) = s.ui.desktop.wsl_only_pending {
+        if !desktop::wsl::runtime::current(generation) {
+            s.ui.desktop.wsl_only_pending = None;
+        } else if env::wsl_connected(s) {
+            s.ui.desktop.wsl_only_pending = None;
+            host::set_wsl_only(true);
+        }
+    }
     // Before the server update reads the lifecycle events it buffers.
     changed |= shell::lifecycle::poll(s);
     changed |= panel::poll(s, tx);

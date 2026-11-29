@@ -151,7 +151,7 @@ pub struct Ui {
     /// Electron's permission prompt: a clipboard read or an external link, one at a time.
     prompt: Option<Prompt>,
     /// Each origin's clipboard-read answer, kept for the session as Electron keeps it.
-    clipboard_reads: HashMap<String, bool>,
+    clipboard_reads: HashMap<(String, String), bool>,
     /// The page's right-click menu.
     context: Option<Context>,
     /// Chrome starts after a failed start; part of the viewport key so the new worker gets it.
@@ -229,7 +229,9 @@ fn truncate_for_prompt(text: &str) -> String {
 /// A page's clipboard read: the origin's remembered answer, else a prompt, else (while another
 /// prompt is open) refused, as Electron auto-denies a second prompt.
 fn clipboard_read(app: &mut App, tx: &mut Tx, tab: TabId, id: u64, origin: String) {
-    let remembered = app.ui.panel.browser.clipboard_reads.get(&origin).copied();
+    let ui = &mut app.ui.panel.browser;
+    let Some(state) = ui.tabs.get(&tab) else { return };
+    let remembered = ui.clipboard_reads.get(&(state.partition.clone(), origin.clone())).copied();
     match remembered {
         Some(true) => read_for_page(tx, tab, id),
         None if app.ui.panel.browser.prompt.is_none() => app.ui.panel.browser.prompt = Some(Prompt { tab, ask: Ask::ClipboardRead { id, origin } }),
@@ -246,7 +248,10 @@ fn answer_prompt(app: &mut App, tx: &mut Tx, allow: bool) {
     let Some(p) = app.ui.panel.browser.prompt.take() else { return };
     match p.ask {
         Ask::ClipboardRead { id, origin } => {
-            app.ui.panel.browser.clipboard_reads.insert(origin, allow);
+            let ui = &mut app.ui.panel.browser;
+            if let Some(state) = ui.tabs.get(&p.tab) {
+                ui.clipboard_reads.insert((state.partition.clone(), origin), allow);
+            }
             if allow {
                 read_for_page(tx, p.tab, id);
             } else {
@@ -709,11 +714,17 @@ fn bar(app: &mut App, tab: TabId) -> &mut TextEdit {
     &mut app.ui.panel.browser.tabs.entry(tab).or_insert_with(|| Tab::new(Pixels::new())).bar
 }
 
+fn page_input_available(app: &App, tab: TabId) -> bool {
+    app.ui.panel.browser.tabs.get(&tab).and_then(|t| t.stream.as_ref())
+        .is_none_or(|stream| stream.state().controller.as_deref() == Some("you"))
+}
+
 /// The address bar `workspace.focusNext` lands on in a browser surface.
 pub(super) fn bar_focused(app: &App, tab: TabId) -> bool {
     app.ui.panel.browser.tabs.get(&tab).is_some_and(|t| t.bar.focused)
 }
 pub(super) fn focus_bar(app: &mut App, tab: Option<TabId>) {
+    let tab = tab.filter(|&tab| page_input_available(app, tab));
     for (id, t) in &mut app.ui.panel.browser.tabs {
         t.bar.focused = Some(*id) == tab;
     }
@@ -2566,9 +2577,13 @@ pub fn on_key(app: &mut App, e: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     let Some(tab) = panel_tab(app).filter(|_| app.ui.panel.browser.focused) else { return false };
     if super::shortcut(app, e, "preview.refresh") {
-        send(app, Cmd::Reload { tab, hard: false });
+        if page_input_available(app, tab) {
+            send(app, Cmd::Reload { tab, hard: false });
+        }
     } else if super::shortcut(app, e, "preview.focusUrl") {
-        bar(app, tab).focused = true;
+        if page_input_available(app, tab) {
+            focus_bar(app, Some(tab));
+        }
     } else if super::shortcut(app, e, "preview.zoomIn") {
         zoom(app, tab, 1);
     } else if super::shortcut(app, e, "preview.zoomOut") {
@@ -2886,7 +2901,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
     let focused = state.bar.focused;
     let live = !idle(&status) && status.failure.is_none();
     let annotating = ui.annotation.as_ref().is_some_and(|a| a.tab == tab);
-    let address = text_input(&state.bar, theme::TEXT_SM)
+    let mut address = text_input(&state.bar, theme::TEXT_SM)
         .key(format!("browser-url-{tab}"))
         .single_line()
         .role("textbox")
@@ -2906,7 +2921,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
         .on_edit(move |s: &mut App| bar(s, tab))
         .on_submit(move |s: &mut App, tx: &mut Tx| {
             let input = bar(s, tab).text.clone();
-            if !input.trim().is_empty() {
+            if page_input_available(s, tab) && !input.trim().is_empty() {
                 navigate(s, tab, &input);
             }
             tx.blur();
@@ -2920,6 +2935,9 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
             tx.blur();
             true
         });
+    if input_off {
+        address = address.disabled(true).inert();
+    }
     // Web's address addon: "Open in system browser" shows while the bar is hovered.
     let external = (!focused && !idle(&status)).then(|| {
         let url = status.url.clone();
@@ -4245,11 +4263,14 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
         .item(kit::MenuItem::new("Hard reload").disabled(blank).on_select(move |s: &mut App| {
             close(s);
             send(s, Cmd::Reload { tab, hard: true });
-        }))
-        .item(kit::MenuItem::new("Open DevTools").disabled(blank).on_select(move |s: &mut App| {
+        }));
+    if ui.tabs.get(&tab).is_some_and(|state| state.stream.is_none()) {
+        menu = menu.item(kit::MenuItem::new("Open DevTools").disabled(blank).on_select(move |s: &mut App| {
             close(s);
             send(s, Cmd::DevTools(tab));
-        }))
+        }));
+    }
+    menu = menu
         .item(
             kit::MenuItem::new(if status.device.is_some() { "Hide device toolbar" } else { "Show device toolbar" })
                 .disabled(blank)
@@ -4382,6 +4403,42 @@ mod tests {
 
     fn session_tab(app: &App, thread: &str, session: &str) -> Option<TabId> {
         app.ui.panel.browser.tabs.iter().find(|(_, t)| t.session == Some((thread.to_owned(), session.to_owned()))).map(|(id, _)| *id)
+    }
+
+    #[test]
+    fn clipboard_prompt_decisions_are_scoped_to_the_browser_partition() {
+        let mut app = App::new();
+        let first = scene(&mut app, "annotation");
+        let second = scene(&mut app, "annotation");
+        app.ui.panel.browser.tabs.get_mut(&first).unwrap().partition = "profile-a".into();
+        app.ui.panel.browser.tabs.get_mut(&second).unwrap().partition = "profile-b".into();
+        let origin = "https://example.test";
+        let mut tx = Tx::default();
+
+        clipboard_read(&mut app, &mut tx, first, 1, origin.into());
+        assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(first));
+        answer_prompt(&mut app, &mut tx, false);
+        clipboard_read(&mut app, &mut tx, first, 2, origin.into());
+        assert!(app.ui.panel.browser.prompt.is_none());
+        clipboard_read(&mut app, &mut tx, second, 3, origin.into());
+        assert_eq!(app.ui.panel.browser.prompt.as_ref().map(|p| p.tab), Some(second));
+    }
+
+    #[test]
+    fn a_read_only_stream_cannot_focus_its_address_bar() {
+        let mut app = App::new();
+        let tab = scene(&mut app, "more");
+        let stream = |controller: &str| super::super::stream::Stream::fixture(super::super::stream::State {
+            controller: Some(controller.into()),
+            ..Default::default()
+        });
+        app.ui.panel.browser.tabs.get_mut(&tab).unwrap().stream = Some(stream("another-viewer"));
+        focus_bar(&mut app, Some(tab));
+        assert!(!bar_focused(&app, tab));
+
+        app.ui.panel.browser.tabs.get_mut(&tab).unwrap().stream = Some(stream("you"));
+        focus_bar(&mut app, Some(tab));
+        assert!(bar_focused(&app, tab));
     }
 
     #[test]
