@@ -2913,6 +2913,35 @@ pub fn append_with_chips(s: &mut App, text: &str, records: &[Value], gap: &str) 
     append_chips_to(draft_mut(s), text, records, gap);
 }
 
+pub(crate) fn menu_editor(s: &App) -> Option<&TextEdit> {
+    if question_editor(s).is_some() {
+        return None;
+    }
+    s.ui.chat.composer.drafts.values().find(|draft| draft.edit.focused).map(|draft| &draft.edit)
+}
+
+pub(crate) fn menu_edit(s: &mut App, apply: impl FnOnce(&mut TextEdit)) {
+    if menu_editor(s).is_none() {
+        return;
+    }
+    let Some((key, draft)) = s.ui.chat.composer.drafts.iter_mut().find(|(_, draft)| draft.edit.focused) else { return };
+    if draft.edit.is_secure() {
+        return;
+    }
+    let previous = draft.edit.text.clone();
+    apply(&mut draft.edit);
+    if previous != draft.edit.text {
+        let target = key.clone();
+        let main = draft_key(s, s.frame_route());
+        acting(s, (target != main).then_some(target), |s| {
+            typed(s);
+            s.ui.chat.composer.menu_active = 0;
+            s.ui.chat.composer.stash.open = false;
+            menu::refresh(s);
+        });
+    }
+}
+
 /// Attachments queued in draft `key`.
 pub fn draft_attachment_count(s: &App, key: &str) -> usize {
     s.ui.chat.composer.drafts.get(key).map_or(0, |d| d.attachments.len())

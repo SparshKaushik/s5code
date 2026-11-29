@@ -2,8 +2,7 @@
 //! application menu and its accelerators, app zoom, reload, window chrome, size, position and
 //! state, network access (`exposure`) and the single-instance lock. The quit hold is `shell::quit`.
 //!
-//! Rune's native menus exist only on macOS. Electron hides the menu bar elsewhere, so there
-//! only the accelerators matter: `on_key` runs them last, after every surface had the key.
+//! macOS uses native menus. Linux and Windows draw the auto-hidden menu inside the window.
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -32,6 +31,7 @@ pub mod updates;
 mod url_handler;
 #[cfg(windows)]
 mod url_handler_windows;
+mod menu_bar;
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -72,6 +72,7 @@ const DEVELOPER_TOOLS: &str = "Toggle Developer Tools";
 
 #[derive(Default)]
 pub struct Ui {
+    menu_bar: menu_bar::Ui,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
     pub exposure: exposure::State,
@@ -323,10 +324,13 @@ fn developer_tools(s: &App, t: &crate::theme::T) -> Vec<El> {
     overlays
 }
 
-pub const SCENES: &[(&str, fn(&mut App))] = &[("desktop-developer-tools", |s| {
-    crate::scene_clock(s);
-    s.ui.desktop.element_tree = Some("window [0, 0, 1100 × 780]\n  navigation [0, 0, 264 × 780]\n    tree [0, 52, 264 × 728]\n  main [264, 0, 836 × 780]\n    textbox (focused) [412, 640, 540 × 90]\n".into());
-})];
+pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("desktop-application-menu", menu_bar::scene),
+    ("desktop-developer-tools", |s| {
+        crate::scene_clock(s);
+        s.ui.desktop.element_tree = Some("window [0, 0, 1100 × 780]\n  navigation [0, 0, 264 × 780]\n    tree [0, 52, 264 × 728]\n  main [264, 0, 836 × 780]\n    textbox (focused) [412, 640, 540 × 90]\n".into());
+    }),
+];
 
 /// Check for Updates (App and Help menus, About, the command palette): the outcome shows as
 /// Electron's menu check shows it.
@@ -575,23 +579,35 @@ fn save_bounds(ui: &mut Ui, now: i64, tx: &mut Tx) {
     }
 }
 
+pub(crate) fn menu_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    !cfg!(target_os = "macos") && menu_bar::key(s, e, tx)
+}
+
 /// The window's content: the app at its zoom. Zoom draws the app
 /// `k` times larger over a window `1/k` the size, as Chromium's zoom factor lays a page out.
 pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El {
     let size = cx.layout_size(FRAME);
     s.ui.desktop.window.set(size);
     let k = s.ui.desktop.zoom_factor() * crate::settings::fonts::interface_scale(&s.client_settings.values);
+    let menu_visible = !cfg!(target_os = "macos") && s.ui.desktop.menu_bar.visible;
+    let menu_height = if menu_visible { menu_bar::HEIGHT } else { 0.0 };
     if let Some([w, h]) = size
         && (k - 1.0).abs() > 1e-3
     {
-        app = app.absolute(0.0, 0.0).size(w / k, h / k).scale(k).origin(0.0, 0.0);
+        app = app.absolute(0.0, 0.0).size(w / k, (h - menu_height).max(0.) / k).scale(k).origin(0.0, 0.0);
     }
-    let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t));
+    let mut overlays = Vec::new();
+    if !cfg!(target_os = "macos") {
+        let bar = menu_visible.then(|| menu_bar::view(s, t, &mut overlays));
+        app = rune::col().w_full().h_full().children(bar)
+            .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
+    }
+    let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays);
     if cfg!(target_os = "macos") {
         return frame;
     }
     // Electron's `zoom-changed`: Ctrl + wheel zooms the app off macOS (Chromium skips it there).
-    let frame = frame.on_magnify(|s: &mut App, e, tx: &mut Tx| {
+    let frame = frame.on_key_up(menu_bar::key_up).on_window_focus(menu_bar::focus).on_magnify(|s: &mut App, e, tx: &mut Tx| {
         if let Some(step) = wheel_zoom_step(&mut s.ui.desktop.wheel_zoom, e.delta) {
             zoom(s, tx, Some(step));
         }

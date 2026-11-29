@@ -1,0 +1,396 @@
+//! Electron's auto-hidden File, Edit, View, Window and Help menus off macOS.
+
+use rune::{El, Key, KeyEvent, Modifier, TextEdit, Tx, col, el, row, text};
+
+use crate::kit::{self, Menu, MenuEntry, MenuItem, Placement};
+use crate::theme::{self, T};
+use crate::{App, chat, panel};
+
+pub(super) const HEIGHT: f32 = 27.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Group {
+    #[default]
+    File,
+    Edit,
+    View,
+    Window,
+    Help,
+}
+
+impl Group {
+    const ALL: [Self; 5] = [Self::File, Self::Edit, Self::View, Self::Window, Self::Help];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::Edit => "Edit",
+            Self::View => "View",
+            Self::Window => "Window",
+            Self::Help => "Help",
+        }
+    }
+
+    fn items(self) -> &'static [Option<Item>] {
+        use Item::*;
+        match self {
+            Self::File => &[Some(Settings), None, Some(Quit)],
+            Self::Edit => &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteText), Some(Delete), None, Some(SelectAll)],
+            Self::View => &[Some(Reload), Some(ForceReload), Some(DeveloperTools), None, Some(ActualSize), Some(ZoomIn), Some(ZoomOut), None, Some(FullScreen)],
+            Self::Window => &[Some(Minimize), Some(Maximize)],
+            Self::Help => &[Some(Updates)],
+        }
+    }
+
+    fn neighbor(self, delta: isize) -> Self {
+        Self::ALL[(self as isize + delta).rem_euclid(Self::ALL.len() as isize) as usize]
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Item {
+    Settings, Quit, Undo, Redo, Cut, Copy, Paste, PasteText, Delete, SelectAll,
+    Reload, ForceReload, DeveloperTools, ActualSize, ZoomIn, ZoomOut, FullScreen, Minimize, Maximize, Updates,
+}
+
+impl Item {
+    fn display(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Settings => ("Settings...", "Ctrl+,"),
+            Self::Quit => ("Quit", "Ctrl+Q"),
+            Self::Undo => ("Undo", "Ctrl+Z"),
+            Self::Redo => ("Redo", "Ctrl+Shift+Z"),
+            Self::Cut => ("Cut", "Ctrl+X"),
+            Self::Copy => ("Copy", "Ctrl+C"),
+            Self::Paste => ("Paste", "Ctrl+V"),
+            Self::PasteText => ("Paste as Text", "Ctrl+Shift+V"),
+            Self::Delete => ("Delete", ""),
+            Self::SelectAll => ("Select All", "Ctrl+A"),
+            Self::Reload => ("Reload", "Ctrl+R"),
+            Self::ForceReload => ("Force Reload", "Ctrl+Shift+R"),
+            Self::DeveloperTools => (super::DEVELOPER_TOOLS, "Ctrl+Shift+I"),
+            Self::ActualSize => ("Actual Size", "Ctrl+0"),
+            Self::ZoomIn => ("Zoom In", "Ctrl+="),
+            Self::ZoomOut => ("Zoom Out", "Ctrl+-"),
+            Self::FullScreen => ("Toggle Full Screen", "F11"),
+            Self::Minimize => ("Minimize", "Ctrl+M"),
+            Self::Maximize => ("Zoom", ""),
+            Self::Updates => ("Check for Updates...", ""),
+        }
+    }
+
+    fn enabled(self, s: &App) -> bool {
+        let menu = &s.ui.desktop.menu_bar;
+        let editor = menu.editor.and_then(|target| target.read(s)).filter(|edit| !edit.is_secure());
+        match self {
+            Self::Copy => menu.selection || editor.is_some_and(|edit| !edit.selected().is_empty()),
+            Self::Cut => editor.is_some_and(|edit| !edit.selected().is_empty()),
+            Self::Undo | Self::Redo | Self::Delete | Self::PasteText | Self::SelectAll => editor.is_some(),
+            Self::Paste => menu.editable,
+            _ => true,
+        }
+    }
+
+    fn run(self, s: &mut App, tx: &mut Tx) {
+        let menu = std::mem::take(&mut s.ui.desktop.menu_bar);
+        match self {
+            Self::Settings => super::open_settings(s),
+            Self::Quit => crate::shell::quit::menu_quit(s, tx),
+            Self::Reload => super::reload(s, false),
+            Self::ForceReload => super::reload(s, true),
+            Self::DeveloperTools => super::toggle_developer_tools(s, tx),
+            Self::ActualSize => super::zoom(s, tx, None),
+            Self::ZoomIn => super::zoom(s, tx, Some(super::ZOOM_STEP)),
+            Self::ZoomOut => super::zoom(s, tx, Some(-super::ZOOM_STEP)),
+            Self::FullScreen => super::toggle_fullscreen(),
+            Self::Minimize => tx.minimize(),
+            Self::Maximize => { let _ = super::with_window(|w| w.set_maximized(!w.is_maximized())); }
+            Self::Updates => super::check_for_updates(s),
+            Self::Paste => tx.request_paste(),
+            Self::Copy if menu.selection => {
+                if let Some(selected) = tx.text_selection() {
+                    tx.copy(selected.text());
+                }
+            }
+            Self::PasteText => {
+                if let Some(target) = menu.editor {
+                    tx.read_clipboard(move |s: &mut App, data, tx| {
+                        if !data.text().is_empty() && target.read(s).is_some_and(|edit| edit.focused) {
+                            target.apply(s, tx, |edit, _| edit.insert(data.text()));
+                        }
+                    });
+                }
+            }
+            edit => {
+                if let Some(target) = menu.editor {
+                    target.apply(s, tx, |field, tx| match edit {
+                        Self::Undo => field.undo(),
+                        Self::Redo => field.redo(),
+                        Self::Cut | Self::Copy => {
+                            let selected = field.selected().to_owned();
+                            if !selected.is_empty() {
+                                if field.is_rich() {
+                                    tx.copy_rich(rune::ClipboardContent::new(selected).with_html(field.selected_html()));
+                                } else {
+                                    tx.copy(selected);
+                                }
+                                if matches!(edit, Self::Cut) { field.insert(""); }
+                            }
+                        }
+                        Self::Delete => { field.key(&KeyEvent::from(Key::Delete), None); }
+                        Self::SelectAll => {
+                            field.anchor = 0;
+                            field.focus = field.text.len();
+                        }
+                        _ => {}
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Editor {
+    Composer,
+    File,
+    FileSearch,
+    Palette,
+}
+
+impl Editor {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "composer-editor" => Some(Self::Composer),
+            "file-editor" => Some(Self::File),
+            "files-search" => Some(Self::FileSearch),
+            "palette-query" => Some(Self::Palette),
+            _ => None,
+        }
+    }
+
+    fn read(self, s: &App) -> Option<&TextEdit> {
+        match self {
+            Self::Composer => chat::composer::menu_editor(s),
+            Self::File | Self::FileSearch => panel::menu_editor(s, matches!(self, Self::FileSearch)),
+            Self::Palette => Some(&s.ui.shell.palette.query),
+        }
+    }
+
+    fn apply(self, s: &mut App, tx: &mut Tx, edit: impl FnOnce(&mut TextEdit, &mut Tx)) {
+        match self {
+            Self::Composer => chat::composer::menu_edit(s, |field| edit(field, tx)),
+            Self::File | Self::FileSearch => panel::menu_edit(s, matches!(self, Self::FileSearch), tx, edit),
+            Self::Palette => {
+                let old = s.ui.shell.palette.query.text.clone();
+                edit(&mut s.ui.shell.palette.query, tx);
+                if old != s.ui.shell.palette.query.text {
+                    crate::shell::palette::search_changed(s, tx);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Ui {
+    pub(super) visible: bool,
+    alt: Option<Modifier>,
+    group: Group,
+    open: bool,
+    selected: Option<usize>,
+    editable: bool,
+    editor: Option<Editor>,
+    selection: bool,
+}
+
+impl Ui {
+    fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    fn toggle(&mut self, tx: &Tx) {
+        if self.visible {
+            self.close();
+            return;
+        }
+        self.visible = true;
+        self.editable = tx.focused_editable();
+        self.editor = self.editable.then(|| tx.focused().and_then(Editor::from_key)).flatten();
+        self.selection = tx.text_selection().is_some_and(|text| !text.text().is_empty());
+    }
+
+    fn open(&mut self, group: Group) {
+        self.group = group;
+        self.open = true;
+        self.selected = None;
+    }
+}
+
+pub(super) fn key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let ui = &mut s.ui.desktop.menu_bar;
+    match event.key {
+        Key::Modifier { modifier: key @ (Modifier::AltLeft | Modifier::AltRight), pressed } => {
+            if pressed {
+                ui.alt = if ui.alt.is_none() && !event.mods.ctrl && !event.mods.logo && !event.mods.shift { Some(key) } else { None };
+            } else if ui.alt.take() == Some(key) {
+                ui.toggle(tx);
+                return true;
+            }
+            return false;
+        }
+        _ => ui.alt = None,
+    }
+    if !ui.visible {
+        return false;
+    }
+    match event.key {
+        Key::Escape => ui.close(),
+        Key::Left | Key::Right => {
+            ui.group = ui.group.neighbor(if event.key == Key::Left { -1 } else { 1 });
+            ui.selected = None;
+        }
+        Key::Down | Key::Up => {
+            ui.open = true;
+            let group = ui.group;
+            let selected = ui.selected;
+            let rows: Vec<usize> = group.items().iter().enumerate()
+                .filter_map(|(i, item)| item.filter(|item| item.enabled(s)).map(|_| i)).collect();
+            if !rows.is_empty() {
+                let up = event.key == Key::Up;
+                let current = selected.and_then(|i| rows.iter().position(|&row| row == i));
+                let next = current.map_or(if up { rows.len() - 1 } else { 0 }, |i| {
+                    (i as isize + if up { -1 } else { 1 }).rem_euclid(rows.len() as isize) as usize
+                });
+                s.ui.desktop.menu_bar.selected = Some(rows[next]);
+            }
+        }
+        Key::Enter => {
+            if let Some(item) = ui.selected.and_then(|i| ui.group.items()[i]) {
+                if item.enabled(s) { item.run(s, tx); }
+            } else {
+                ui.open = true;
+            }
+        }
+        Key::Modifier { .. } => return false,
+        _ => {
+            ui.close();
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn key_up(s: &mut App, event: &KeyEvent, _: &mut Tx) -> bool {
+    let ui = &mut s.ui.desktop.menu_bar;
+    if !matches!(event.key, Key::Modifier { .. }) {
+        ui.alt = None;
+    }
+    if ui.visible && event.key == Key::Escape {
+        ui.close();
+        return true;
+    }
+    false
+}
+
+pub(super) fn focus(s: &mut App, focused: bool, _: &mut Tx) {
+    if !focused {
+        s.ui.desktop.menu_bar.close();
+    }
+}
+
+pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) -> El {
+    let ui = &s.ui.desktop.menu_bar;
+    let k = kit::theme(t);
+    overlays.push(el().key("app-menu-outside").pin(Some(0.), Some(HEIGHT), Some(0.), Some(0.))
+        .preserve_focus_on_press(true).keeps_text_selection()
+        .on_press(|s: &mut App| s.ui.desktop.menu_bar.close()));
+    let mut bar = row().key("app-menu-bar").role("menubar").label("Application menu")
+        .w_full().h(HEIGHT - 1.).px(5.).gap(2.).center_y().fill(t.c.background)
+        .preserve_focus_on_press(true).keeps_text_selection()
+        .on_press(|s: &mut App| s.ui.desktop.menu_bar.close());
+    for group in Group::ALL {
+        let selected = ui.group == group;
+        let active = selected && ui.open;
+        let button = row().h(22.).px(8.).center_y().radius(4.)
+            .role("menuitem").label(group.label())
+            .preserve_focus_on_press(true).keeps_text_selection()
+            .fill(if selected { t.c.accent } else { rune::Color::TRANSPARENT })
+            .hover(t.c.accent)
+            .on_press(move |s: &mut App| {
+                let ui = &mut s.ui.desktop.menu_bar;
+                if ui.open && ui.group == group {
+                    ui.open = false;
+                    ui.selected = None;
+                } else {
+                    ui.open(group);
+                }
+            })
+            .on_hover(move |s: &mut App| {
+                let ui = &mut s.ui.desktop.menu_bar;
+                if ui.open && ui.group != group { ui.open(group); }
+            })
+            .child(text(group.label()).font(theme::TEXT_XS).color(t.c.contrast_foreground));
+        let entries = if active {
+            group.items().iter().enumerate().map(|(i, item)| {
+                let Some(item) = *item else { return MenuEntry::Separator };
+                let (label, shortcut) = item.display();
+                let row = MenuItem::new(label).preserve_editor_focus().disabled(!item.enabled(s))
+                    .on_select_tx(move |s: &mut App, tx: &mut Tx| item.run(s, tx));
+                let row = if ui.selected == Some(i) { row.state(kit::State::Hover) } else { row };
+                MenuEntry::item(if shortcut.is_empty() { row } else { row.shortcut(shortcut) })
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        bar = bar.child(Menu::new(format!("app-menu-{}", group.label()))
+            .trigger(button).entries(entries).open(active).placement(Placement::BottomStart)
+            .min_width(228.).gutter(2.).build(&k, overlays));
+    }
+    col().w_full().h(HEIGHT).child(bar).child(el().w_full().h(1.).fill(t.c.border))
+}
+
+pub(super) fn scene(s: &mut App) {
+    crate::scene_clock(s);
+    s.ui.desktop.menu_bar.visible = true;
+    s.ui.desktop.menu_bar.open(Group::View);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_alone_toggles_and_other_keys_cancel_it() {
+        let mut s = App::new();
+        let mut tx = Tx::default();
+        let alt = |pressed| KeyEvent::from(Key::Modifier { modifier: Modifier::AltLeft, pressed });
+        key(&mut s, &alt(true), &mut tx);
+        key_up(&mut s, &KeyEvent::from(Key::Text("x".into())), &mut tx);
+        assert!(!key(&mut s, &alt(false), &mut tx));
+        assert!(!s.ui.desktop.menu_bar.visible);
+        for visible in [true, false, true] {
+            key(&mut s, &alt(true), &mut tx);
+            assert!(key(&mut s, &alt(false), &mut tx));
+            assert_eq!(s.ui.desktop.menu_bar.visible, visible);
+        }
+        key(&mut s, &KeyEvent::from(Key::Escape), &mut tx);
+        assert!(!s.ui.desktop.menu_bar.visible);
+    }
+
+    #[test]
+    fn arrow_keys_skip_disabled_items_and_separators() {
+        let mut s = App::new();
+        let mut tx = Tx::default();
+        s.ui.desktop.menu_bar.visible = true;
+        s.ui.desktop.menu_bar.open(Group::View);
+        for expected in [0, 1, 2, 4, 5] {
+            key(&mut s, &KeyEvent::from(Key::Down), &mut tx);
+            assert_eq!(s.ui.desktop.menu_bar.selected, Some(expected));
+        }
+        key(&mut s, &KeyEvent::from(Key::Right), &mut tx);
+        assert!(s.ui.desktop.menu_bar.group == Group::Window);
+        assert!(s.ui.desktop.menu_bar.selected.is_none());
+        assert!(!Item::Cut.enabled(&s));
+    }
+}
