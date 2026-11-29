@@ -1247,12 +1247,8 @@ fn when_popover(s: &App, t: &T, k: &rune_kit::Kit, id: &str, name: &str, seed: &
     };
     let add = |label: &str, variant: &str, as_group: bool| {
         let owned = id.to_owned();
-        Button::new(label)
-            .variant(variant)
-            .size("compact")
-            .icon(&icons::PLUS)
-            .on_press(move |s: &mut App| add_root(s, &owned, as_group))
-            .build(t)
+        let button = Button::new(label).variant(variant).size("compact").icon(&icons::PLUS).build(t);
+        c::activate_on_return(button, move |s: &mut App| add_root(s, &owned, as_group))
     };
     let owned = id.to_owned();
     let input = Input::new(&ui.expression)
@@ -1445,12 +1441,8 @@ impl Builder<'_> {
             .build(self.k, &mut self.sub);
         let add = |label: &str, change: Edit| {
             let (id, add_path) = (self.id.clone(), path.clone());
-            Button::new(label)
-                .variant("outline")
-                .size("compact")
-                .icon(&icons::PLUS)
-                .on_press(move |s: &mut App| apply(s, &id, &add_path, &change))
-                .build(t)
+            let button = Button::new(label).variant("outline").size("compact").icon(&icons::PLUS).build(t);
+            c::activate_on_return(button, move |s: &mut App| apply(s, &id, &add_path, &change))
         };
         let header = row()
             .w_full()

@@ -1085,20 +1085,20 @@ pub fn dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 .build(t),
         );
     } else {
-        footer = footer.child(
-            kit::Button::new(if step == 0 { "Cancel" } else { "Back" })
-                .variant(if step == 0 { "ghost-muted" } else { "outline" })
-                .size("sm")
-                .disabled(busy)
-                .on_press(move |s: &mut App| {
-                    if step == 0 {
-                        s.ui.settings.provider_picker = false;
-                    } else {
-                        wizard(s).step = step - 1;
-                    }
-                })
-                .build(t),
-        );
+        let back = kit::Button::new(if step == 0 { "Cancel" } else { "Back" })
+            .variant(if step == 0 { "ghost-muted" } else { "outline" })
+            .size("sm")
+            .disabled(busy)
+            .build(t);
+        footer = footer.child(if busy { back } else {
+            super::controls::activate_on_return(back, move |s: &mut App| {
+                if step == 0 {
+                    s.ui.settings.provider_picker = false;
+                } else {
+                    wizard(s).step = step - 1;
+                }
+            })
+        });
         let last = step + 1 == step_labels(w).len();
         // A policy that pins Codex's setup mode leaves no managed ChatGPT account to add.
         let chatgpt = policy::config_reason(policy::of(s), "codex", "setupMode").is_none();
