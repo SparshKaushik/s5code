@@ -301,12 +301,8 @@ pub fn view(s: &App, cx: &Cx<App>, t: &T) -> El {
     let mut heading = title("Background activity", t).child(row().key(format!("{TIP}-trigger")).child(tip));
     if !is_default(&settings["backgroundActivity"]) {
         heading = heading.child(
-            crate::kit::Button::new("Reset background activity")
-                .variant("ghost-muted")
-                .size("icon-micro")
-                .icon(&icons::UNDO_2)
-                .on_press(|s: &mut App| update(s, "backgroundActivity", profile_settings("balanced")))
-                .build(t),
+            super::controls::reset_button(t, "Reset background activity to default".into(), false)
+                .on_press(|s: &mut App| update(s, "backgroundActivity", profile_settings("balanced"))),
         );
     }
     let advanced = if scoped { "Advanced" } else { "Advanced (one environment)" };
