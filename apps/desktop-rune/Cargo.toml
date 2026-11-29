@@ -39,7 +39,7 @@ wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 # features Rune's `dbus` feature already brings in.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 futures-util = "0.3"
 openh264 = "0.9.10"
 

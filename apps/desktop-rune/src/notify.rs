@@ -4,6 +4,9 @@
 //! the desktop notifications not yet seen. Settings > General's "Notifications" and "In-app
 //! notifications" drive it.
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 use std::collections::{HashMap, HashSet};
 
 use rune::Tx;
@@ -362,7 +365,7 @@ fn toast(s: &mut App, environment: &str, id: &str, title: &'static str, descript
 
 /// Desktop notifications and the unread badge. macOS posts through Notification Center when the
 /// app runs from its bundle (else `osascript`, which can't report clicks) and badges the Dock tile;
-/// Linux uses `notify-send` and the launcher entry's count; Windows shows a PowerShell toast and
+/// Linux uses the D-Bus session; Windows shows a PowerShell toast and
 /// the taskbar button's overlay icon.
 mod os {
     /// macOS hands a clicked notification's thread back from any thread.
@@ -377,122 +380,21 @@ mod os {
         });
     }
 
-    /// Linux notifications on screen, by the thread they're for: a newer one for the same thread
-    /// replaces it, as web's notification `tag` does, and focusing the window closes them all.
-    #[derive(Default)]
-    pub struct Shown {
-        next: u64,
-        by_thread: super::HashMap<String, (u64, Option<u32>)>,
-    }
-
-    impl Shown {
-        pub fn begin(&mut self, thread: &str) -> (u64, Option<u32>) {
-            self.next += 1;
-            let replace = self.by_thread.get(thread).and_then(|&(_, id)| id);
-            self.by_thread.insert(thread.to_owned(), (self.next, replace));
-            (self.next, replace)
-        }
-
-        pub fn record(&mut self, thread: &str, attempt: u64, id: u32) -> bool {
-            let Some((current, shown)) = self.by_thread.get_mut(thread) else { return false };
-            if *current == attempt {
-                *shown = Some(id);
-            }
-            *shown == Some(id)
-        }
-
-        pub fn finish(&mut self, thread: &str, attempt: u64) -> bool {
-            let current = self.by_thread.get(thread).is_some_and(|&(current, _)| current == attempt);
-            current && self.by_thread.remove(thread).is_some()
-        }
-
-        pub fn take(&mut self, threads: &[String]) -> Vec<u32> {
-            threads.iter().filter_map(|thread| self.by_thread.remove(thread).and_then(|(_, id)| id)).collect()
-        }
-    }
-
-    static SHOWN: std::sync::LazyLock<std::sync::Mutex<Shown>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(Shown::default()));
-
-    pub fn notify_send_args(title: &str, body: &str, replace: Option<u32>) -> Vec<String> {
-        let mut args = vec!["--app-name".to_owned(), "S5 Code".to_owned(), "--action=default=Open".to_owned(), "--wait".to_owned(), "--print-id".to_owned()];
-        args.extend(replace.map(|id| format!("--replace-id={id}")));
-        args.extend(["--".to_owned(), title.to_owned(), body.to_owned()]);
-        args
-    }
-
-    /// Closes the desktop notifications still showing for these threads.
     pub fn withdraw(threads: &[String]) {
-        if cfg!(target_os = "linux") {
-            let ids = SHOWN.lock().map(|mut s| s.take(threads)).unwrap_or_default();
-            if ids.is_empty() {
-                return;
-            }
-            std::thread::spawn(move || {
-                for id in ids {
-                    close_linux(id);
-                }
-            });
-            return;
+        #[cfg(target_os = "linux")]
+        super::linux::withdraw(threads);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let ids: Vec<&str> = threads.iter().map(String::as_str).collect();
+            rune_mac::notify::remove(&ids);
         }
-        let ids: Vec<&str> = threads.iter().map(String::as_str).collect();
-        rune_mac::notify::remove(&ids);
     }
 
-    fn close_linux(id: u32) {
-        let _ = std::process::Command::new("gdbus")
-            .args(["call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification", &id.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
+    #[cfg(target_os = "linux")]
+    pub(super) use super::linux::{notify, set_badge};
 
-    /// On Linux, `notify-send --wait --print-id` prints the notification's id, then the action
-    /// the user clicked; older libnotify without `--action` fails, and the plain notification
-    /// shows instead.
+    #[cfg(not(target_os = "linux"))]
     pub fn notify(title: &str, body: &str, thread: &str) {
-        if cfg!(target_os = "linux") {
-            use std::io::BufRead;
-            let (title, body, thread) = (title.to_owned(), body.to_owned(), thread.to_owned());
-            let Ok((attempt, replace)) = SHOWN.lock().map(|mut s| s.begin(&thread)) else { return };
-            std::thread::spawn(move || {
-                let child = std::process::Command::new("notify-send")
-                    .args(notify_send_args(&title, &body, replace))
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-                let Ok(mut child) = child else {
-                    SHOWN.lock().map(|mut s| s.finish(&thread, attempt)).ok();
-                    return;
-                };
-                let (mut id, mut clicked) = (None, false);
-                if let Some(out) = child.stdout.take() {
-                    for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                        match (id, line.trim().parse::<u32>()) {
-                            (None, Ok(n)) => {
-                                id = Some(n);
-                                if !SHOWN.lock().is_ok_and(|mut s| s.record(&thread, attempt, n)) {
-                                    close_linux(n);
-                                }
-                            }
-                            _ => clicked |= line.trim() == "default",
-                        }
-                    }
-                }
-                let ok = child.wait().is_ok_and(|s| s.success());
-                if !SHOWN.lock().is_ok_and(|mut s| s.finish(&thread, attempt)) {
-                    return;
-                }
-                if clicked {
-                    super::clicked(thread);
-                } else if !ok && id.is_none() {
-                    let _ = std::process::Command::new("notify-send").args(["--app-name", "S5 Code", "--", &title, &body]).status();
-                }
-            });
-            return;
-        }
         // The toast's PowerShell stays to hear a click, which Windows raises only in the process that
         // showed it; with no app id of our own, a later click in Action Center opens nothing.
         if cfg!(target_os = "windows") {
@@ -584,61 +486,9 @@ mod os {
         while(($left=[int]($end-(Get-Date)).TotalSeconds) -gt 0){$e=Wait-Event -Timeout $left;if(-not $e){break};Remove-Event -EventIdentifier $e.EventIdentifier;\
         if($e.SourceIdentifier -eq 'a'){'activated';break};if($e.SourceIdentifier -ne 'd' -or [int]$e.SourceEventArgs.Reason -ne 2){break}}";
 
-    /// `com.canonical.Unity.LauncherEntry.Update` for the app's `.desktop` file, which docks such as
-    /// KDE's task manager and Dash to Dock draw as a count on the launcher.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn launcher_entry(count: usize) -> Vec<String> {
-        [
-            "emit",
-            "--session",
-            "--object-path",
-            "/com/canonical/unity/launcherentry/s5code",
-            "--signal",
-            "com.canonical.Unity.LauncherEntry.Update",
-            &format!("application://{}.desktop", crate::APP_ID),
-            &format!("{{'count': <int64 {count}>, 'count-visible': <{}>}}", count > 0),
-        ]
-        .map(str::to_owned)
-        .to_vec()
-    }
-
-    #[cfg(target_os = "linux")]
-    type BadgeUpdate = (usize, Option<std::sync::mpsc::Sender<()>>);
-
-    #[cfg(target_os = "linux")]
-    fn badge_queue() -> &'static std::sync::mpsc::Sender<BadgeUpdate> {
-        static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<BadgeUpdate>> = std::sync::OnceLock::new();
-        QUEUE.get_or_init(|| {
-            let (send, updates) = std::sync::mpsc::channel::<BadgeUpdate>();
-            std::thread::spawn(move || {
-                for (count, done) in updates {
-                    let _ = std::process::Command::new("gdbus").args(launcher_entry(count))
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status();
-                    if let Some(done) = done {
-                        let _ = done.send(());
-                    }
-                }
-            });
-            send
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn set_badge(count: usize) {
-        let _ = badge_queue().send((count, None));
-    }
-
     pub fn shutdown() {
         #[cfg(target_os = "linux")]
-        {
-            let (send, done) = std::sync::mpsc::channel();
-            if badge_queue().send((0, Some(send))).is_ok() {
-                let _ = done.recv_timeout(std::time::Duration::from_secs(2));
-            }
-        }
+        super::linux::shutdown();
         #[cfg(not(target_os = "linux"))]
         set_badge(0);
     }
@@ -869,36 +719,6 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "parsed", "{}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    #[test]
-    fn the_linux_badge_counts_on_the_apps_launcher_entry() {
-        let args = os::launcher_entry(3);
-        assert_eq!(args[6], format!("application://{}.desktop", crate::APP_ID));
-        assert_eq!(args[7], "{'count': <int64 3>, 'count-visible': <true>}");
-        assert_eq!(os::launcher_entry(0)[7], "{'count': <int64 0>, 'count-visible': <false>}");
-    }
-
-    #[test]
-    fn a_threads_linux_notification_replaces_its_last_until_focus_closes_them() {
-        let mut shown = os::Shown::default();
-        let (first, replace) = shown.begin("t1");
-        assert_eq!(replace, None);
-        assert!(shown.record("t1", first, 7));
-        let (other, _) = shown.begin("t2");
-        assert!(shown.record("t2", other, 9));
-        let (replacement, replace) = shown.begin("t1");
-        let args = os::notify_send_args("Input needed", "Fix tests", replace);
-        assert!(args.contains(&"--replace-id=7".to_owned()) && args.contains(&"--print-id".to_owned()), "{args:?}");
-        assert_eq!(args[args.len() - 3..], ["--", "Input needed", "Fix tests"]);
-        assert!(shown.record("t1", replacement, 7));
-        assert!(shown.record("t1", first, 7), "the replacement also uses this ID");
-        assert!(!shown.finish("t1", first), "the old helper cannot click or clear the replacement");
-        assert_eq!(shown.take(&["t1".to_owned()]), vec![7]);
-        assert!(shown.finish("t2", other));
-        let (late, _) = shown.begin("t3");
-        assert!(shown.take(&["t3".to_owned()]).is_empty());
-        assert!(!shown.record("t3", late, 13), "an ID received after focus must be closed");
     }
 
     fn obs(attention: Option<&str>, completed_at: Option<i64>) -> Observation {
