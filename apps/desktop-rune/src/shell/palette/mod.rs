@@ -473,6 +473,10 @@ pub(crate) fn toast(s: &mut App, title: &str, description: Option<&str>) {
 pub(crate) fn toast_with(s: &mut App, title: &str, description: Option<&str>, actions: Vec<ToastAction>) {
     raise(s, title, description, kind_of(title), actions, Some(TIMEOUT_MS));
 }
+/// A `type: "info"` toast whose title `kind_of` can't know.
+pub(crate) fn toast_info(s: &mut App, title: &str, description: Option<&str>) {
+    raise(s, title, description, Kind::Info, Vec::new(), Some(TIMEOUT_MS));
+}
 /// A `type: "warning"` toast; `disabled` greys out its actions.
 pub(crate) fn toast_warning(s: &mut App, title: &str, description: Option<&str>, actions: Vec<ToastAction>, disabled: bool) {
     let labels = if disabled { actions.iter().map(|a| a.0.clone()).collect() } else { Vec::new() };

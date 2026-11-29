@@ -283,6 +283,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-table-copy", table_copy),
     ("timeline-file-link-preview", file_link_preview),
     ("timeline-citation-unavailable", citation_unavailable),
+    ("timeline-pending-handoff", pending_handoff),
     ("timeline-mermaid", mermaid),
     ("timeline-mermaid-expanded", mermaid_expanded),
     ("timeline-video-fallback", video_fallback),
@@ -560,6 +561,18 @@ fn file_link_preview(app: &mut App) {
     crate::panel::markdown_file_menu(app, "/home/me/app/docs/shot.png".into(), Some("docs/shot.png".into()), None, (420.0, 320.0));
 }
 /// Go to source on a response the thread no longer has: the warning web raises.
+/// The composer switched from Claude to Codex: the next send hands the context off.
+fn pending_handoff(app: &mut App) {
+    showcase(app);
+    let Route::Thread(id) = app.route.clone() else { return };
+    if let crate::data::Source::Fixture(state) = &mut app.src
+        && let Some(view) = state.thread_views.get_mut(&id)
+    {
+        view.projection["runs"] = serde_json::json!([{"id": "scene-run", "status": "completed", "startedAt": "2026-01-01T00:00:00Z",
+            "modelSelection": {"instanceId": "claudeAgent", "model": "claude-opus-4-5"}}]);
+    }
+    app.ui.chat.composer.drafts.entry(id).or_default().model = Some(("codex".into(), "gpt-5-codex".into()));
+}
 fn citation_unavailable(app: &mut App) {
     citations(app);
     super::citation::scene_unavailable(app);

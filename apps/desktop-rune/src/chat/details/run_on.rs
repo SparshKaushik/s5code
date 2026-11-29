@@ -115,11 +115,24 @@ pub fn holds_send(s: &mut App) -> bool {
         return false;
     }
     if s.ui.chat.details.run_on.checking {
-        palette::toast(s, "Checking machine resources", Some("Resource checks are still running. You can choose a machine in the composer."));
+        let description = "Resource checks are still running. You can choose a machine in the composer.";
+        palette::toast_warning(s, "Checking machine resources", Some(description), Vec::new(), false);
     } else {
-        palette::toast(s, "Choose a machine to continue", Some("No eligible machine has available resources. Choose a machine in the composer to override."));
+        let threads: Vec<String> = composer::attached_threads(s).iter().map(|r| data::s(r, "environmentId").to_owned()).collect();
+        let candidates: Vec<String> = holders(s).iter().filter_map(|(key, _)| env::environment_id(s, key)).collect();
+        palette::toast_warning(s, "Choose a machine to continue", Some(no_machine_description(&threads, &candidates)), Vec::new(), false);
     }
     true
+}
+
+/// loadBalancingSendWarning once checks finished: attached threads no single machine can read
+/// all of, else no machine with room.
+fn no_machine_description(threads: &[String], candidates: &[String]) -> &'static str {
+    if !threads.is_empty() && !candidates.iter().any(|c| threads.iter().all(|t| t == c)) {
+        "No machine can read every attached thread. Choose a machine in the composer or remove the threads."
+    } else {
+        "No eligible machine has available resources. Choose a machine in the composer to override."
+    }
 }
 
 /// While the draft waits on the balancer, asks the shared picker each poll (it refreshes stale
@@ -187,6 +200,15 @@ mod tests {
 
     fn snapshot(cores: f64, cpu: f64, free: f64) -> Value {
         json!({"cpuCount": cores, "cpuUtilization": cpu, "totalMemoryBytes": 100.0, "availableMemoryBytes": free, "sampledAt": 0})
+    }
+
+    #[test]
+    fn a_held_send_names_attached_threads_no_one_machine_can_read() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let busy = "No eligible machine has available resources. Choose a machine in the composer to override.";
+        assert_eq!(no_machine_description(&[], &ids(&["a", "b"])), busy);
+        assert_eq!(no_machine_description(&ids(&["a", "a"]), &ids(&["a", "b"])), busy, "machine a reads both");
+        assert!(no_machine_description(&ids(&["a", "b"]), &ids(&["a", "b"])).starts_with("No machine can read every attached thread"));
     }
 
     #[test]

@@ -1049,6 +1049,7 @@ pub fn save_attachment(app: &mut App, url: String, name: String, tx: &mut Tx) {
                 std::io::copy(&mut response.into_reader(), &mut file).map(drop).map_err(|e| e.to_string())
             });
             if let Err(e) = saved {
+                let e = if e.trim().is_empty() { "The attachment is unavailable.".to_owned() } else { e };
                 if let Ok(mut list) = errors.lock() {
                     list.push((title, e));
                 }

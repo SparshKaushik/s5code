@@ -271,7 +271,11 @@ fn cite(app: &mut App, tx: &mut Tx) {
     let Some(text) = tx.text_selection().map(|sel| sel.text().to_owned()) else { return };
     let Some(citation) = citation_for(app, &quote, &text) else { return };
     let side = (!matches!(app.frame_route(), Route::Thread(id) if *id == quote.thread)).then(|| quote.thread.clone());
-    crate::chat::composer::acting(app, side, |app| crate::chat::composer::chips::cite(app, &citation));
+    if !crate::chat::composer::acting(app, side, |app| crate::chat::composer::chips::cite(app, &citation)) {
+        let description = "Try citing the selection after the connection or pending input is resolved.";
+        crate::shell::palette::toast_warning(app, "The composer is not ready", Some(description), Vec::new(), false);
+        return;
+    }
     tx.clear_text_selection();
 }
 
