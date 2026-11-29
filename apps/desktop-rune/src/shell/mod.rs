@@ -3,12 +3,14 @@
 pub mod announcer;
 pub mod chatgpt_welcome;
 pub mod confirm;
+pub mod idle;
 pub mod lifecycle;
 pub mod notices;
 pub mod sidebar;
 pub mod palette;
 pub mod quit;
 pub mod slow_requests;
+pub mod star;
 pub mod swipe;
 pub mod toast;
 pub(crate) mod workspace;
@@ -32,6 +34,7 @@ pub struct Ui {
     pub slow_requests: slow_requests::Ui,
     pub notices: notices::Ui,
     pub announcer: announcer::Ui,
+    pub star: star::Ui,
     /// The appearance last drawn, for the theme editor chord.
     pub dark: std::cell::Cell<bool>,
 }
@@ -81,6 +84,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("toasts-permission-update", |s| {
         open_titled(s, "Replay showcase");
         notices::scene(s, false);
+    }),
+    ("toasts-star-prompt", |s| {
+        open_titled(s, "Replay showcase");
+        star::scene(s);
     }),
     ("chatgpt-welcome", |s| {
         open_titled(s, "Replay showcase");
