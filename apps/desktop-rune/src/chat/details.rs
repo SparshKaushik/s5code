@@ -186,10 +186,14 @@ fn poll_session(s: &mut App) -> bool {
     false
 }
 
+const RESTORE_FAILED: &str = "Failed to switch checkout";
+
 enum Pending {
     /// A switch or create; its reply moves the thread onto the branch, in that worktree. The
     /// title is the toast for a failure.
     Branch(String, Option<String>, &'static str, Option<BranchTarget>),
+    /// The thread's move onto the branch a restore switched the checkout to.
+    Restored,
 }
 
 pub(super) enum BranchTarget {
@@ -219,12 +223,12 @@ impl BranchTarget {
         }
     }
 
-    fn set(&self, s: &mut App, branch: &str, worktree: Option<String>) {
+    /// Moves the thread or draft onto `branch`; a thread's update returns its request.
+    fn set(&self, s: &mut App, branch: &str, worktree: Option<String>) -> Option<u64> {
         match self {
             Self::Thread { id, env, .. } => {
-                if let Some(net) = crate::env::net_of(s, env) {
-                    net.dispatch(json!({"type": "thread.metadata.update", "threadId": id, "branch": branch, "worktreePath": worktree}));
-                }
+                let net = crate::env::net_of(s, env)?;
+                return Some(net.dispatch(json!({"type": "thread.metadata.update", "threadId": id, "branch": branch, "worktreePath": worktree})));
             }
             Self::Draft { project, .. } if worktree.is_some() => {
                 let mut strategy = json!({"type": "existing_worktree", "worktreePath": worktree});
@@ -235,6 +239,7 @@ impl BranchTarget {
             }
             _ => {}
         }
+        None
     }
 }
 
@@ -966,7 +971,7 @@ fn restore_branch(s: &mut App, confirmed: bool) {
     s.ui.chat.details.restore_confirm = None;
     if let (Some(cwd), Some(net)) = (cwd(s), s.src.net()) {
         let id = net.request("vcs.switchRef", json!({"cwd": cwd, "refName": branch}));
-        s.ui.chat.details.pending = Some((id, Pending::Branch(branch, None, "Failed to switch checkout", BranchTarget::current(s))));
+        s.ui.chat.details.pending = Some((id, Pending::Branch(branch, None, RESTORE_FAILED, BranchTarget::current(s))));
     }
 }
 
@@ -1119,9 +1124,12 @@ fn poll_branch(s: &mut App) -> bool {
     let Some(reply) = s.src.net().and_then(|net| net.take_reply(id)) else { return false };
     let Some((_, pending)) = s.ui.chat.details.pending.take() else { return false };
     match (pending, reply) {
-        (Pending::Branch(name, worktree, _, target), Ok(v)) => {
+        (Pending::Branch(name, worktree, title, target), Ok(v)) => {
             if let Some(target) = target {
-                target.set(s, v["refName"].as_str().unwrap_or(&name), worktree);
+                let update = target.set(s, v["refName"].as_str().unwrap_or(&name), worktree);
+                if let Some(id) = update.filter(|_| title == RESTORE_FAILED) {
+                    s.ui.chat.details.pending = Some((id, Pending::Restored));
+                }
                 if target.is_current(s) {
                     git::refresh(s);
                     let route = s.frame_route().clone();
@@ -1130,6 +1138,11 @@ fn poll_branch(s: &mut App) -> bool {
             }
         }
         (Pending::Branch(_, _, title, _), Err(e)) => palette::toast_error_brief(s, title, Some(&palette::error_message(&e, "An error occurred."))),
+        (Pending::Restored, Ok(_)) => {}
+        (Pending::Restored, Err(e)) => {
+            palette::toast_error_brief(s, "Checkout switched, but the thread could not be updated", Some(&palette::error_message(&e, "An error occurred.")));
+            git::refresh(s);
+        }
     }
     true
 }
@@ -1515,16 +1528,19 @@ pub fn menu(s: &App, t: &T) -> Option<El> {
             let hint = matches!(mode, crate::env::ssh::OpenMode::Links(..)) && s.client_settings.values.get(crate::env::ssh::REMOTE_OPEN_HINT_SEEN) != Some(&json!(true));
             let preferred = preferred_editor(s).map(|e| e.0);
             let shortcut = palette::shortcut_label(s, "editor.openFavorite");
-            // OpenInPicker's panel menu picks the button's editor; the button opens it.
+            // OpenInPicker's panel menu picks the button's editor; the button opens it. With
+            // nothing to open or no way to open it, the editors list disabled.
+            let usable = cwd(s).is_some() && can_open_editor(s);
             for (id, label) in editors {
                 let mark = (preferred.as_deref() == Some(id.as_str()) && !shortcut.is_empty()).then(|| text(shortcut.clone()).font(theme::TEXT_XS).color(t.c.muted_foreground));
-                list = list.child(
-                    menu_row(t, editor_mark(t, &id, 16.0), &label, Some(move |s: &mut App| {
+                let glyph = editor_mark(t, &id, 16.0);
+                let pick = usable.then(|| {
+                    move |s: &mut App| {
                         s.ui.chat.details.menu = None;
                         set_preferred_editor(s, &id);
-                    }), None)
-                    .children(mark),
-                );
+                    }
+                });
+                list = list.child(menu_row(t, glyph, &label, pick, None).children(mark));
             }
             if hint {
                 list = note(list, format!("Opens over SSH. Needs your key on {}", crate::env::label(s, &s.ui.env.active)));

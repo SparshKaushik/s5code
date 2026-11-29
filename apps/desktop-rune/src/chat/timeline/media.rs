@@ -703,6 +703,25 @@ fn resolve(alt: &str, src: &str, root: Option<&str>, thread: Option<&str>) -> Op
     })
 }
 
+/// A linked host file that "Preview media" can open: a picture, in a thread.
+pub fn previewable_file(app: &App, path: &str) -> bool {
+    matches!(app.frame_route(), Route::Thread(_)) && kind(path) == Some("image")
+}
+
+/// "Preview media" on a file link (openMarkdownMedia): the picture in the lightbox, which says
+/// so when the file can't be read.
+pub fn preview_file(app: &mut App, path: &str) {
+    let Route::Thread(thread) = app.frame_route().clone() else { return };
+    let root = super::workspace_root(app);
+    let Some((key, media, access)) = resolve("", path, root.as_deref(), Some(thread.as_str())).filter(|(_, m, _)| m.kind == Kind::Image) else { return };
+    if !app.ui.chat.timeline.assets.media.entries.contains_key(&key) {
+        want(app, &key, &media, access);
+    }
+    let assets = &mut app.ui.chat.timeline.assets;
+    assets.open = Some(key.clone());
+    assets.gallery = vec![key];
+}
+
 /// A Markdown paragraph of nothing but images or videos, drawn as them (standalone media).
 pub fn block(app: &App, block: &str, t: &T) -> Option<El> {
     if !block.contains("![") {

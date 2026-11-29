@@ -86,7 +86,7 @@ fn candidates<'a>(s: &'a App, key: &str) -> Vec<&'a Value> {
 
 /// `resolveSelectableProviderInstanceEntry`: the requested instance when selectable, else the
 /// first picker-ready one, else the first selectable one that isn't erroring.
-fn selectable_entry<'a>(entries: &[&'a Value], requested: Option<&str>) -> Option<&'a Value> {
+pub(crate) fn selectable_entry<'a>(entries: &[&'a Value], requested: Option<&str>) -> Option<&'a Value> {
     if let Some(id) = requested {
         if let Some(p) = entries.iter().find(|p| p["instanceId"] == id).filter(|p| selectable(p)) {
             return Some(p);

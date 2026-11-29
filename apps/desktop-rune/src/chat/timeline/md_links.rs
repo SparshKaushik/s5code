@@ -15,6 +15,8 @@ pub struct State {
     pending: Vec<(u64, String)>,
     /// The quote chip whose popover is open: the block it sits in, and its link.
     pub citation: Option<(String, String)>,
+    /// The citation Go to source is paging history toward, and the pages it has asked for.
+    pub citing: Option<(super::citation::Citation, u32)>,
 }
 
 #[derive(Debug, PartialEq)]
