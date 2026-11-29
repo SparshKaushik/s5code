@@ -28,10 +28,41 @@ pub enum Failure {
     Missing,
 }
 
+/// Web `RETRY_DELAY_MS`.
+const RETRY: Duration = Duration::from_secs(1);
+
 pub fn paint(pixels: &Pixels, shared: &Mutex<Shared>, wake: &dyn Fn(), width: u32, height: u32, rgba: Vec<u8>) {
     pixels.set(width, height, rgba);
-    shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
+    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    shared.frames += 1;
+    shared.waiting = None;
+    drop(shared);
     wake();
+}
+
+/// Web's `connecting` once a shown feed drops: the last frame stays while the feed reconnects.
+pub fn lost(shared: &Mutex<Shared>, now: Instant) {
+    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if shared.frames > 0 {
+        shared.waiting.get_or_insert(now);
+    }
+}
+
+/// A dropped request: before its first frame the feed fails; after it, the feed retries a second
+/// later (web's `scheduleRetry`) until a frame comes or the panel gives up.
+fn reconnect(decoded: bool, shared: &Mutex<Shared>, stop: &AtomicBool, wake: &dyn Fn(), present: &dyn Fn() -> bool) -> Result<(), Failure> {
+    if !decoded {
+        return Err(Failure::Stream);
+    }
+    if present() {
+        lost(shared, Instant::now());
+        wake();
+    }
+    let until = Instant::now() + RETRY;
+    while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 fn paint_jpeg(pixels: &Pixels, shared: &Mutex<Shared>, wake: &dyn Fn(), jpeg: &[u8]) {
@@ -56,11 +87,19 @@ pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &Atom
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(STALL).build();
     let mut decoded = false;
     while !stop.load(Ordering::Relaxed) {
+        // The panel gave up on this feed (`FIRST_FRAME` without a frame).
+        if decoded && shared.lock().unwrap_or_else(|e| e.into_inner()).failed.is_some() {
+            return Ok(());
+        }
         let response = match agent.get(url).call() {
             Ok(response) => response,
             Err(ureq::Error::Status(409, _)) => return Err(Failure::WebRtc),
             Err(ureq::Error::Status(400 | 404 | 405 | 410, _)) => return Err(Failure::Missing),
-            Err(_) => return Err(Failure::Stream),
+            Err(ureq::Error::Status(..)) => return Err(Failure::Stream),
+            Err(_) => {
+                reconnect(decoded, shared, stop, wake, present)?;
+                continue;
+            }
         };
         let mut reader = response.into_reader();
         let (mut avcc, mut feed, mut length_size) = (Avcc::default(), Feed::default(), 4);
@@ -70,11 +109,19 @@ pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &Atom
                 return Ok(());
             }
             let n = match reader.read(&mut chunk) {
-                Ok(0) => return Err(Failure::Stream),
-                Ok(n) => n,
+                Ok(n) if n > 0 => n,
                 // Stalled: a new request starts a fresh capture with a keyframe.
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => break,
-                Err(_) => return Err(Failure::Stream),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                    if decoded && present() {
+                        lost(shared, Instant::now());
+                        wake();
+                    }
+                    break;
+                }
+                _ => {
+                    reconnect(decoded, shared, stop, wake, present)?;
+                    break;
+                }
             };
             for chunk in avcc.push(&chunk[..n]) {
                 match chunk {
@@ -150,7 +197,11 @@ pub fn run_semu(base: &str, auth: &s5_net::Auth, query: &str, rx: &Receiver<Mess
                 }
             }
             // Rotation restarts the encoder, which then sends a fresh keyframe unprompted.
-            Ok(Message::Text(text)) if text.contains("\"video-session\"") => feed.reset(),
+            Ok(Message::Text(text)) if text.contains("\"video-session\"") => {
+                feed.reset();
+                lost(shared, Instant::now());
+                wake();
+            }
             Ok(Message::Close(frame)) => break Err(frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty()).unwrap_or_else(|| "The device connection closed. Reconnect to try again.".into())),
             Ok(_) => {}
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}

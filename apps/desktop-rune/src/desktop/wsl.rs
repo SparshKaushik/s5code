@@ -68,6 +68,12 @@ impl Settings {
         doc.insert("wslOnly".into(), json!(self.only));
     }
 
+    /// Electron's `applyWslWindowsFallback`: WSL off and WSL-only cleared, so re-enabling WSL
+    /// can't bring back the mode that failed; the distro stays chosen.
+    pub fn windows_fallback(&self) -> Self {
+        Self { enabled: false, distro: self.distro.clone(), only: false }
+    }
+
     pub fn effective_distro<'a>(&'a self, distros: &'a [Distro]) -> Option<&'a str> {
         self.distro.as_deref().or_else(|| distros.iter().find(|d| d.is_default).map(|d| d.name.as_str()))
     }
@@ -113,10 +119,51 @@ pub fn automount_root(conf: &str) -> String {
     if root.ends_with('/') { root } else { format!("{root}/") }
 }
 
+/// Electron's `resolveWslPickFolderDefaultPath`: where the folder dialog opens for a WSL project,
+/// with `~` as the distro user's `home` and `/home` when it is unknown.
+pub fn pick_folder_default(distro: &str, initial: &str, home: Option<&str>) -> Option<String> {
+    let initial = initial.trim();
+    if initial.starts_with(r"\\") { return Some(initial.to_owned()); }
+    let home = home.filter(|home| home.starts_with('/')).unwrap_or("/home");
+    let linux = match initial.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => format!("{}{rest}", home.trim_end_matches('/')),
+        _ if initial.starts_with('/') => initial.to_owned(),
+        _ => "/home".to_owned(),
+    };
+    linux_to_unc(distro, &linux)
+}
+
+fn read_document(path: &std::path::Path) -> Result<Map<String, Value>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match crate::settings::client::lenient_json(&text) {
+            Some(Value::Object(doc)) => Ok(doc),
+            _ => Err("Could not read desktop settings.".into()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Saves the Windows fallback into the desktop settings at `path`, keeping every other key.
+pub fn save_windows_fallback_at(path: &std::path::Path) -> Result<Settings, String> {
+    let mut doc = read_document(path)?;
+    let fallback = Settings::from_document(&doc).windows_fallback();
+    fallback.write_to(&mut doc);
+    crate::settings::client::write(path, &doc).map_err(|error| error.to_string())?;
+    Ok(fallback)
+}
+
 /// The WSL settings as saved.
 #[cfg(windows)]
 pub fn saved() -> Settings {
     windows::document().map(|doc| Settings::from_document(&doc)).unwrap_or_default()
+}
+
+/// After a fatal WSL-only failure, as Electron's backend pool does.
+#[cfg(windows)]
+pub fn save_windows_fallback() -> Result<Settings, String> {
+    save_windows_fallback_at(&windows::settings_path())
 }
 
 /// The distro's automount root, read through its UNC share while it runs.
@@ -202,19 +249,12 @@ mod windows {
     use std::time::{Duration, Instant};
     use std::sync::mpsc::{self, TryRecvError};
 
-    fn settings_path() -> PathBuf {
+    pub(super) fn settings_path() -> PathBuf {
         crate::host::t3_home().join("userdata").join("desktop-settings.json")
     }
 
     pub(super) fn document() -> Result<Map<String, Value>, String> {
-        match std::fs::read_to_string(settings_path()) {
-            Ok(text) => match crate::settings::client::lenient_json(&text) {
-                Some(Value::Object(doc)) => Ok(doc),
-                _ => Err("Could not read desktop settings.".into()),
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
-            Err(error) => Err(error.to_string()),
-        }
+        read_document(&settings_path())
     }
 
     pub(super) fn list_distros() -> Result<Vec<Distro>, String> {
@@ -362,6 +402,38 @@ mod tests {
         assert_eq!(instance_id(Some("Dev Distro")).as_deref(), Some("wsl:Dev Distro"));
         assert!(instance_id(Some("../Ubuntu")).is_none());
         assert_eq!(instance_id(None).as_deref(), Some("wsl:default"));
+    }
+
+    #[test]
+    fn pick_folder_defaults_expand_the_distro_users_home() {
+        let home = Some("/home/me");
+        let open = |initial, home| pick_folder_default("Ubuntu", initial, home);
+        assert_eq!(open("~", home).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home\me"));
+        assert_eq!(open("~/src/app", home).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home\me\src\app"));
+        assert_eq!(open("~/src", Some("/")).as_deref(), Some(r"\\wsl.localhost\Ubuntu\src"));
+        assert_eq!(open("~", None).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home"), "an unknown home opens /home");
+        assert_eq!(open("~/src", None).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home\src"));
+        assert_eq!(open("~other/src", home).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home"), "another user's home is not expanded");
+        assert_eq!(open("/srv/app", home).as_deref(), Some(r"\\wsl.localhost\Ubuntu\srv\app"));
+        assert_eq!(open("", home).as_deref(), Some(r"\\wsl.localhost\Ubuntu\home"));
+        assert_eq!(open(r"\\wsl$\Debian\srv", home).as_deref(), Some(r"\\wsl$\Debian\srv"));
+    }
+
+    #[test]
+    fn a_fatal_wsl_only_failure_saves_the_windows_fallback_until_wsl_is_chosen_again() {
+        let path = std::env::temp_dir().join(format!("s5code-wsl-fallback-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"wslMode":"wsl","wslDistro":"Dev Distro","wslOnly":true,"other":42}"#).unwrap();
+        let saved = save_windows_fallback_at(&path);
+        let doc = read_document(&path);
+        let _ = std::fs::remove_file(&path);
+        let mut doc = doc.unwrap();
+        let fallback = Settings { enabled: false, distro: Some("Dev Distro".into()), only: false };
+        assert_eq!(saved, Ok(fallback.clone()));
+        assert_eq!(Settings::from_document(&doc), fallback, "the next launch starts on Windows");
+        assert_eq!(doc["other"], 42);
+        // The way back: choosing the distro in Settings saves WSL on, without the WSL-only mode that failed.
+        Settings { enabled: true, ..fallback }.write_to(&mut doc);
+        assert_eq!(Settings::from_document(&doc), Settings { enabled: true, distro: Some("Dev Distro".into()), only: false });
     }
 }
 

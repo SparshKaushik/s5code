@@ -27,7 +27,7 @@ pub struct State {
     expanded: Option<String>,
     /// Errors from this client's own commands, by draft key (ChatView's local thread errors);
     /// they win over the runtime's.
-    local: std::collections::HashMap<String, String>,
+    pub(crate) local: std::collections::HashMap<String, String>,
 }
 
 /// Transport drops are the connection banner's (isTransportConnectionErrorMessage).

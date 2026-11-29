@@ -184,9 +184,7 @@ fn compactable(p: &Value) -> bool {
 /// `None` overall when the provider has no `/compact`, so the button stays out.
 pub(super) fn compact_state(app: &App) -> Option<Option<&'static str>> {
     let (instance, _) = super::selection(app)?;
-    let provider = super::provider(app, &instance)?;
-    let supported = provider["slashCommands"].as_array().is_some_and(|c| c.iter().any(|c| s(c, "name") == "compact"));
-    if !supported {
+    if !super::provider(app, &instance).is_some_and(compacts) {
         return None;
     }
     if !crate::chat::can_operate(app) {
@@ -194,6 +192,13 @@ pub(super) fn compact_state(app: &App) -> Option<Option<&'static str>> {
     }
     if super::ctx(app).project.is_none() {
         return Some(Some("Choose a project before compacting"));
+    }
+    let locked = super::locked_driver(app).and(super::ctx(app).thread).map(|t| {
+        let session = s(t, "providerInstanceId");
+        if session.is_empty() { s(&t["modelSelection"], "instanceId") } else { session }
+    });
+    if !compaction_provider(super::providers(app), &instance, locked) {
+        return Some(Some("Compaction is unavailable for this provider"));
     }
     let Route::Thread(id) = super::route(app) else { return Some(Some(UNAVAILABLE)) };
     let has_history = app.state().thread_views.get(&id).is_some_and(|v| compactable(&v.projection));
@@ -211,6 +216,25 @@ pub(super) fn compact_state(app: &App) -> Option<Option<&'static str>> {
 }
 
 const UNAVAILABLE: &str = "Compacting is unavailable right now";
+
+/// providerSupportsManualCompaction.
+fn compacts(provider: &Value) -> bool {
+    provider["slashCommands"].as_array().is_some_and(|c| c.iter().any(|c| s(c, "name") == "compact"))
+}
+
+/// hasAvailableCompactionProvider: the instance a send would use, among the selected driver's
+/// instances that can continue the locked one's conversation, can compact.
+fn compaction_provider(providers: &[Value], instance: &str, locked: Option<&str>) -> bool {
+    let driver = providers.iter().find(|p| s(p, "instanceId") == instance).map_or("", |p| s(p, "driver"));
+    let same: Vec<&Value> = providers.iter().filter(|p| s(p, "driver") == driver).collect();
+    let group = |p: &Value| s(&p["continuation"], "groupKey").to_owned();
+    let locked_group = locked.and_then(|id| same.iter().find(|p| s(p, "instanceId") == id)).map(|p| group(*p)).filter(|g| !g.is_empty());
+    let compatible: Vec<&Value> = match locked_group {
+        Some(g) => same.into_iter().filter(|p| group(*p) == g).collect(),
+        None => same,
+    };
+    crate::settings::models::selectable_entry(&compatible, Some(instance)).is_some_and(compacts)
+}
 
 /// COMPACTION_SUGGESTION_MIN_TOKENS.
 const SUGGEST_MIN_TOKENS: f64 = 200_000.0;
@@ -447,6 +471,20 @@ pub fn meter(app: &App, t: &T) -> Option<El> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compaction_needs_a_compacting_instance_that_can_continue_the_locked_one() {
+        let p = |id: &str, group: &str, compact: bool| {
+            let commands = if compact { json!([{"name": "compact"}]) } else { json!([]) };
+            json!({"instanceId": id, "driver": "codex", "enabled": true, "status": "ready", "continuation": {"groupKey": group}, "slashCommands": commands})
+        };
+        let providers = [p("a", "home", true), p("b", "work", true), p("c", "work", false)];
+        assert!(compaction_provider(&providers, "a", None));
+        assert!(compaction_provider(&providers, "b", Some("c")), "the selected instance continues the locked group");
+        let split = [p("a", "home", true), p("c", "work", false)];
+        assert!(!compaction_provider(&split, "a", Some("c")), "another group's instance falls back to one that cannot compact");
+        assert!(!compaction_provider(&split, "c", None));
+    }
 
     #[test]
     fn usage_prefers_the_live_turn_then_the_provider_thread_then_compaction() {

@@ -1659,12 +1659,37 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-device-connecting", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
-        device::stream_state_fixture(s, true);
+        device::stream_state_fixture(s, "connecting");
     }),
     ("panel-device-input-lost", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
-        device::stream_state_fixture(s, false);
+        device::stream_state_fixture(s, "input-lost");
+    }),
+    ("panel-device-waiting", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
+        device::stream_state_fixture(s, "waiting");
+    }),
+    ("panel-device-tools-select", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
+        device::open_tools_select(s, "Color filter");
+    }),
+    ("panel-device-setup", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([]));
+        device::setup_fixture(s, 0);
+    }),
+    ("panel-device-setup-simulators", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([]));
+        device::setup_fixture(s, 1);
+    }),
+    ("panel-device-setup-agent", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([]));
+        device::setup_fixture(s, 2);
     }),
     ("device-float", |s| {
         scene(s, Some(Surface::Device));

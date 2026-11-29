@@ -723,6 +723,10 @@ fn poll_save(s: &mut App) -> bool {
     let Some(id) = s.ui.chat.details.scripts.pending.as_ref().map(|p| p.waiting) else { return false };
     let Some(reply) = s.src.net().and_then(|net| net.take_reply(id)) else { return false };
     let Some(mut pending) = s.ui.chat.details.scripts.pending.take() else { return false };
+    let reply = reply.and_then(|v| match shortcut_revoked(&pending, super::grants(s, "settings:write")) {
+        Some(message) => Err(json!({"message": message})),
+        None => Ok(v),
+    });
     if let Err(e) = reply {
         let message = palette::error_message(&e, "Failed to save action.");
         if pending.scoped {
@@ -764,6 +768,18 @@ fn poll_save(s: &mut App) -> bool {
         }
     }
     true
+}
+
+/// The scripts were written but the shortcut can't follow: settings access was lost meanwhile.
+fn shortcut_revoked(pending: &Pending, can_write: bool) -> Option<&'static str> {
+    if pending.scoped || pending.queue.is_empty() || can_write {
+        return None;
+    }
+    Some(if pending.deleted.is_some() {
+        "The script was deleted, but its keyboard shortcut could not be removed because permission changed."
+    } else {
+        "The script was saved, but this connection can no longer change keyboard shortcuts."
+    })
 }
 
 /// The keybinding field records the next chord; Backspace or Delete clears it.
@@ -1126,6 +1142,17 @@ mod tests {
         assert_eq!(keybinding_ops(&bindings, "script.dev.run", None, false), vec![("server.removeKeybinding", json!({"key": "mod+shift+d", "command": "script.dev.run"}))]);
         assert!(keybinding_ops(&bindings, "script.dev.run", None, true).is_empty());
         assert_eq!(keybinding_ops(&[], "script.x.run", Some("mod+x"), false), vec![("server.upsertKeybinding", json!({"key": "mod+x", "command": "script.x.run"}))]);
+        let pending = |deleted: Option<&str>, queued: bool| Pending {
+            waiting: 1,
+            queue: if queued { vec![(String::new(), "server.removeKeybinding", json!({}))] } else { vec![] },
+            scoped: false,
+            deleted: deleted.map(str::to_owned),
+            imported: None,
+        };
+        assert_eq!(shortcut_revoked(&pending(None, true), true), None);
+        assert_eq!(shortcut_revoked(&pending(None, false), false), None, "no shortcut change to make");
+        assert_eq!(shortcut_revoked(&pending(None, true), false), Some("The script was saved, but this connection can no longer change keyboard shortcuts."));
+        assert!(shortcut_revoked(&pending(Some("Dev"), true), false).is_some_and(|m| m.starts_with("The script was deleted")));
     }
 
     #[test]

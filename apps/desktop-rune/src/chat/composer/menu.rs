@@ -293,6 +293,10 @@ fn linked_environments(s: &App) -> Vec<(String, String)> {
         .collect()
 }
 
+pub(super) fn linked_environment_ids(s: &App) -> Vec<String> {
+    linked_environments(s).into_iter().map(|(id, _)| id).collect()
+}
+
 /// Asks for the composer's environment's links, unless a recent answer for it is in hand.
 fn request_links(s: &mut App) {
     if !offers_links(s) {
