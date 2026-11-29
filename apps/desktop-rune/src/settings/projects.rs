@@ -469,7 +469,6 @@ pub fn update(s: &mut App, id: &str, field: &str, value: Value) {
         value
     };
     update_group(s, id, json!({field: value}));
-
 }
 fn group_rows<'a>(s: &'a App, id: &str) -> impl Iterator<Item = &'a Value> {
     let grouping = crate::shell::sidebar::folders::Grouping::read(s);
@@ -486,7 +485,7 @@ fn group_flag(s: &App, id: &str, field: &str, all: bool) -> bool {
     }
 }
 
-fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
+pub(super) fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
     group_rows(s, id).map(|p| (crate::env::of(s, p), crate::data::s(p, "id").to_owned())).collect()
 }
 
@@ -835,6 +834,41 @@ mod tests {
     use super::{archive_fetched, archive_groups, archive_key, archived_rows, removal_message, request_delete};
     use crate::App;
     use serde_json::json;
+
+    #[test]
+    fn project_metadata_uses_each_logical_checkout_id() {
+        use crate::{data::Source, env, settings::{client::ClientSettings, permissions}};
+
+        let mut app = App::new();
+        app.client_settings = ClientSettings::default();
+        let ready = |url, id| {
+            let (mut net, sent) = s5_net::Net::in_memory_sent(url);
+            net.state_mut().conn = s5_net::Conn::Open;
+            net.state_mut().shell_ready = true;
+            net.state_mut().projects = vec![json!({
+                "id": id, "workspaceRoot": "/work/repo", "repositoryIdentity": {"canonicalKey": "github.com/team/repo"}
+            })];
+            (Source::Live(net), sent)
+        };
+        let (local, local_sent) = ready("http://local.test", "local-project");
+        let (remote, remote_sent) = ready("http://remote.test", "remote-project");
+        app.src = local;
+        env::park(&mut app, "box", remote);
+        env::drain(&mut app);
+        permissions::set_session(&mut app, env::LOCAL, json!({"authenticated": true, "permissions": ["orchestration:operate"]}));
+        super::update(&mut app, "local-project", "title", json!("Renamed"));
+        assert!(local_sent.requests().is_empty());
+        assert!(remote_sent.requests().is_empty());
+
+        permissions::set_session(&mut app, "box", json!({"authenticated": true, "permissions": ["orchestration:operate"]}));
+        super::update(&mut app, "local-project", "title", json!("Renamed"));
+        for (sent, project) in [(local_sent, "local-project"), (remote_sent, "remote-project")] {
+            let (_, method, payload) = sent.requests().pop().unwrap();
+            assert_eq!(method, "projects.mutate");
+            assert_eq!(payload["projectId"], project);
+            assert_eq!(payload["title"], "Renamed");
+        }
+    }
 
     #[test]
     fn removal_confirmation_matches_web_plan() {

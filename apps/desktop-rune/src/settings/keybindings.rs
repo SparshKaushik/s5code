@@ -976,8 +976,10 @@ fn record(s: &mut App, id: &str, reset: &str, e: &rune::KeyEvent, tx: &mut rune:
 }
 
 fn targets(s: &App) -> Vec<String> {
+    let members = s.ui.settings.project.as_ref().map(|project| super::projects::group_members(s, project));
     crate::env::keys(s).into_iter().filter(|key| {
         s.ui.settings.machine.as_ref().is_none_or(|selected| selected == key)
+            && members.as_ref().is_none_or(|members| members.iter().any(|(environment, _)| environment == key))
             && crate::env::connected(s, key)
             && crate::env::source(s, key).is_some_and(|src| src.state().config.is_some())
     }).collect()
@@ -1534,6 +1536,42 @@ fn not_toggle(pressed: bool, label: String, t: &T) -> El {
 mod tests {
     use super::*;
     use rune::{Key, KeyEvent, Mods};
+
+    #[test]
+    fn keybindings_wait_for_all_selected_environments_and_respect_machine_scope() {
+        use crate::{data::Source, env, settings::permissions};
+
+        let mut app = App::new();
+        let ready = |url| {
+            let (mut net, sent) = s5_net::Net::in_memory_sent(url);
+            net.state_mut().conn = s5_net::Conn::Open;
+            net.state_mut().shell_ready = true;
+            net.state_mut().config = Some(json!({}));
+            (Source::Live(net), sent)
+        };
+        let (local, local_sent) = ready("http://local.test");
+        let (remote, remote_sent) = ready("http://remote.test");
+        app.src = local;
+        app.ui.env.saved.push(env::Saved { id: "box".into(), label: "Box".into(), base: "http://remote.test".into(), bearer: String::new() });
+        env::park(&mut app, "box", remote);
+        for key in [env::LOCAL, "box"] {
+            permissions::set_session(&mut app, key, json!({"authenticated": true, "permissions": ["settings:write"]}));
+        }
+
+        upsert(&mut app, NEW, "terminal.toggle", "mod+j", "", None);
+        let (local_id, method, local_payload) = local_sent.requests().pop().unwrap();
+        let (remote_id, remote_method, remote_payload) = remote_sent.requests().pop().unwrap();
+        assert_eq!((remote_method, remote_payload), (method.clone(), local_payload));
+        assert!(answered(&mut app, local_id, &method, &Ok(Value::Null)));
+        assert!(app.ui.settings.keybindings.saving.is_some());
+        assert!(answered(&mut app, remote_id, &method, &Ok(Value::Null)));
+        assert!(app.ui.settings.keybindings.saving.is_none());
+
+        app.ui.settings.machine = Some("box".into());
+        upsert(&mut app, NEW, "terminal.toggle", "mod+i", "", None);
+        assert!(local_sent.requests().is_empty());
+        assert_eq!(remote_sent.requests()[0].2["key"], "mod+i");
+    }
 
     fn ast(expression: &str) -> When {
         when::parse(expression).unwrap()
