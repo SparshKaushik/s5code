@@ -202,6 +202,10 @@ pub(crate) fn markdown_file_menu(app: &mut App, path: String, relative: Option<S
     diff::file_menu::open_markdown(app, path, relative, line, at);
 }
 
+pub(crate) fn markdown_link_menu(app: &mut App, url: &str, at: (f32, f32)) {
+    diff::file_menu::open_web_link(app, url, at);
+}
+
 /// The Files surface's root: the thread's workspace, or on a new-thread draft its project's.
 fn workspace(app: &App) -> Option<String> {
     if let Some((_, cwd)) = context(app) {

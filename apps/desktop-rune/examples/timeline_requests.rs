@@ -122,7 +122,7 @@ fn main() {
                     );
                 }
             }
-            json!({"answers":requests::answers(item, &selected, |_| Some("Rune verified".into()))})
+            json!({"answers":requests::answers(item, &selected, |_| Some("Rune verified".into()), |_| 0)})
         } else {
             json!({"decision":decision})
         };

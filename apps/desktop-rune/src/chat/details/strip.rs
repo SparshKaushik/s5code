@@ -6,7 +6,7 @@
 use rune::{Cursor, El, el, icon, row, spacer, text};
 use serde_json::Value;
 
-use super::{Menu, env_label, hosts, run_on, toggle_menu, vcs, with_shortcut, workspace_mode};
+use super::{Menu, env_label, machines, run_on, toggle_menu, vcs, with_shortcut, workspace_mode};
 use crate::chat::composer;
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, data, icons};
@@ -23,7 +23,7 @@ fn repo(s: &App) -> Option<&Value> {
 /// shouldShowEnvironmentIndicator: a choice of machines, or a project away from this one.
 fn indicator(s: &App) -> bool {
     let Some(project) = composer::ctx(s).project else { return false };
-    !hosts(s).is_empty() || !crate::add_to_machine::targets(s, data::s(project, "id")).is_empty() || crate::env::of(s, project) != crate::env::LOCAL
+    !machines(s).is_empty() || !crate::add_to_machine::targets(s, data::s(project, "id")).is_empty() || crate::env::of(s, project) != crate::env::LOCAL
 }
 
 /// shouldShowComposerContextStrip: a new thread names what its first send uses.
