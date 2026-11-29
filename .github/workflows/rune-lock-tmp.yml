@@ -1,7 +1,7 @@
 name: Rune lock (temporary)
 
 # Temporary: resolves Cargo.lock for new dependencies without a local cargo. Removed once the
-# lockfile is committed.
+# lockfile is committed (str0m, md-5, openh264 on Windows).
 
 on:
   push:
@@ -26,7 +26,7 @@ jobs:
           cargo fetch
           mkdir -p out && cp Cargo.lock out/
           git diff --stat -- Cargo.lock
-          grep -E -A1 '^name = "(str0m|dimpl|aws-lc-rs|aws-lc-sys|openh264|openh264-sys2)"$' Cargo.lock
+          grep -E -A1 '^name = "(str0m|md-5|dimpl|aws-lc-rs|aws-lc-sys|openh264|openh264-sys2)"$' Cargo.lock
       - uses: actions/upload-artifact@v4
         with:
           name: rune-lock
