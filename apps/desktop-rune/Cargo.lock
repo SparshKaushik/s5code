@@ -3333,7 +3333,7 @@ checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3410,7 +3410,7 @@ dependencies = [
 [[package]]
 name = "rune-kit"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "pulldown-cmark",
  "rune",
@@ -3422,7 +3422,7 @@ dependencies = [
 [[package]]
 name = "rune-mac"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
@@ -3431,7 +3431,7 @@ dependencies = [
 [[package]]
 name = "rune-mermaid"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "rune",
 ]
@@ -3439,12 +3439,12 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "wgpu",
 ]
@@ -3452,7 +3452,7 @@ dependencies = [
 [[package]]
 name = "rune-taffy"
 version = "0.0.1"
-source = "git+https://github.com/SparshKaushik/rune?rev=58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8#58e59f69c9fd7a26e1f5b50fa833eb7235da2ce8"
+source = "git+https://github.com/SparshKaushik/rune?rev=bf9bbeea36cc720d4753d743cdc45d0a304bc43d#bf9bbeea36cc720d4753d743cdc45d0a304bc43d"
 dependencies = [
  "taffy",
 ]

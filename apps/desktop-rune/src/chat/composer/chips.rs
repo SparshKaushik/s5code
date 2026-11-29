@@ -526,20 +526,29 @@ pub fn style(kind: &str, record: Option<&Value>) -> PillStyle {
     }
 }
 
-/// The composer's pill look by id: context pills by their record, path mentions as mentions.
-pub fn pill_style(id: &str, contexts: &[Value]) -> PillStyle {
+const UNRESOLVED: &str = "This context is no longer available. Remove it or attach it again.";
+pub const UNREADABLE_THREAD: &str = "On another machine, so this machine's agent can't read it. Remove it or switch back to send.";
+pub const MISSING_THREAD: &str = "Thread no longer available";
+
+/// The composer's pill look by id: context pills by their record (UnresolvedContextChip when it
+/// is gone), path mentions as mentions. `notes` are thread pills' tooltips by pill id, and
+/// whether the pill is invalid (ThreadContextChip's `unreadable`).
+pub fn pill_style(id: &str, contexts: &[Value], notes: &[(String, &'static str, bool)]) -> PillStyle {
     if id.starts_with(CITE) {
         return style("citation", None);
     }
     if id.starts_with(SKILL) {
         return style("skill", None);
     }
-    match id.strip_prefix(PILL) {
-        Some(rest) => {
-            let kind = rest.split('/').next().unwrap_or("");
-            style(kind, contexts.iter().find(|r| pill_id(r) == id))
-        }
-        None => mention_style(id),
+    let Some(rest) = id.strip_prefix(PILL) else { return mention_style(id) };
+    let kind = rest.split('/').next().unwrap_or("");
+    let Some(record) = contexts.iter().find(|r| pill_id(r) == id) else {
+        return PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.62, 0.0, 0.0)).icon(&icons::CIRCLE_DASHED).help(UNRESOLVED);
+    };
+    match notes.iter().find(|(pill, ..)| pill == id) {
+        Some((_, note, true)) => PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.58, 0.22, 27.0)).icon(&icons::MESSAGES_SQUARE).help(*note),
+        Some((_, note, false)) => style(kind, Some(record)).help(*note),
+        None => style(kind, Some(record)),
     }
 }
 

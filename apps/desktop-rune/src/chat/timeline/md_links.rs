@@ -215,7 +215,11 @@ fn relative(path: &str, root: Option<&str>) -> Option<String> {
 }
 
 pub fn file_menu(app: &mut App, url: &str, at: rune::PointerPress, _: &mut Tx) {
-    let Target::File { path, line } = classify(url) else { return };
+    let target = classify(url);
+    if matches!(target, Target::Web) {
+        return crate::panel::markdown_link_menu(app, url, (at.x, at.y));
+    }
+    let Target::File { path, line } = target else { return };
     let root = super::workspace_root(app);
     if let Some(absolute) = menu_path(&path, root.as_deref()) {
         crate::panel::markdown_file_menu(app, absolute, relative(&path, root.as_deref()), line, (at.x, at.y));

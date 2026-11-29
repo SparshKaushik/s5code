@@ -736,6 +736,11 @@ pub fn lightbox(app: &App) -> Option<El> {
     // The thumbnail fills in, fitted, until the full picture decodes and can zoom.
     let stage = rune::memo::layout_size(STAGE).map(|s| s.map(f32::round)).filter(|s| s[0] >= 1.0 && s[1] >= 1.0);
     let picture = match (zoom, stage) {
+        // A video plays here (ExpandedImageDialog's video item), lit as in the dark theme.
+        _ if loaded.kind == Some(Kind::Video) => {
+            let player = media::video(id, &loaded.name, Some(&loaded), false, None, &theme::theme(true));
+            el().key(STAGE).w_full().grow(1.0).min_h(0.0).center().child(col().w_full().max_w(960.0).child(player))
+        }
         (Some((_, z, _)), Some(stage)) => {
             let viewport = media::with_actions(zoomable(app, id, &loaded.name, &z.pixels, stage), id, &source, false);
             el().key(STAGE).w_full().grow(1.0).min_h(0.0).center().child(viewport)

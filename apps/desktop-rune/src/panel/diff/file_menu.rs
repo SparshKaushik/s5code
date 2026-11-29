@@ -1,4 +1,5 @@
 //! A file header's right-click menu, as web's `fileContextMenu`: Open, Reveal, and Open with.
+//! Chat's web links share it (`showExternalLinkContextMenu`).
 use rune::{El, Tx};
 use serde_json::{Value, json};
 
@@ -17,6 +18,8 @@ pub struct State {
 enum Target {
     Diff(String),
     Markdown { path: String, relative: Option<String>, line: Option<usize> },
+    /// An http(s) link in chat, and the open thread when this connection may change it.
+    Web { url: String, thread: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +128,44 @@ pub(crate) fn open_markdown(app: &mut App, path: String, relative: Option<String
     open_target(app, Target::Markdown { path, relative, line }, at);
 }
 
+/// ChatMarkdown's link menu, for an http(s) link only.
+pub(crate) fn open_web_link(app: &mut App, url: &str, at: (f32, f32)) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    let thread = match app.frame_route() {
+        crate::Route::Thread(id) if crate::chat::details::grants(app, "orchestration:operate") => Some(id.clone()),
+        _ => None,
+    };
+    open_target(app, Target::Web { url: url.to_owned(), thread }, at);
+}
+
+/// "Link to thread" or "Unlink from thread" for a change request link: unlink when the thread
+/// lists it, link when it parses as one.
+fn thread_link(app: &App, thread: &str, url: &str) -> Option<(bool, Value)> {
+    let link = crate::shell::palette::actions::parse_url(url)?;
+    let entry = json!({"host": link.host, "repository": link.repository, "number": link.number, "url": url});
+    let row = app.state().threads.iter().find(|t| t["id"] == thread)?;
+    let key = crate::pages::pr_meta::linked_input(&entry);
+    let linked = crate::panel::pull_requests::visible(row).iter().any(|l| {
+        Some(data::s(l, "host").trim().to_lowercase().as_str()) == key["host"].as_str() && json!(data::s(l, "repository").trim().to_lowercase()) == key["repository"] && l["number"] == key["number"]
+    });
+    Some((linked, entry))
+}
+
+fn change_thread_link(app: &mut App, thread: &str, entry: &Value, link: bool) {
+    close(app);
+    let (command, title) = if link {
+        (crate::pages::pr_meta::link_command(entry, thread), "Unable to link pull request")
+    } else {
+        (crate::pages::pr_meta::unlink_command(entry, thread), "Unable to unlink pull request")
+    };
+    if let Some(net) = app.src.net() {
+        let id = net.dispatch(command);
+        app.ui.panel.diff.file_menu.pending.push((id, title.to_owned(), String::new()));
+    }
+}
+
 fn open_target(app: &mut App, path: Target, at: (f32, f32)) {
     let ui = &mut app.ui.panel.diff.file_menu;
     (ui.at, ui.sub) = (Some((path, at)), false);
@@ -137,6 +178,7 @@ fn close(app: &mut App) {
 fn run(app: &mut App, path: &Target, action: Action) {
     close(app);
     let absolute = match path {
+        Target::Web { .. } => return,
         Target::Markdown { path, .. } => path.clone(),
         Target::Diff(path) => {
             let Some((_, cwd)) = crate::panel::diff_context(app) else { return };
@@ -169,8 +211,10 @@ pub fn poll(app: &mut App) -> bool {
         match app.src.net().and_then(|net| net.take_reply(id)) {
             None => app.ui.panel.diff.file_menu.pending.push((id, title, path)),
             Some(reply) => {
-                if reply.is_err() {
-                    crate::shell::palette::toast_error(app, &title, Some(&path));
+                if let Err(e) = reply {
+                    // A link write names the failure; an editor open names the path.
+                    let detail = if path.is_empty() { crate::shell::palette::error_message(&e, "The request failed.") } else { path };
+                    crate::shell::palette::toast_error(app, &title, Some(&detail));
                 }
                 changed = true;
             }
@@ -189,7 +233,31 @@ pub fn overlay(app: &App, t: &T, out: &mut Vec<El>) {
         move |s: &mut App, _: &mut Tx| run(s, &path, action.clone())
     };
     let mut entries = vec![];
-    if let Target::Markdown { path: absolute, relative, .. } = &path {
+    if let Target::Web { url, thread } = &path {
+        if let Some((thread, (linked, entry))) = thread.as_ref().and_then(|th| Some((th.clone(), thread_link(app, th, url)?))) {
+            let label = if linked { "Unlink from thread" } else { "Link to thread" };
+            entries.push(MenuEntry::item(MenuItem::new(label).on_select(move |s: &mut App| change_thread_link(s, &thread, &entry, !linked))));
+        }
+        if crate::panel::context(app).is_some() {
+            let url = url.clone();
+            entries.push(MenuEntry::item(MenuItem::new("Open in integrated browser").on_select(move |s: &mut App| {
+                close(s);
+                crate::panel::open_preview(s, &url);
+            })));
+        }
+        let open = url.clone();
+        entries.push(MenuEntry::item(MenuItem::new("Open in system browser").on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            close(s);
+            if let Err(e) = tx.open_url(&open) {
+                crate::shell::palette::toast_error(s, "Unable to open link", Some(&e.to_string()));
+            }
+        })));
+        let copy = url.clone();
+        entries.push(MenuEntry::item(MenuItem::new("Copy Link").on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            close(s);
+            tx.copy(copy.clone());
+        })));
+    } else if let Target::Markdown { path: absolute, relative, .. } = &path {
         if crate::chat::timeline::media::previewable_file(app, absolute) {
             let target = absolute.clone();
             entries.push(MenuEntry::item(MenuItem::new("Preview media").on_select(move |s: &mut App| {
@@ -247,6 +315,18 @@ pub fn overlay(app: &App, t: &T, out: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_request_link_offers_linking_or_unlinking_its_thread() {
+        let mut app = App::new();
+        let id = data::s(&app.state().threads[0], "id").to_owned();
+        if let crate::data::Source::Fixture(state) = &mut app.src {
+            state.threads[0]["pullRequests"] = crate::panel::pull_requests::fixture_links();
+        }
+        assert_eq!(thread_link(&app, &id, "https://github.com/acme/app/pull/20").map(|l| l.0), Some(true), "FAILED: a linked one unlinks");
+        assert_eq!(thread_link(&app, &id, "https://github.com/Acme/App/pull/99").map(|l| l.0), Some(false), "FAILED: another one links");
+        assert!(thread_link(&app, &id, "https://example.com/docs").is_none(), "FAILED: a plain page has no thread item");
+    }
 
     #[test]
     fn items_follow_the_servers_editors_and_reveal_support() {
