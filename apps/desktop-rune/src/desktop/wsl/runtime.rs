@@ -215,6 +215,10 @@ fn download(distro: &str, version: &str, agent: &ureq::Agent, url: &str, name: &
 fn start_backend(generation: u64, distro: &str, version: &str, ip: Ipv4Addr, port: u16, credential: &str) -> Result<(), String> {
     let log = crate::host::t3_home().join("userdata/logs/desktop-rune-wsl.log");
     let _ = std::fs::create_dir_all(log.parent().unwrap());
+    // Electron's rotating backend logs: restarts append until the log passes the size cap.
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > crate::host::LOG_MAX_BYTES) {
+        crate::host::rotate_log(&log, crate::host::LOG_MAX_FILES);
+    }
     let log = OpenOptions::new().create(true).append(true).open(log).map_err(|error| error.to_string())?;
     let stdout = log.try_clone().map_err(|error| error.to_string())?;
     let bootstrap = serde_json::json!({
