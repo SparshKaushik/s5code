@@ -1007,7 +1007,12 @@ fn image_view(image: &Image, viewport: Option<[f32; 2]>, t: &T) -> El {
 }
 
 /// `laid_out` is the editor's width from the last frame, for the wrapped gutter.
-fn editor(ui: &Ui, t: &T, wrap: bool, laid_out: Option<f32>) -> El {
+/// Web's `readOnly` editor: a truncated preview, or a connection without `filesystem:write`.
+fn read_only(app: &App) -> bool {
+    app.ui.panel.files.truncated || crate::chat::details::access(app, "filesystem:write") == crate::chat::details::Access::Denied
+}
+
+fn editor(ui: &Ui, t: &T, wrap: bool, laid_out: Option<f32>, read_only: bool) -> El {
     let lang = ui.selected.rsplit('.').next();
     let spans = rune_kit::syntax::SyntaxTheme::neutral(t.dark)
         .spans(&rune_kit::syntax::highlight(lang, &ui.editor.text), 0);
@@ -1015,7 +1020,7 @@ fn editor(ui: &Ui, t: &T, wrap: bool, laid_out: Option<f32>) -> El {
     let cell = rune::text::advance("MMMMMMMMMM", font) / 10.;
     let width = (ui.columns + 2) as f32 * cell;
     let mark = ui.line.and_then(|n| line_range(&ui.editor.text, n)).map(|range| rune::TextHighlight::new(range, t.c.primary.alpha_mul(0.25)).key("file-line"));
-    let code = if ui.truncated {
+    let code = if read_only {
         text(&ui.editor.text)
             .key("file-editor")
             .font(font)
@@ -1302,7 +1307,11 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
     let ui = &app.ui.panel.files;
     let wrap = wrap_on(app);
     let header = header(ui, wrap, t);
-    let content = if let Some(error) = &ui.error {
+    let access = crate::chat::details::access(app, "filesystem:read");
+    let content = if access != crate::chat::details::Access::Granted {
+        let message = if access == crate::chat::details::Access::Pending { "Checking file access..." } else { "This connection cannot read host files." };
+        col().grow(1.).min_h(0.).child(text(message).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().padding(16.))
+    } else if let Some(error) = &ui.error {
         scroll(
             row()
                 .w_full()
@@ -1346,6 +1355,13 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
         );
         surface = surface.child(el().h(1.).w_full().fill(t.c.warning.alpha_mul(0.2)));
     }
+    if !ui.selected.is_empty() && access == crate::chat::details::Access::Granted
+        && crate::chat::details::access(app, "filesystem:write") == crate::chat::details::Access::Denied
+    {
+        surface = surface
+            .child(row().w_full().px(12.).py(6.).child(text("Read-only connection. Unsaved edits are kept until write access returns.").font(theme::TEXT_2XS).color(t.c.muted_foreground).wrap().grow(1.)))
+            .child(el().h(1.).w_full().fill(t.c.border));
+    }
     if ui.truncated && ui.image.is_none() && !ui.binary && ui.viewer.is_none() {
         let notice = format!("Preview limited to the first 1 MB of a {} byte file.", grouped(ui.byte_length));
         surface = surface
@@ -1359,7 +1375,7 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
 fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
     let kind = fp::kind(&ui.selected);
     if ui.reading.is_some() {
-        return editor(ui, t, wrap, width);
+        return editor(ui, t, wrap, width, read_only(app));
     }
     let no_preview = |reason: Option<&str>| {
         fp::no_preview(fp::file_name(&ui.selected), reason, t, |s: &mut App| use_asset(s, AssetUse::External), save_as)
@@ -1368,7 +1384,7 @@ fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
         if viewer.loading_full_text() {
             let first_screen = match &ui.table {
                 Some(table) if rendered_on(ui) => fp::table(table, ui.line, t),
-                _ => editor(ui, t, wrap, width),
+                _ => editor(ui, t, wrap, width, read_only(app)),
             };
             return col().grow(1.0).min_h(0.0).child(first_screen)
                 .child(row().w_full().padding(8.0).child(text("Loading the rest of the file…").font(theme::TEXT_XS).color(t.c.muted_foreground)));
@@ -1387,7 +1403,7 @@ fn file_body(app: &App, ui: &Ui, wrap: bool, width: Option<f32>, t: &T) -> El {
             Some(diagram) => fp::diagram(diagram),
             None => no_preview(Some("This diagram type can't be drawn here.")),
         },
-        _ => editor(ui, t, wrap, width),
+        _ => editor(ui, t, wrap, width, read_only(app)),
     }
 }
 
@@ -1468,6 +1484,18 @@ pub fn edit_fixture(app: &mut App, edit: Option<&str>, error: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_read_only_without_filesystem_write() {
+        let mut app = App::new();
+        assert!(!read_only(&app), "a fixture has every scope");
+        crate::chat::details::set_session(&mut app, Some(Ok(json!({"authenticated": true, "scopes": ["filesystem:read"], "auth": {"serverUpdateScope": "environment:maintain"}}))));
+        assert!(read_only(&app));
+        crate::chat::details::set_session(&mut app, Some(Ok(json!({"authenticated": true, "scopes": ["filesystem:read", "filesystem:write"], "auth": {"serverUpdateScope": "environment:maintain"}}))));
+        assert!(!read_only(&app));
+        app.ui.panel.files.truncated = true;
+        assert!(read_only(&app), "a truncated preview never edits");
+    }
 
     #[test]
     fn line_numbers_and_width_follow_the_text() {

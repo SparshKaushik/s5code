@@ -1688,6 +1688,18 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene(s, Some(Surface::Files));
         files::edit_fixture(s, Some("  // Reuse the running session first.\n"), true);
     }),
+    ("panel-files-read-only", |s| {
+        scene(s, Some(Surface::Files));
+        files::edit_fixture(s, None, false);
+        let session = json!({"authenticated": true, "scopes": ["filesystem:read"], "auth": {"serverUpdateScope": "environment:maintain"}});
+        crate::chat::details::set_session(s, Some(Ok(session)));
+    }),
+    ("panel-files-no-read", |s| {
+        scene(s, Some(Surface::Files));
+        files::fixture(s);
+        let session = json!({"authenticated": true, "scopes": ["orchestration:read"], "auth": {"serverUpdateScope": "environment:maintain"}});
+        crate::chat::details::set_session(s, Some(Ok(session)));
+    }),
     ("panel-terminal", |s| panel_terminal(s, TERMINAL_DEV)),
     ("panel-terminal-read-only-menu", |s| {
         panel_terminal(s, TERMINAL_DEV);
