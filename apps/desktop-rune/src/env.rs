@@ -49,6 +49,8 @@ pub struct Alt {
 #[derive(Default)]
 pub struct Ui {
     pub saved: Vec<Saved>,
+    #[cfg(windows)]
+    managed_wsl: Option<(String, String)>,
     /// Each saved environment's routes after its first, preferred first.
     pub alternates: HashMap<String, Vec<Alt>>,
     /// When each environment last fell back to another route.
@@ -291,11 +293,40 @@ pub fn park(s: &mut App, key: &str, src: Source) {
     s.ui.env.parked.push((key.into(), src));
 }
 
+#[cfg(windows)]
+pub fn register_wsl(s: &mut App, distro: &str, base: &str, bearer: &str) {
+    let Some(key) = crate::desktop::wsl::instance_id(distro) else { return };
+    let src = connect_to(s, &key, base, bearer);
+    if let Some((old, _)) = s.ui.env.managed_wsl.take() {
+        if old == key && s.ui.env.active == old {
+            s.src = src;
+            s.ui.env.managed_wsl = Some((key, distro.to_owned()));
+            s.navigate(s.route.clone());
+            return;
+        }
+        if s.ui.env.active == old {
+            switch(s, LOCAL);
+        }
+        s.ui.env.parked.retain(|(id, _)| id != &old);
+        s.ui.env.merged.remove(&old);
+    }
+    park(s, &key, src);
+    s.ui.env.managed_wsl = Some((key, distro.to_owned()));
+    merge(s);
+}
+
+#[cfg(windows)]
+pub fn wsl_distro<'a>(s: &'a App, key: &str) -> Option<&'a str> {
+    s.ui.env.managed_wsl.as_ref().filter(|(id, _)| id == key).map(|(_, distro)| distro.as_str())
+}
+
 pub fn local_id(s: &App) -> Option<String> {
     source(s, LOCAL)?.state().config.as_ref()?["environment"]["environmentId"].as_str().map(str::to_owned)
 }
 
 pub fn label(s: &App, key: &str) -> String {
+    #[cfg(windows)]
+    if let Some(distro) = wsl_distro(s, key) { return format!("WSL ({distro})"); }
     if key == LOCAL {
         let label = source(s, LOCAL).and_then(|src| src.state().config.as_ref()).and_then(|c| c["environment"]["label"].as_str()).unwrap_or("This machine");
         return label.to_owned();
@@ -367,6 +398,8 @@ pub(crate) fn add_relay(s: &mut App, linked: &s5_net::cloud::relay::Linked) -> O
 
 /// The base URL a saved environment was paired at.
 pub fn base_url(s: &App, key: &str) -> Option<String> {
+    #[cfg(windows)]
+    if wsl_distro(s, key).is_some() { return Some(source(s, key)?.net_ref()?.base_url().to_owned()); }
     s.ui.env.saved.iter().find(|e| e.id == key).map(|e| e.base.clone())
 }
 
@@ -452,6 +485,8 @@ pub fn keys(s: &App) -> Vec<String> {
     let mut saved: Vec<&Saved> = s.ui.env.saved.iter().collect();
     saved.sort_by(|a, b| a.label.cmp(&b.label));
     let local = (!s.ui.desktop.local_off).then(|| LOCAL.to_owned());
+    #[cfg(windows)]
+    let local = local.into_iter().chain(s.ui.env.managed_wsl.iter().map(|(id, _)| id.clone()));
     local.into_iter().chain(saved.into_iter().map(|e| e.id.clone())).collect()
 }
 

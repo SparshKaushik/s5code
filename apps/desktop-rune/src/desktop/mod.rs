@@ -28,6 +28,8 @@ pub mod activation;
 pub mod signals;
 pub mod single;
 pub mod updates;
+#[cfg(any(windows, test))]
+pub mod wsl;
 #[cfg(target_os = "linux")]
 mod url_handler;
 #[cfg(windows)]

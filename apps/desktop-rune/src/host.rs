@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub enum Event {
     /// Connect (or reconnect, if the port changed after a restart) with a bearer token.
     Ready { url: String, token: String },
+    #[cfg(windows)]
+    WslReady { distro: String, url: String, token: String },
     Failed(String),
     /// The server keeps exiting before it is ready; the supervisor still retries.
     Failing(StartupFailure),
@@ -539,6 +541,11 @@ pub fn check() -> i32 {
         }
         Ok(Event::Off) => {
             eprintln!("check-server: {LOCAL_OFF}");
+            1
+        }
+        #[cfg(windows)]
+        Ok(Event::WslReady { .. }) => {
+            eprintln!("check-server: expected the native server");
             1
         }
         Err(_) => {

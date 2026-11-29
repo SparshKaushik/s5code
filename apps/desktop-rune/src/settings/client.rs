@@ -110,7 +110,7 @@ fn read(path: &Path) -> Result<Option<Map<String, Value>>, String> {
 }
 
 /// Electron's `writeClientSettings`: through a symlink to its target, by a temporary file.
-fn write(path: &Path, values: &Map<String, Value>) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn write(path: &Path, values: &Map<String, Value>) -> Result<(), Box<dyn std::error::Error>> {
     let target = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { std::fs::canonicalize(path)? } else { path.to_owned() };
     if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
