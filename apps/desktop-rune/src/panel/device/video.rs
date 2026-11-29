@@ -11,7 +11,7 @@ use rune::Pixels;
 use tungstenite::Message;
 
 use super::h264::{self, Avcc, Chunk, Feed};
-use super::{Shared, input};
+use super::{Shared, input, webrtc};
 
 /// Web's `FIRST_FRAME_TIMEOUT_MS`: an AVCC body can stay open after its helper stops producing.
 const STALL: Duration = Duration::from_secs(15);
@@ -20,7 +20,7 @@ const KEYFRAME_EVERY: Duration = Duration::from_secs(1);
 pub enum Failure {
     /// This platform can't decode the stream; iOS falls back to MJPEG.
     Decoder(String),
-    /// serve-sim is locked to WebRTC (409), which this app can't receive.
+    /// serve-sim is locked to WebRTC (409); the main feed switches to it.
     WebRtc,
     /// The stream failed or ended; the panel offers Reconnect.
     Stream,
@@ -214,11 +214,32 @@ pub fn run_semu(base: &str, auth: &s5_net::Auth, query: &str, rx: &Receiver<Mess
     result
 }
 
-/// Starts Android's feed thread; its errors show on the panel with Reconnect.
+/// Starts Android's feed thread; its errors show on the panel with Reconnect. Web
+/// `startAndroid`: an emulator whose serve-emu advertises WebRTC streams its video there, and its
+/// socket carries input only, reconnecting on its own.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_semu(base: String, auth: s5_net::Auth, query: String, rx: Receiver<Message>, input: Arc<Mutex<input::State>>, pixels: Pixels, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) {
+pub fn spawn_semu(base: String, auth: s5_net::Auth, query: String, signal: webrtc::Signal, rx: Receiver<Message>, input: Arc<Mutex<input::State>>, pixels: Pixels, shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, wake: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
-        if let Err(e) = run_semu(&base, &auth, &query, &rx, &input, &pixels, &shared, &stop, &wake)
+        let failed = match signal.probe() {
+            Some(settings) => {
+                let (base_in, query_in, input_in, pixels_in, shared_in, stop_in) = (base.clone(), query.replace("frame-meta=1", "video=0"), input.clone(), pixels.clone(), shared.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while run_semu(&base_in, &auth, &query_in, &rx, &input_in, &pixels_in, &shared_in, &stop_in, &|| {}).is_err() {
+                        let until = Instant::now() + RETRY;
+                        while Instant::now() < until {
+                            if stop_in.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                });
+                let sink = webrtc::Sink { pixels: &pixels, shared: &shared, stop: &stop, wake: &wake };
+                webrtc::run(&signal, &settings, &webrtc::toward(&base), &sink).err()
+            }
+            None => run_semu(&base, &auth, &query, &rx, &input, &pixels, &shared, &stop, &wake).err(),
+        };
+        if let Some(e) = failed
             && !stop.load(Ordering::Relaxed)
         {
             shared.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(e);
