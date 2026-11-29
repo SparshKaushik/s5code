@@ -67,14 +67,14 @@ fn dismiss(s: &mut App, key: &str) {
 }
 
 /// `showPermissionNotice`: stays until dismissed; any way it closes keeps it dismissed.
-fn ask_to_repair(s: &mut App, id: &str, label: &str) {
+fn ask_to_repair(s: &mut App, dismissal: &str, label: &str) {
     let mut toast = stack::Toast::new(
         format!("Permissions have changed for {label}"),
         Some("This connection still uses the old permissions, so some actions may no longer be available. Pair again using a new link with the permissions you need."),
         Kind::Plain,
     );
     let id = stack::next_id(s);
-    let (open, later, close) = (id.to_owned(), id.to_owned(), id.to_owned());
+    let (open, later, close) = (dismissal.to_owned(), dismissal.to_owned(), dismissal.to_owned());
     let not_now: stack::Action = ("Dismiss".into(), false, Rc::new(move |s: &mut App, _: &mut rune::Tx| {
         dismiss(s, &later);
         stack::close(s, id);
