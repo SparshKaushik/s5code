@@ -4,6 +4,7 @@ use crate::{
 };
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use serde_json::{Value, json};
+use super::Surface;
 use super::file_preview::{self as fp, Kind};
 use super::file_viewers::{self as viewers, Viewer};
 use std::{
@@ -63,8 +64,24 @@ pub struct Ui {
     columns: usize,
     due: Option<Instant>,
     writes: Vec<Write>,
-    /// Drafts whose write failed, by environment, cwd and path.
+    /// Drafts whose write failed or waits for write access, by environment, cwd and path.
     unsaved: HashMap<(String, String, String), String>,
+    /// Whether the open file's environment could write when last polled.
+    writable: bool,
+    /// The open path is a folder: its read said `path_not_file`, or a trail leads below it.
+    folder: bool,
+    /// `folderTrail` by tab path ("" is the Files surface): the deepest path the breadcrumbs keep
+    /// after moving up, so they lead back down.
+    trails: HashMap<String, String>,
+    /// A breadcrumb's folder menu: the crumb it opened from and the folder it lists.
+    crumb_menu: Option<(String, String)>,
+    /// Folder listings that failed, and folders the workspace index lists only in part.
+    listing_failed: HashMap<String, String>,
+    partial: HashSet<String>,
+    /// Scroll the open path's tree row and breadcrumb into view once its folder lists.
+    reveal_row: bool,
+    /// The explorer's width while its handle drags.
+    explorer_drag: Option<f32>,
     save_error: Option<String>,
     error: Option<String>,
     /// Why the open file could not be read; the tree's own failures stay in `error`.
@@ -181,6 +198,14 @@ impl Default for Ui {
             due: None,
             writes: vec![],
             unsaved: HashMap::new(),
+            writable: true,
+            folder: false,
+            trails: HashMap::new(),
+            crumb_menu: None,
+            listing_failed: HashMap::new(),
+            partial: HashSet::new(),
+            reveal_row: false,
+            explorer_drag: None,
             save_error: None,
             error: None,
             read_failure: None,
@@ -301,6 +326,218 @@ fn search_tree(found: &[Value]) -> HashMap<String, Vec<Value>> {
     dirs
 }
 
+/// Web's localStorage `t3code.fileExplorerOpen` and `t3code.fileExplorerWidth`.
+pub(crate) const EXPLORER_OPEN_KEY: &str = "fileExplorerOpen";
+pub(crate) const EXPLORER_WIDTH_KEY: &str = "fileExplorerWidth";
+
+/// One breadcrumb: its label and the path it stands for ("" is the workspace root).
+#[derive(Debug, PartialEq)]
+struct Crumb {
+    label: String,
+    path: String,
+}
+
+/// `isHostPath`: an absolute or home-relative path, outside the workspace's own paths.
+fn host_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with('/') || path.starts_with("~/") || path.starts_with("\\\\") || matches!(b, [d, b':', ..] if d.is_ascii_alphabetic())
+}
+
+/// `fileBreadcrumbs`: the workspace, then each folder down to `trail`. A host path has no
+/// workspace crumb and keeps its own root and separator.
+fn crumbs(project: &str, trail: &str) -> Vec<Crumb> {
+    let host = host_path(trail);
+    let b = trail.as_bytes();
+    let windows = trail.starts_with("\\\\") || matches!(b, [d, b':', ..] if d.is_ascii_alphabetic());
+    let sep = if windows { "\\" } else { "/" };
+    let root = if trail.starts_with("\\\\") { "\\\\" } else if trail.starts_with('/') { "/" } else { "" };
+    let parts: Vec<&str> = trail.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let mut out = if host { vec![] } else { vec![Crumb { label: project.to_owned(), path: String::new() }] };
+    for (i, part) in parts.iter().enumerate() {
+        let path = format!("{root}{}", parts[..=i].join(sep));
+        // A bare drive means its current folder and a bare `~` is no host path; use their roots.
+        let path = if path.len() == 2 && path.ends_with(':') { format!("{path}\\") } else if host && path == "~" { "~/".into() } else { path };
+        out.push(Crumb { label: (*part).to_owned(), path });
+    }
+    out
+}
+
+/// `breadcrumbPathOf`: the crumb spelling of `path`, so trailing separators still match.
+fn crumb_path_of(path: &str) -> String {
+    crumbs("", path).pop().map_or_else(|| path.to_owned(), |c| c.path)
+}
+
+/// `retainedBreadcrumbTrail`: moving up keeps the crumbs below; anything else starts over.
+fn retained_trail(trail: Option<&str>, path: &str) -> String {
+    let at = crumb_path_of(path);
+    match trail {
+        Some(trail) if crumbs("", trail).iter().any(|c| c.path == at) => trail.to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+/// One row of a breadcrumb's folder menu.
+#[derive(Debug, PartialEq)]
+struct Child {
+    label: String,
+    path: String,
+    dir: bool,
+}
+
+/// `fileBreadcrumbChildren`: a folder's own entries, folders first, in natural order.
+fn crumb_children(entries: &[Value], dir: &str) -> Vec<Child> {
+    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let mut out: Vec<Child> = entries
+        .iter()
+        .filter_map(|e| {
+            let path = data::s(e, "path");
+            let label = path.strip_prefix(prefix.as_str())?;
+            (!label.is_empty() && !label.contains('/')).then(|| Child { label: label.to_owned(), path: path.to_owned(), dir: e["kind"] == "directory" })
+        })
+        .collect();
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| crate::settings::natural_cmp(&a.label.to_lowercase(), &b.label.to_lowercase())));
+    out
+}
+
+/// "Back to …" in a crumb's menu: the folder above `dir`, while it stays inside the crumb's own.
+fn crumb_back(root: &str, dir: &str) -> Option<String> {
+    if dir.is_empty() || dir == root {
+        return None;
+    }
+    let parent = dir.rsplit_once('/').map_or("", |(p, _)| p);
+    (root.is_empty() || parent == root || parent.starts_with(&format!("{root}/"))).then(|| parent.to_owned())
+}
+
+/// `navigateFolder`'s tabs: the target takes the source's place, after it when the source (a file)
+/// stays; a target already open is shown where it is. Opening a folder tab drops the bare Files tab.
+fn arrange(surfaces: &[Surface], source: Surface, target: Surface, keep_source: bool) -> Vec<Surface> {
+    let existing = target != source && surfaces.contains(&target);
+    let mut out = vec![];
+    for &surface in surfaces {
+        if surface == source {
+            if keep_source {
+                out.push(surface);
+            }
+            if !existing {
+                out.push(target);
+            }
+        } else if existing || !matches!(target, Surface::Tab(_)) || surface != Surface::Files {
+            out.push(surface);
+        }
+    }
+    out
+}
+
+/// A breadcrumb's folder: it replaces the open folder, or opens beside the open file. The trail
+/// keeps the way back down; "" is the Files surface.
+fn navigate_folder(app: &mut App, crumb: String) {
+    let Some(source) = app.ui.panel.active else { return };
+    let ui = &app.ui.panel.files;
+    let Some(here) = crumb_path(ui) else { return };
+    let trail = crumb_trail(ui, &here);
+    let path = if crumb_path_of(&trail) == crumb { trail.clone() } else { crumb };
+    let trail = retained_trail(Some(trail.as_str()), &path);
+    let keep_source = !ui.selected.is_empty() && !ui.folder;
+    let target = if path.is_empty() {
+        Surface::Files
+    } else {
+        let scope = app.ui.panel.stash_key.clone();
+        Surface::Tab(app.ui.panel.tabs.intern(&scope, super::tabs::Target::File(path.clone())))
+    };
+    let ui = &mut app.ui.panel.files;
+    if trail == path {
+        ui.trails.remove(&path);
+    } else {
+        ui.trails.insert(path.clone(), trail);
+    }
+    ui.crumb_menu = None;
+    app.ui.panel.surfaces = arrange(&app.ui.panel.surfaces, source, target, keep_source);
+    super::activate(app, target);
+    app.ui.panel.tabs.reveal = Some(target);
+}
+
+/// The path the breadcrumbs stand at: the open file or folder, or the workspace once a trail
+/// leads back down from it. `None` hides them.
+fn crumb_path(ui: &Ui) -> Option<String> {
+    if !ui.selected.is_empty() {
+        Some(ui.selected.clone())
+    } else {
+        ui.trails.contains_key("").then(String::new)
+    }
+}
+
+/// A tab opened afresh starts without a trail, as a new web surface does.
+pub(super) fn forget_trail(app: &mut App, path: &str) {
+    app.ui.panel.files.trails.remove(path);
+}
+
+fn crumb_trail(ui: &Ui, path: &str) -> String {
+    retained_trail(ui.trails.get(path).map(String::as_str), path)
+}
+
+fn open_crumb_menu(app: &mut App, root: String) {
+    let ui = &mut app.ui.panel.files;
+    if ui.crumb_menu.as_ref().is_some_and(|(r, _)| *r == root) {
+        ui.crumb_menu = None;
+        return;
+    }
+    ui.crumb_menu = Some((root.clone(), root.clone()));
+    if !ui.dirs.contains_key(&root) {
+        load(app, root);
+    }
+}
+
+fn crumb_menu_dir(app: &mut App, dir: String) {
+    let ui = &mut app.ui.panel.files;
+    let Some(menu) = ui.crumb_menu.as_mut() else { return };
+    menu.1 = dir.clone();
+    if !ui.dirs.contains_key(&dir) || ui.listing_failed.contains_key(&dir) {
+        load(app, dir);
+    }
+}
+
+/// `FileExplorerPane`'s bounds: 160 up to 560, leaving the file at least 256.
+fn explorer_width(w: f32, row: f32) -> f32 {
+    w.clamp(160., (row - 256.).min(560.).max(160.))
+}
+
+/// The resize handle's keys: Left widens and Right narrows by 16, Home and End go to the bounds.
+fn explorer_step(key: &Key, w: f32, row: f32) -> Option<f32> {
+    let next = match key {
+        Key::Left => w + 16.,
+        Key::Right => w - 16.,
+        Key::Home => 0.,
+        Key::End => f32::MAX,
+        _ => return None,
+    };
+    Some(explorer_width(next, row))
+}
+
+fn explorer_open(app: &App) -> bool {
+    app.client_settings.values.get(EXPLORER_OPEN_KEY).and_then(Value::as_bool).unwrap_or(true)
+}
+
+fn explorer_shown_width(app: &App) -> f32 {
+    let saved = app.client_settings.values.get(EXPLORER_WIDTH_KEY).and_then(Value::as_f64).map(|w| w as f32);
+    explorer_width(app.ui.panel.files.explorer_drag.or(saved).unwrap_or(256.), app.ui.panel.width)
+}
+
+fn save_explorer_width(app: &mut App, w: f32) {
+    app.client_settings.values.insert(EXPLORER_WIDTH_KEY.into(), json!(w.round()));
+    app.client_settings.save();
+}
+
+/// Web's `projectName`: the project's title, else its folder's name.
+fn project_name(app: &App) -> String {
+    let project = match &app.route {
+        crate::Route::Thread(id) => app.state().threads.iter().find(|v| v["id"] == *id)
+            .and_then(|th| app.state().projects.iter().find(|p| p["id"] == th["projectId"])),
+        _ => crate::chat::home::draft_project(app),
+    };
+    project.map(|p| data::s(p, "title").to_owned()).filter(|t| !t.is_empty())
+        .unwrap_or_else(|| name(app.ui.panel.files.cwd.trim_end_matches('/')).to_owned())
+}
+
 fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -378,6 +615,9 @@ fn read_at(app: &mut App, path: String, line: Option<usize>) {
     ui.viewer = viewer;
     ui.asset = None;
     ui.image = image;
+    ui.folder = ui.trails.contains_key(&path);
+    ui.reveal_row = true;
+    ui.crumb_menu = None;
     ui.selected = path;
     ui.environment = app.ui.env.active.clone();
     ui.line = line;
@@ -502,7 +742,20 @@ pub fn open(app: &mut App, path: String, line: Option<usize>) {
             load(app, folder);
         }
     }
-    read_at(app, path, line);
+    read_at(app, path.clone(), line);
+    if app.ui.panel.files.folder {
+        open_folder(app, path);
+    }
+}
+
+/// A folder opened in its own tab shows the explorer with it open and selected.
+fn open_folder(app: &mut App, path: String) {
+    let ui = &mut app.ui.panel.files;
+    ui.folder = true;
+    ui.expanded.insert(path.clone());
+    if !ui.dirs.contains_key(&path) {
+        load(app, path);
+    }
 }
 
 /// The bytes of 1-based `line` in `text`, without its newline.
@@ -539,6 +792,8 @@ pub(super) fn back_to_tree(app: &mut App) {
     viewers::close(app);
     let ui = &mut app.ui.panel.files;
     ui.selected.clear();
+    ui.folder = false;
+    ui.crumb_menu = None;
     ui.line = None;
     ui.reveal = false;
     ui.image = None;
@@ -639,13 +894,39 @@ fn queue(app: &mut App, mut write: Write) {
     ui.writes.retain(|w| !(w.id.is_none() && same(w)));
     if !ui.writes.iter().any(same) {
         let payload = json!({"cwd":write.cwd,"relativePath":write.path,"contents":write.contents});
-        let Some(id) = crate::env::net_of(app, &write.environment).map(|n| n.request("projects.writeFile", payload)) else {
+        let writable = can_write(app, &write.environment);
+        let Some(id) = crate::env::net_of(app, &write.environment).filter(|_| writable).map(|n| n.request("projects.writeFile", payload)) else {
             app.ui.panel.files.unsaved.insert((write.environment, write.cwd, write.path), write.contents);
             return;
         };
         write.id = Some(id);
     }
     app.ui.panel.files.writes.push(write);
+}
+
+/// `canPersist`: the session's `filesystem:write`. Only the focused environment's session is known,
+/// so writes to another one go out as before.
+fn can_write(app: &App, environment: &str) -> bool {
+    environment != app.ui.env.active || crate::chat::details::access(app, "filesystem:write") == crate::chat::details::Access::Granted
+}
+
+/// `subscribeWritable`: when the open file's environment regains write access, its held draft goes
+/// back on the debounce. Other held drafts resume when their file reopens.
+fn resume_writes(app: &mut App, tx: &mut Tx) -> bool {
+    let writable = can_write(app, &app.ui.panel.files.environment);
+    let ui = &mut app.ui.panel.files;
+    let regained = writable && !ui.writable;
+    ui.writable = writable;
+    let key = (ui.environment.clone(), ui.cwd.clone(), ui.selected.clone());
+    let Some(draft) = regained.then(|| ui.unsaved.remove(&key)).flatten() else { return false };
+    if ui.editor.text != draft {
+        ui.editor = TextEdit::new(draft);
+        measure(ui);
+    }
+    ui.sent = ui.saved.clone();
+    ui.due = Some(Instant::now() + DEBOUNCE);
+    tx.wake_after(DEBOUNCE);
+    true
 }
 
 /// Leaves the current thread's files, still finishing their writes.
@@ -672,7 +953,7 @@ pub(super) fn pending_path(app: &App, path: &str) -> bool {
 }
 
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = viewers::poll(app);
+    let mut changed = viewers::poll(app) | resume_writes(app, tx);
     for (id, dir) in app.ui.panel.files.listings.clone() {
         let Some(reply) = app.src.net().and_then(|n| n.take_reply(id)) else { continue };
         let ui = &mut app.ui.panel.files;
@@ -685,6 +966,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 } else {
                     vec![]
                 };
+                ui.listing_failed.remove(&dir);
+                if v["truncated"] == true {
+                    ui.partial.insert(dir.clone());
+                } else {
+                    ui.partial.remove(&dir);
+                }
                 ui.dirs.insert(dir, entries);
                 ui.expanded.extend(more.iter().cloned());
                 let unloaded: Vec<String> = more.into_iter().filter(|d| !ui.dirs.contains_key(d)).collect();
@@ -692,7 +979,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                     load(app, dir);
                 }
             }
-            Err(e) => ui.error = Some(e.to_string()),
+            Err(e) => {
+                ui.listing_failed.insert(dir, e.to_string());
+                ui.error = Some(e.to_string());
+            }
         }
         changed = true;
     }
@@ -742,6 +1032,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     let mut load_full = None;
+    let mut folder = None;
     let is_thread = matches!(app.frame_route(), crate::Route::Thread(_));
     let ui = &mut app.ui.panel.files;
     if let Some(id) = ui.reading
@@ -750,6 +1041,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         ui.reading = None;
         match reply {
             Ok(v) => {
+                ui.folder = false;
                 ui.byte_length = v["byteLength"].as_u64().unwrap_or(0);
                 show(ui, data::s(&v, "contents").into(), v["truncated"] == true);
                 if ui.truncated && is_thread {
@@ -765,6 +1057,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             Err(e) if failure(&e)["failure"] == "binary_file" => ui.binary = true,
+            Err(e) if failure(&e)["failure"] == "path_not_file" => folder = Some(ui.selected.clone()),
             Err(e) => ui.read_failure = Some(read_failure(&e, &ui.cwd)),
         }
         changed = true;
@@ -847,6 +1140,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if let Some((mode, cwd, path)) = load_full {
         app.ui.panel.files.viewer = Viewer::start(app, mode, &cwd, &path);
     }
+    if let Some(path) = folder {
+        open_folder(app, path);
+    }
     let ui = &app.ui.panel.files;
     if ui.reveal && ui.reading.is_none() && super::files_showing(app)
         && !ui.viewer.as_ref().is_some_and(Viewer::reveals_after_layout)
@@ -858,6 +1154,14 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             tx.scroll_center("file-line");
         }
         app.ui.panel.files.reveal = false;
+        changed = true;
+    }
+    let ui = &app.ui.panel.files;
+    let parent = ui.selected.rsplit_once('/').map_or("", |(p, _)| p);
+    if ui.reveal_row && !ui.selected.is_empty() && ui.dirs.contains_key(parent) && super::files_showing(app) {
+        tx.scroll_center(format!("files-row-{}", ui.selected));
+        tx.scroll_into_view(format!("files-crumb-{}", ui.selected));
+        app.ui.panel.files.reveal_row = false;
         changed = true;
     }
     for i in next.into_iter().rev() {
@@ -1116,7 +1420,7 @@ fn wrapped_gutter(ui: &Ui, font: TextStyle, cell: f32, width: f32) -> String {
 /// while neither is drawn (a truncated file shows as plain text).
 pub(super) fn field_focused(app: &App) -> Option<bool> {
     let ui = &app.ui.panel.files;
-    if ui.selected.is_empty() {
+    if ui.selected.is_empty() || ui.folder {
         Some(ui.query.focused)
     } else {
         (!ui.truncated).then_some(ui.editor.focused)
@@ -1124,50 +1428,127 @@ pub(super) fn field_focused(app: &App) -> Option<bool> {
 }
 pub(super) fn focus_field(app: &mut App, on: bool) {
     let ui = &mut app.ui.panel.files;
-    let search = ui.selected.is_empty();
+    let search = ui.selected.is_empty() || ui.folder;
     ui.query.focused = on && search;
     ui.editor.focused = on && !search && !ui.truncated;
 }
 
-fn header(ui: &Ui, wrap: bool, t: &T) -> El {
+/// The breadcrumb bar: the path, then the open file's actions and the explorer toggle.
+fn subheader(app: &App, path: &str, wrap: bool, t: &T) -> El {
+    let ui = &app.ui.panel.files;
+    let button = |label: &str, glyph: &'static rune::Icon| kit::Button::new(label).icon(glyph).variant("ghost-muted").size("icon-xs");
+    let mut header = row().h(40.).px(8.).gap(4.).center_y().w_full().child(crumbs_view(app, path, t));
+    if ui.selected.is_empty() || ui.folder {
+        return header;
+    }
+    let kind = fp::kind(&ui.selected);
+    let text_shown = ui.reading.is_none() && !ui.binary && ui.read_failure.is_none() && kind.reads_text();
+    let rendered = rendered_on(ui);
+    if (text_shown || kind == Kind::Html) && let Some(mode) = kind.rendered_mode() {
+        let label = fp::toggle_label(mode, rendered);
+        header = header.child(button(label, if rendered { &icons::CODE } else { &icons::EYE }).on_press(toggle_rendered).build(t).help(label));
+    }
+    if text_shown && kind != Kind::Notebook && !(rendered && kind.rendered_mode().is_some()) {
+        let label = if wrap { "Disable word wrap" } else { "Enable word wrap" };
+        header = header.child(
+            button(label, &icons::TEXT_WRAP)
+                .on_press(move |s: &mut App| s.ui.panel.files.wrap = Some(!wrap))
+                .build(t)
+                .help(label),
+        );
+    }
+    if kind.opens_in_browser() {
+        let label = "Open file in preview browser";
+        let path = ui.selected.clone();
+        header = header.child(button(label, &icons::GLOBE).on_press(move |s: &mut App| super::preview::open_file(s, &path)).build(t).help(label));
+    }
+    if text_shown && ui.viewer.is_none() {
+        let copied = ui.copied.is_some_and(|at| at.elapsed() < COPIED_FOR);
+        let (label, glyph) = if copied { ("Copied", &icons::CHECK) } else { ("Copy contents", &icons::COPY) };
+        header = header.child(button(label, glyph).build(t).on_press_tx(copy_contents).help(label));
+    }
+    let preparing = matches!(ui.asset, Some((_, AssetUse::Save(_))));
+    let label = if preparing { "Preparing file\u{2026}" } else { "Save file" };
+    header = header.child(button(label, &icons::DOWNLOAD).build(t).on_press_tx(save_as).help(label));
+    if !host_path(&ui.selected) {
+        let open = explorer_open(app);
+        let label = if open { "Hide file explorer" } else { "Show file explorer" };
+        header = header.child(crate::panel::diff::toggle(t, "files-explorer-toggle", label, &icons::FOLDER_TREE, open, move |s: &mut App| {
+            s.client_settings.values.insert(EXPLORER_OPEN_KEY.into(), json!(!open));
+            s.client_settings.save();
+        }));
+    }
+    header
+}
+
+/// `FileBreadcrumbs`: each folder navigates, each chevron lists its folder; a host path's crumbs
+/// only label.
+fn crumbs_view(app: &App, path: &str, t: &T) -> El {
+    let ui = &app.ui.panel.files;
+    let project = project_name(app);
+    let host = host_path(path);
+    let list = crumbs(&project, &crumb_trail(ui, path));
+    let here = crumb_path_of(path);
+    let current = list.iter().position(|c| c.path == here);
+    let muted = t.c.muted_foreground;
+    let mut strip = row().key("files-crumbs").h_full().grow(1.).min_w(0.).center_y().scroll_x().scroll_edge_fade(16.).role("navigation").label("File path");
+    for (i, crumb) in list.iter().enumerate() {
+        let tip = if crumb.path.is_empty() { project.clone() } else { crumb.path.clone() };
+        let label = text(crumb.label.clone()).font(theme::TEXT_XS).single_line().truncate().max_w(160.);
+        let item = row().key(format!("files-crumb-{}", crumb.path)).h(20.).px(2.).radius(4.).center_y().help(tip);
+        let item = if Some(i) == current {
+            item.child(label.font(theme::XS_MEDIUM).color(t.c.foreground))
+        } else if host {
+            item.child(label.color(muted))
+        } else {
+            let to = crumb.path.clone();
+            let descendant = current.is_some_and(|c| i > c);
+            item.cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2., -2., t.c.ring)
+                .role("button")
+                .label(crumb.label.clone())
+                .hover(t.c.accent)
+                .child(label.color(if descendant { muted.alpha_mul(0.7) } else { muted }))
+                .on_press(move |s: &mut App| navigate_folder(s, to.clone()))
+        };
+        strip = strip.child(item);
+        if i + 1 == list.len() {
+            continue;
+        }
+        let chevron = icon(&icons::CHEVRON_RIGHT, 14.).size(14., 14.).color(muted.alpha_mul(0.6));
+        if host {
+            strip = strip.child(chevron.mx(4.));
+            continue;
+        }
+        let root = crumb.path.clone();
+        let open = ui.crumb_menu.as_ref().is_some_and(|(r, _)| *r == crumb.path);
+        strip = strip.child(
+            row()
+                .key(format!("files-crumb-menu-{}", crumb.path))
+                .size(16., 20.)
+                .mx(2.)
+                .radius(4.)
+                .center()
+                .cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .focus_ring(2., -2., t.c.ring)
+                .role("button")
+                .label(format!("Browse {}", crumb.label))
+                .expanded(open)
+                .fill(if open { t.c.accent } else { rune::Color::TRANSPARENT })
+                .hover(t.c.accent)
+                .child(chevron)
+                .on_press(move |s: &mut App| open_crumb_menu(s, root.clone())),
+        );
+    }
+    strip
+}
+
+/// `FileBrowserPanel`'s bar: refresh, search, and expand or collapse every folder.
+fn explorer_header(ui: &Ui, t: &T) -> El {
     let button = |label: &str, glyph: &'static rune::Icon| kit::Button::new(label).icon(glyph).variant("ghost-muted").size("icon-xs");
     let reload = button("Refresh workspace files", &icons::REFRESH_CW).on_press(refresh).build(t).help("Refresh files");
-    let header = row().h(40.).px(8.).gap(4.).center_y();
-    if !ui.selected.is_empty() {
-        let kind = fp::kind(&ui.selected);
-        let mut header = header
-            .child(button("Back to files", &icons::ARROW_LEFT).on_press(|s: &mut App| super::activate(s, super::Surface::Files)).build(t).help("Back to files"))
-            .child(text(&ui.selected).font(theme::TEXT_XS).color(t.c.contrast_foreground).single_line().truncate_middle().grow(1.).shrink().min_w(0.));
-        let text_shown = ui.reading.is_none() && !ui.binary && ui.read_failure.is_none() && kind.reads_text();
-        let rendered = rendered_on(ui);
-        if (text_shown || kind == Kind::Html) && let Some(mode) = kind.rendered_mode() {
-            let label = fp::toggle_label(mode, rendered);
-            header = header.child(button(label, if rendered { &icons::CODE } else { &icons::EYE }).on_press(toggle_rendered).build(t).help(label));
-        }
-        if text_shown && kind != Kind::Notebook && !(rendered && kind.rendered_mode().is_some()) {
-            let label = if wrap { "Disable word wrap" } else { "Enable word wrap" };
-            header = header.child(
-                button(label, &icons::TEXT_WRAP)
-                    .on_press(move |s: &mut App| s.ui.panel.files.wrap = Some(!wrap))
-                    .build(t)
-                    .help(label),
-            );
-        }
-        if kind.opens_in_browser() {
-            let label = "Open file in preview browser";
-            let path = ui.selected.clone();
-            header = header.child(button(label, &icons::GLOBE).on_press(move |s: &mut App| super::preview::open_file(s, &path)).build(t).help(label));
-        }
-        if text_shown && ui.viewer.is_none() {
-            let copied = ui.copied.is_some_and(|at| at.elapsed() < COPIED_FOR);
-            let (label, glyph) = if copied { ("Copied", &icons::CHECK) } else { ("Copy contents", &icons::COPY) };
-            header = header.child(button(label, glyph).build(t).on_press_tx(copy_contents).help(label));
-        }
-        let preparing = matches!(ui.asset, Some((_, AssetUse::Save(_))));
-        let label = if preparing { "Preparing file\u{2026}" } else { "Save file" };
-        header = header.child(button(label, &icons::DOWNLOAD).build(t).on_press_tx(save_as).help(label));
-        return header.child(reload);
-    }
     let search = text_input(&ui.query, theme::TEXT_SM)
         .key("files-search")
         .on_secondary_press(crate::desktop::text_menu("files-search"))
@@ -1192,7 +1573,7 @@ fn header(ui: &Ui, wrap: bool, t: &T) -> El {
             search_changed(s, tx);
             true
         });
-    let mut header = header.child(reload).child(search);
+    let mut header = row().h(40.).px(8.).gap(4.).center_y().w_full().child(reload).child(search);
     let known = known_dirs(&ui.dirs);
     if !known.is_empty() {
         let all_open = ui.expand_all || known.iter().all(|d| ui.expanded.contains(d));
@@ -1200,6 +1581,64 @@ fn header(ui: &Ui, wrap: bool, t: &T) -> El {
         header = header.child(button(label, glyph).on_press(toggle_all).build(t).help(label));
     }
     header
+}
+
+/// `FileExplorerPane` with `FileBrowserPanel`: the bar, then the tree or why it could not list.
+fn explorer(ui: &Ui, t: &T) -> El {
+    let body = match &ui.error {
+        Some(error) => scroll(
+            row()
+                .w_full()
+                .padding(16.)
+                .cursor(rune::Cursor::Pointer)
+                .role("button")
+                .on_press(|s: &mut App| {
+                    s.ui.panel.files.error = None;
+                    refresh(s);
+                })
+                .child(text(format!("{error} Click to retry.")).font(theme::TEXT_XS).color(t.c.destructive).wrap().grow(1.)),
+        ),
+        None => tree(ui, t),
+    };
+    col().grow(1.).min_h(0.).min_w(0.).role("region").label("File explorer")
+        .child(explorer_header(ui, t))
+        .child(el().h(1.).w_full().fill(t.c.border.alpha_mul(0.6)))
+        .child(body)
+}
+
+/// The explorer's left edge, so moving left widens it; the width is saved once the drag ends.
+fn explorer_handle(t: &T) -> El {
+    el().key("files-explorer-resize")
+        .w(1.)
+        .self_stretch()
+        .fill(t.c.border.alpha_mul(0.6))
+        .cursor(rune::Cursor::ResizeColumn)
+        .role("separator")
+        .label("Resize file explorer")
+        .focusable(true)
+        .on_key(|s: &mut App, e: &KeyEvent, _: &mut Tx| {
+            if e.mods.alt || e.mods.ctrl || e.mods.cmd || e.mods.logo {
+                return false;
+            }
+            let Some(w) = explorer_step(&e.key, explorer_shown_width(s), s.ui.panel.width) else { return false };
+            save_explorer_width(s, w);
+            true
+        })
+        .on_drag(|s: &mut App, d: &mut rune::Drag, _: &mut Tx| {
+            if d.cancelled() {
+                s.ui.panel.files.explorer_drag = None;
+                return;
+            }
+            match d.phase {
+                rune::Phase::Down => d.data = explorer_shown_width(s),
+                rune::Phase::Move => s.ui.panel.files.explorer_drag = Some(explorer_width(d.data - d.dx, s.ui.panel.width)),
+                rune::Phase::Up => {
+                    if let Some(w) = s.ui.panel.files.explorer_drag.take() {
+                        save_explorer_width(s, w);
+                    }
+                }
+            }
+        })
 }
 
 fn tree(ui: &Ui, t: &T) -> El {
@@ -1225,7 +1664,7 @@ fn tree(ui: &Ui, t: &T) -> El {
         list = list.child(status("No matching files."));
     }
     for r in visible {
-        let selected = !r.dir && r.path == ui.selected;
+        let selected = r.path == ui.selected;
         let glyph = match (r.dir, r.open) {
             (true, true) => icon(&icons::FOLDER_OPEN, 14.).size(14., 14.).color(t.c.muted_foreground),
             (true, false) => icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground),
@@ -1278,6 +1717,7 @@ fn tree(ui: &Ui, t: &T) -> El {
 /// A row's right-click menu: Copy mention, Add to chat.
 pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
     viewers::overlays(app, t, out);
+    crumb_menu(app, t, out);
     let Some((path, (x, y))) = app.ui.panel.files.menu.clone() else {
         return;
     };
@@ -1307,39 +1747,17 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
 /// `editor_width` is the "file-editor" field's width on the last frame.
 pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<[f32; 2]>) -> El {
     let ui = &app.ui.panel.files;
-    let wrap = wrap_on(app);
-    let header = header(ui, wrap, t);
     let access = crate::chat::details::access(app, "filesystem:read");
-    let content = if access != crate::chat::details::Access::Granted {
+    if access != crate::chat::details::Access::Granted {
         let message = if access == crate::chat::details::Access::Pending { "Checking file access..." } else { "This connection cannot read host files." };
-        col().grow(1.).min_h(0.).child(text(message).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().padding(16.))
-    } else if let Some(error) = &ui.error {
-        scroll(
-            row()
-                .w_full()
-                .padding(16.)
-                .cursor(rune::Cursor::Pointer)
-                .role("button")
-                .on_press(|s: &mut App| {
-                    s.ui.panel.files.error = None;
-                    refresh(s);
-                })
-                .child(text(format!("{error} Click to retry.")).font(theme::TEXT_XS).color(t.c.destructive).wrap().grow(1.)),
-        )
-    } else if let Some(failure) = &ui.read_failure {
-        read_failure_view(failure, t)
-    } else if let Some(image) = &ui.image {
-        image_view(image, image_viewport, t)
-    } else if !ui.selected.is_empty() {
-        file_body(app, ui, wrap, editor_width, t)
-    } else {
-        tree(ui, t)
-    };
-    let mut surface = col()
-        .grow(1.)
-        .min_h(0.)
-        .child(header)
-        .child(el().h(1.).w_full().fill(t.c.border));
+        return col().grow(1.).min_h(0.).child(text(message).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().padding(16.));
+    }
+    let wrap = wrap_on(app);
+    let file = !ui.selected.is_empty() && !ui.folder;
+    let mut surface = col().grow(1.).min_h(0.);
+    if let Some(path) = crumb_path(ui) {
+        surface = surface.child(subheader(app, &path, wrap, t)).child(el().h(1.).w_full().fill(t.c.border.alpha_mul(0.6)));
+    }
     if let Some(error) = &ui.save_error {
         surface = surface.child(
             row()
@@ -1357,12 +1775,15 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
         );
         surface = surface.child(el().h(1.).w_full().fill(t.c.warning.alpha_mul(0.2)));
     }
-    if !ui.selected.is_empty() && access == crate::chat::details::Access::Granted
+    if !ui.selected.is_empty() && !host_path(&ui.selected)
         && crate::chat::details::access(app, "filesystem:write") == crate::chat::details::Access::Denied
     {
         surface = surface
             .child(row().w_full().px(12.).py(6.).child(text("Read-only connection. Unsaved edits are kept until write access returns.").font(theme::TEXT_2XS).color(t.c.muted_foreground).wrap().grow(1.)))
             .child(el().h(1.).w_full().fill(t.c.border));
+    }
+    if !file {
+        return surface.child(explorer(ui, t));
     }
     if ui.truncated && ui.image.is_none() && !ui.binary && ui.viewer.is_none() {
         let notice = format!("Preview limited to the first 1 MB of a {} byte file.", grouped(ui.byte_length));
@@ -1370,7 +1791,111 @@ pub fn view(app: &App, t: &T, editor_width: Option<f32>, image_viewport: Option<
             .child(row().w_full().px(12.).py(6.).fill(t.c.warning_surface).child(text(notice).font(theme::TEXT_2XS).color(t.c.warning_foreground).wrap().grow(1.)))
             .child(el().h(1.).w_full().fill(t.c.warning.alpha_mul(0.2)));
     }
-    surface.child(content)
+    let content = if let Some(failure) = &ui.read_failure {
+        read_failure_view(failure, t)
+    } else if let Some(image) = &ui.image {
+        image_view(image, image_viewport, t)
+    } else {
+        file_body(app, ui, wrap, editor_width, t)
+    };
+    let mut body = row().grow(1.).min_h(0.).w_full().items_stretch().child(col().grow(1.).min_w(0.).min_h(0.).child(content));
+    if explorer_open(app) && !host_path(&ui.selected) {
+        body = body
+            .child(explorer_handle(t))
+            .child(col().w(explorer_shown_width(app)).min_h(0.).self_stretch().child(explorer(ui, t)));
+    }
+    surface.child(body)
+}
+
+/// The widest row's label, the icon and indicator beside it and the menu's padding, at least 200.
+fn crumb_menu_width(labels: &[String]) -> f32 {
+    let widest = labels.iter().map(|label| rune::text::measure(label, &[], theme::TEXT_SM, None).0.ceil()).fold(0., f32::max);
+    (widest + 76.).clamp(200., 480.)
+}
+
+/// `BreadcrumbMenuContent`: the crumb's folder, browsable down and back up to it.
+fn crumb_menu(app: &App, t: &T, out: &mut Vec<El>) {
+    use kit::{MenuEntry, MenuItem};
+    let ui = &app.ui.panel.files;
+    let Some((root, dir)) = ui.crumb_menu.clone() else { return };
+    let back = crumb_back(&root, &dir);
+    let left = back.clone();
+    let go_back = move |s: &mut App, e: &KeyEvent, _: &mut Tx| {
+        let Some(parent) = left.clone().filter(|_| e.key == Key::Left) else { return false };
+        crumb_menu_dir(s, parent);
+        true
+    };
+    let item = |item: MenuItem| MenuEntry::item(item.on_key(go_back.clone()));
+    let mut entries = vec![];
+    // Web's menu sizes to its rows; each label goes here as it is added.
+    let mut labels: Vec<String> = vec![];
+    if let Some(parent) = back {
+        let label = if parent.is_empty() { project_name(app) } else { name(&parent).to_owned() };
+        labels.push(format!("Back to {label}"));
+        entries.push(item(MenuItem::new(format!("Back to {label}")).icon(&icons::ARROW_LEFT).on_select(move |s: &mut App| crumb_menu_dir(s, parent.clone()))));
+        entries.push(MenuEntry::Separator);
+    }
+    let data = ui.dirs.get(&dir);
+    let failed = ui.listing_failed.contains_key(&dir);
+    let loading = ui.listings.iter().any(|(_, d)| *d == dir);
+    let partial = ui.partial.contains(&dir);
+    let retry = |label: &str| {
+        let dir = dir.clone();
+        item(MenuItem::new(label).icon(&icons::REFRESH_CW).on_select(move |s: &mut App| load(s, dir.clone())))
+    };
+    let note = |label: &str| item(MenuItem::new(label).disabled(true));
+    let state = match data {
+        None if loading => Some("Loading folder\u{2026}"),
+        None if failed => Some("Retry loading folder"),
+        None if !partial => Some("This folder is no longer available."),
+        _ => None,
+    };
+    labels.extend(state.map(str::to_owned));
+    match data {
+        None if loading => entries.push(item(MenuItem::new("Loading folder\u{2026}").leading(kit::Spinner::new().size("sm").tone("muted").build(&kit::theme(t))).disabled(true))),
+        None if failed => entries.push(retry("Retry loading folder")),
+        None if !partial => entries.push(note("This folder is no longer available.")),
+        _ => {
+            let children = crumb_children(data.map_or(&[][..], Vec::as_slice), &dir);
+            if children.is_empty() {
+                let label = if partial { "No entries from this folder are available in the partial workspace index." } else { "This folder is empty." };
+                labels.push(label.to_owned());
+                entries.push(note(label));
+            }
+            labels.extend(children.iter().map(|c| c.label.clone()));
+            for child in children {
+                let glyph = if child.dir { icon(&icons::FOLDER, 14.).size(14., 14.).color(t.c.muted_foreground) } else { crate::panel::diff::file_icon(&child.path, 14., t.dark) };
+                let path = child.path.clone();
+                let entry = MenuItem::new(child.label.clone()).leading(glyph);
+                entries.push(item(if child.dir {
+                    entry.trailing(icon(&icons::CHEVRON_RIGHT, 14.).size(14., 14.).color(t.c.muted_foreground)).on_select(move |s: &mut App| crumb_menu_dir(s, path.clone()))
+                } else {
+                    entry.radio(child.path == ui.selected).on_select(move |s: &mut App| {
+                        s.ui.panel.files.crumb_menu = None;
+                        super::open_file(s, path.clone());
+                    })
+                }));
+            }
+        }
+    }
+    if failed && data.is_some() {
+        labels.push("Refresh failed. Retry".to_owned());
+        entries.push(MenuEntry::Separator);
+        entries.push(retry("Refresh failed. Retry"));
+    }
+    if partial {
+        labels.push("Some workspace entries are not shown.".to_owned());
+        entries.push(MenuEntry::Separator);
+        entries.push(note("Some workspace entries are not shown."));
+    }
+    kit::Menu::new("files-crumb")
+        .anchor(format!("files-crumb-menu-{root}"))
+        .placement(kit::Placement::BottomStart)
+        .min_width(crumb_menu_width(&labels))
+        .entries(entries)
+        .open(true)
+        .on_close(|s: &mut App| s.ui.panel.files.crumb_menu = None)
+        .overlay(&kit::theme(t), out);
 }
 
 /// The open file: its rendered view, the editor, or "No preview" for what Rune can't draw.
@@ -1483,6 +2008,50 @@ pub fn edit_fixture(app: &mut App, edit: Option<&str>, error: bool) {
     }
 }
 
+/// Breadcrumb and explorer scenes over the edit fixture, with `src` listed and open: `case` picks
+/// the folder tab, a crumb menu's state, or the explorer hidden.
+pub fn crumbs_fixture(app: &mut App, case: &str) {
+    edit_fixture(app, None, false);
+    let entries = json!([
+        {"path": "src/lib", "kind": "directory"},
+        {"path": "src/panel", "kind": "directory"},
+        {"path": "src/index.ts", "kind": "file"},
+        {"path": "src/terminals.ts", "kind": "file"},
+        {"path": "src/types.ts", "kind": "file"},
+        {"path": "src/types.test.ts", "kind": "file"}
+    ]);
+    let ui = &mut app.ui.panel.files;
+    ui.dirs.insert("src".into(), entries.as_array().cloned().unwrap_or_default());
+    ui.expanded.insert("src".into());
+    let menu = |root: &str, dir: &str| Some((root.to_owned(), dir.to_owned()));
+    match case {
+        "folder" => {
+            ui.trails.insert("src".into(), ui.selected.clone());
+            ui.selected = "src".into();
+            ui.folder = true;
+        }
+        "menu" => ui.crumb_menu = menu("src", "src"),
+        "menu-loading" => {
+            ui.listings.push((0, "src/panel".into()));
+            ui.crumb_menu = menu("src", "src/panel");
+        }
+        "menu-retry" => {
+            ui.listing_failed.insert("src/lib".into(), "Network error".into());
+            ui.crumb_menu = menu("src", "src/lib");
+        }
+        "menu-gone" => ui.crumb_menu = menu("src", "src/old"),
+        "menu-partial" => {
+            ui.listing_failed.insert("src".into(), "Network error".into());
+            ui.partial.insert("src".into());
+            ui.crumb_menu = menu("src", "src");
+        }
+        "hidden" => {
+            app.client_settings.values.insert(EXPLORER_OPEN_KEY.into(), json!(false));
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1497,6 +2066,78 @@ mod tests {
         assert!(!read_only(&app));
         app.ui.panel.files.truncated = true;
         assert!(read_only(&app), "a truncated preview never edits");
+    }
+
+    #[test]
+    fn breadcrumbs_keep_their_trail_and_list_a_folder_like_the_web() {
+        let paths = |trail: &str| -> Vec<(String, String)> { crumbs("repo", trail).into_iter().map(|c| (c.label, c.path)).collect() };
+        let pair = |l: &str, p: &str| (l.to_owned(), p.to_owned());
+        assert_eq!(paths("src/panel/files.rs"), [pair("repo", ""), pair("src", "src"), pair("panel", "src/panel"), pair("files.rs", "src/panel/files.rs")]);
+        assert_eq!(paths("/home/me/a.txt"), [pair("home", "/home"), pair("me", "/home/me"), pair("a.txt", "/home/me/a.txt")], "a host path has no workspace crumb");
+        assert_eq!(paths("C:\\work\\a.ts")[0], pair("C:", "C:\\"), "a bare drive is its root");
+        assert_eq!(crumb_path_of("src/"), "src");
+        assert_eq!(retained_trail(Some("src/panel/files.rs"), "src"), "src/panel/files.rs", "moving up keeps the crumbs below");
+        assert_eq!(retained_trail(Some("src/panel/files.rs"), ""), "src/panel/files.rs");
+        assert_eq!(retained_trail(Some("src/panel/files.rs"), "docs"), "docs", "going elsewhere starts over");
+        assert_eq!(retained_trail(None, "src"), "src");
+
+        let entries = json!([{"path":"src/b10.rs","kind":"file"},{"path":"src/b9.rs","kind":"file"},{"path":"src/Lib","kind":"directory"},{"path":"src/lib/deep.rs","kind":"file"},{"path":"srcx","kind":"file"}]);
+        let children: Vec<(String, bool)> = crumb_children(entries.as_array().unwrap(), "src").into_iter().map(|c| (c.label, c.dir)).collect();
+        assert_eq!(children, [("Lib".to_owned(), true), ("b9.rs".to_owned(), false), ("b10.rs".to_owned(), false)], "folders first, numbers in order");
+        assert_eq!(crumb_back("src", "src/panel"), Some("src".to_owned()));
+        assert_eq!(crumb_back("src", "src"), None, "a crumb's menu stops at its own folder");
+        assert_eq!(crumb_back("", "src"), Some(String::new()));
+    }
+
+    #[test]
+    fn a_crumb_opens_its_folder_beside_a_file_or_in_place_of_a_folder() {
+        let (files, a, b, c) = (Surface::Files, Surface::Tab(1), Surface::Tab(2), Surface::Tab(3));
+        assert_eq!(arrange(&[a, b], a, c, true), [a, c, b], "the file stays and its folder opens after it");
+        assert_eq!(arrange(&[a, b], a, c, false), [c, b], "a folder gives way");
+        assert_eq!(arrange(&[a, b], a, b, false), [b], "a target already open is shown where it is");
+        assert_eq!(arrange(&[files, a], a, c, false), [c], "a folder tab replaces the bare Files tab");
+        assert_eq!(arrange(&[a, b], a, files, false), [files, b], "the workspace crumb is the Files tab");
+    }
+
+    #[test]
+    fn the_explorer_resizes_within_web_bounds() {
+        assert_eq!((explorer_width(100., 1000.), explorer_width(900., 1000.), explorer_width(300., 500.)), (160., 560., 244.));
+        assert_eq!(explorer_width(300., 300.), 160., "never under its minimum");
+        let step = |key: Key| explorer_step(&key, 256., 1000.);
+        assert_eq!((step(Key::Left), step(Key::Right), step(Key::Home), step(Key::End)), (Some(272.), Some(240.), Some(160.), Some(560.)));
+        assert_eq!(step(Key::Up), None);
+    }
+
+    #[test]
+    fn drafts_wait_for_write_access_and_resume_when_it_returns() {
+        let session = |scopes: &[&str]| Some(Ok(json!({"authenticated": true, "scopes": scopes, "auth": {"serverUpdateScope": "environment:maintain"}})));
+        let mut app = App::new();
+        let tx = &mut Tx::default();
+        let ui = &mut app.ui.panel.files;
+        (ui.environment, ui.cwd, ui.selected) = (app.ui.env.active.clone(), "/repo".into(), "a.ts".into());
+        show(ui, "server".into(), false);
+        ui.editor.text = "draft".into();
+        let key = (app.ui.env.active.clone(), "/repo".to_owned(), "a.ts".to_owned());
+
+        crate::chat::details::set_session(&mut app, session(&["filesystem:read"]));
+        assert!(!resume_writes(&mut app, tx), "losing access resumes nothing");
+        flush(&mut app);
+        let ui = &app.ui.panel.files;
+        assert!(ui.writes.is_empty(), "no write goes out without filesystem:write");
+        assert_eq!(ui.unsaved.get(&key).map(String::as_str), Some("draft"));
+        assert!(pending(&app));
+
+        crate::chat::details::set_session(&mut app, session(&["filesystem:read", "filesystem:write"]));
+        assert!(resume_writes(&mut app, tx));
+        let ui = &app.ui.panel.files;
+        assert!(ui.unsaved.is_empty() && ui.due.is_some(), "the held draft goes back on the debounce");
+        assert_eq!((ui.editor.text.as_str(), ui.sent.as_str()), ("draft", "server"));
+        assert!(!resume_writes(&mut app, tx), "only the change resumes");
+
+        let ui = &mut app.ui.panel.files;
+        ui.environment = "elsewhere".into();
+        crate::chat::details::set_session(&mut app, session(&["filesystem:read"]));
+        assert!(can_write(&app, "elsewhere"), "another environment's scopes are not this session's");
     }
 
     #[test]

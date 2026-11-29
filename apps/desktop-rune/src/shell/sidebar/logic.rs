@@ -369,8 +369,10 @@ pub enum ChildRequest {
 /// `pendingSubagentRequestsByThread`, by [`thread_key`]: a live subagent's approval flags each
 /// parent up its subagent and side-chat chain, and a side chat's approval or question flags its
 /// parent. Provider-native subagents ask on their parent already, and coordinators answer their
-/// subagents' questions, so neither flags anything.
-pub fn child_requests(rows: &[(&str, &Value)]) -> HashMap<String, ChildRequest> {
+/// subagents' questions, so neither flags anything. A task another environment runs for a thread
+/// (`delegatedFrom`, whose server id `env_keys` maps to its key) flags that thread like a subagent,
+/// with what the task or anything under it asks.
+pub fn child_requests(rows: &[(&str, &Value)], env_keys: &HashMap<String, String>) -> HashMap<String, ChildRequest> {
     fn kind(v: &Value) -> Option<ChildRequest> {
         match v["pendingRuntimeRequest"]["kind"].as_str()? {
             "auth_refresh" => None,
@@ -384,37 +386,66 @@ pub fn child_requests(rows: &[(&str, &Value)]) -> HashMap<String, ChildRequest> 
             None => matches!(v["status"].as_str(), Some("preparing" | "starting" | "running" | "waiting")),
         }
     }
+    /// `subagentRequest`, for a thread already known to be a subagent or a delegated task.
+    fn own(v: &Value) -> Option<ChildRequest> {
+        let provider_native = v["lineage"]["relationshipToParent"] == "subagent" && v["creationSource"] == "provider";
+        if provider_native || !live(v) { None } else { kind(v) }
+    }
     let by_key: HashMap<String, &Value> = rows.iter().map(|(env, v)| (thread_key(env, v["id"].as_str().unwrap_or_default()), *v)).collect();
     let mut out: HashMap<String, ChildRequest> = HashMap::new();
-    let set = |out: &mut HashMap<String, ChildRequest>, key: String, request: ChildRequest| {
-        if out.get(&key) != Some(&ChildRequest::Approval) {
-            out.insert(key, request);
-        }
-    };
-    for (env, child) in rows {
-        let lineage = &child["lineage"];
-        let Some(parent) = lineage["parentThreadId"].as_str() else { continue };
-        if lineage["sideChat"] == true {
-            if let Some(request) = kind(child) {
-                set(&mut out, thread_key(env, parent), request);
-            }
-            continue;
-        }
-        let provider_native = child["creationSource"] == "provider";
-        if lineage["relationshipToParent"] != "subagent" || provider_native || !live(child) || kind(child) != Some(ChildRequest::Approval) {
-            continue;
-        }
-        let mut seen: HashSet<String> = HashSet::from([thread_key(env, child["id"].as_str().unwrap_or_default())]);
+    // Flags `parent` in `env` and each parent above it; whether any flag is new.
+    let flag = |out: &mut HashMap<String, ChildRequest>, env: &str, parent: &str, mut seen: HashSet<String>| {
+        let mut changed = false;
         let mut next = Some(thread_key(env, parent));
         while let Some(key) = next.take() {
             if !seen.insert(key.clone()) {
                 break;
             }
-            set(&mut out, key.clone(), ChildRequest::Approval);
+            if out.get(&key) != Some(&ChildRequest::Approval) {
+                out.insert(key.clone(), ChildRequest::Approval);
+                changed = true;
+            }
             let Some(up) = by_key.get(&key) else { break };
             let lineage = &up["lineage"];
             if lineage["relationshipToParent"] == "subagent" || lineage["sideChat"] == true {
                 next = lineage["parentThreadId"].as_str().map(|p| thread_key(env, p));
+            }
+        }
+        changed
+    };
+    for (env, child) in rows {
+        let lineage = &child["lineage"];
+        let Some(parent) = lineage["parentThreadId"].as_str() else { continue };
+        if lineage["sideChat"] == true {
+            let key = thread_key(env, parent);
+            if let Some(request) = kind(child)
+                && out.get(&key) != Some(&ChildRequest::Approval)
+            {
+                out.insert(key, request);
+            }
+            continue;
+        }
+        if lineage["relationshipToParent"] == "subagent" && own(child) == Some(ChildRequest::Approval) {
+            flag(&mut out, env, parent, HashSet::from([thread_key(env, child["id"].as_str().unwrap_or_default())]));
+        }
+    }
+    let mut tasks = vec![];
+    for (runs_in, task) in rows {
+        let from = &task["delegatedFrom"];
+        if let (Some(home), Some(parent)) = (from["environmentId"].as_str().and_then(|id| env_keys.get(id)), from["threadId"].as_str())
+            && home != runs_in
+        {
+            tasks.push((home.as_str(), thread_key(runs_in, task["id"].as_str().unwrap_or_default()), own(task), parent));
+        }
+    }
+    // Each pass settles one more hop, so environments delegating to each other settle too.
+    let mut changed = !tasks.is_empty();
+    while changed {
+        changed = false;
+        for (home, key, own, parent) in &tasks {
+            let request = if *own == Some(ChildRequest::Approval) { *own } else { out.get(key).copied().or(*own) };
+            if request == Some(ChildRequest::Approval) {
+                changed |= flag(&mut out, home, parent, HashSet::new());
             }
         }
     }
@@ -1455,7 +1486,7 @@ mod tests {
             json!({"id": "auth", "pendingRuntimeRequest": {"kind": "auth_refresh"}, "lineage": {"parentThreadId": "other", "sideChat": true}}),
         ];
         let pairs: Vec<(&str, &Value)> = rows.iter().map(|v| ("env", v)).collect();
-        let requests = child_requests(&pairs);
+        let requests = child_requests(&pairs, &HashMap::new());
         let key = |id: &str| thread_key("env", id);
         assert_eq!(requests.get(&key("mid")), Some(&ChildRequest::Approval));
         assert_eq!(requests.get(&key("top")), Some(&ChildRequest::Approval), "the approval climbs the subagent chain");
@@ -1464,6 +1495,26 @@ mod tests {
         assert_eq!(requests.get(&key("other")), None);
         let parent = Thread::from_shell(&rows[0]).with_child_request(requests.get(&key("top")).copied());
         assert_eq!(status(&parent), Status::Approval);
+
+        let from = |id: &str, thread: &str| json!({"environmentId": id, "threadId": thread, "title": "t"});
+        let home = [
+            json!({"id": "boss", "lineage": {"parentThreadId": null}}),
+            json!({"id": "lead", "status": "running", "lineage": {"parentThreadId": "boss", "relationshipToParent": "subagent"}}),
+        ];
+        let away = [
+            json!({"id": "task", "status": "running", "delegatedFrom": from("srv-home", "lead"), "lineage": {"parentThreadId": null}}),
+            json!({"id": "worker", "status": "running", "pendingRuntimeRequest": {"kind": "command"}, "lineage": {"parentThreadId": "task", "relationshipToParent": "subagent"}}),
+            json!({"id": "quiz", "status": "running", "pendingRuntimeRequest": {"kind": "user_input"}, "delegatedFrom": from("srv-home", "boss"), "lineage": {"parentThreadId": null}}),
+            json!({"id": "local", "status": "running", "pendingRuntimeRequest": {"kind": "command"}, "delegatedFrom": from("srv-away", "task"), "lineage": {"parentThreadId": null}}),
+        ];
+        let pairs: Vec<(&str, &Value)> = home.iter().map(|v| ("home", v)).chain(away.iter().map(|v| ("away", v))).collect();
+        let envs = HashMap::from([("srv-home".to_owned(), "home".to_owned()), ("srv-away".to_owned(), "away".to_owned())]);
+        let requests = child_requests(&pairs, &envs);
+        assert_eq!(requests.get(&thread_key("away", "task")), Some(&ChildRequest::Approval), "the task's own subagent flags it");
+        assert_eq!(requests.get(&thread_key("home", "lead")), Some(&ChildRequest::Approval), "and the request crosses to the thread that delegated it");
+        assert_eq!(requests.get(&thread_key("home", "boss")), Some(&ChildRequest::Approval), "then climbs that thread's own subagent chain");
+        assert_eq!(requests.len(), 3, "a delegated question and a same-environment delegation flag nothing");
+        assert!(child_requests(&pairs, &HashMap::new()).get(&thread_key("home", "lead")).is_none(), "an unknown environment flags nothing");
     }
     use serde_json::json;
 

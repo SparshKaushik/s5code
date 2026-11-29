@@ -91,6 +91,8 @@ struct Watched {
     gate: Gate,
     previous: HashMap<String, Observation>,
     revision: Option<u64>,
+    /// The hidden-child requests the last observation saw.
+    flags: Vec<(String, logic::ChildRequest)>,
 }
 
 #[derive(Default)]
@@ -238,20 +240,30 @@ fn observe(s: &mut App) -> bool {
     let changed = close_hidden(s, &hidden, live.as_ref());
     let keys = crate::env::keys(s);
     s.ui.notify.watched.retain(|k, _| keys.contains(k));
+    // The focused environment also holds the other environments' copied rows; those are theirs.
+    let own = |r: &&serde_json::Value| r.get(crate::env::TAG).is_none();
+    let requests = {
+        let rows: Vec<(&str, &serde_json::Value)> = keys
+            .iter()
+            .filter_map(|key| crate::env::source(s, key).map(|src| (key, src.state())))
+            .flat_map(|(key, st)| st.threads.iter().filter(own).map(move |r| (key.as_str(), r)))
+            .collect();
+        logic::child_requests(&rows, &crate::shell::sidebar::env_keys(s))
+    };
     let mut presented = vec![];
     for key in keys {
         let mut watched = s.ui.notify.watched.remove(&key).unwrap_or_default();
+        // A task delegated elsewhere can flag a thread here without this shell changing.
+        let mut flags: Vec<(String, logic::ChildRequest)> = requests.iter().filter(|(k, _)| k.starts_with(&logic::thread_key(&key, ""))).map(|(k, v)| (k.clone(), *v)).collect();
+        flags.sort_by(|a, b| a.0.cmp(&b.0));
         // A reconnecting shell keeps its last observations, as the web's `reconnecting` entry does.
         if let Some(st) = crate::env::source(s, &key).map(|src| src.state())
             && st.shell_ready
-            && watched.revision != Some(st.shell_revision)
+            && (watched.revision != Some(st.shell_revision) || watched.flags != flags)
         {
             watched.revision = Some(st.shell_revision);
+            watched.flags = flags;
             let mut next = HashMap::new();
-            // The focused environment also holds the other environments' copied rows; those are theirs.
-            let own = |r: &&serde_json::Value| r.get(crate::env::TAG).is_none();
-            let rows: Vec<(&str, &serde_json::Value)> = st.threads.iter().filter(own).map(|r| (key.as_str(), r)).collect();
-            let requests = logic::child_requests(&rows);
             for row in st.threads.iter().chain(st.archived.iter()).filter(own) {
                 let child = requests.get(&logic::thread_key(&key, crate::data::s(row, "id"))).copied();
                 let (thread, status, observation) = observe_row(row, child);

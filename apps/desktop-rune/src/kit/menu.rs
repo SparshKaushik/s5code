@@ -167,6 +167,10 @@ impl MenuItem {
         self.acts.transform(f);
         self
     }
+    /// Keys the row handles first, such as a folder menu's Left to go up a folder.
+    pub fn on_key<S: 'static>(self, f: impl Fn(&mut S, &rune::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        self.transform(Box::new(move |e| e.on_key(f)))
+    }
     /// Menu bar commands still act on the field or selection below the bar.
     pub(crate) fn preserve_editor_focus(self) -> Self {
         self.transform(Box::new(|row| row.focusable(false).preserve_focus_on_press(true).keeps_text_selection()))
