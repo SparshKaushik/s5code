@@ -127,6 +127,72 @@ struct Stream {
     grab: Option<Grab>,
     /// The phone the 3D view draws (the device's model, else the procedural phone) and what it was made for.
     phone: Option<(String, Arc<model::Model>)>,
+    /// serve-sim's video feeds, once the media ticket arrives.
+    video: Option<IosVideo>,
+}
+
+/// serve-sim's iOS video (web `readIosVideo` and `startDuoVideo`): the helper URL's parts and the
+/// feeds running, stopped together when they're replaced or the stream goes.
+struct IosVideo {
+    base: String,
+    host: String,
+    device: String,
+    ticket: String,
+    fallback: bool,
+    feeds: Vec<Option<u32>>,
+    /// The display the elected Duo feed opened on, once a Duo readout arrives.
+    elected: Option<u32>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for IosVideo {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+const NO_PANEL_FEEDS: &str = "This Device Hub does not provide fixed Duo display feeds.";
+
+/// Starts `feeds` (None the main feed, else a fixed Duo display's), replacing those running.
+fn start_video(video: &mut IosVideo, feeds: Vec<Option<u32>>, stream: (&Pixels, &Arc<Mutex<Shared>>, Option<&Arc<Mutex<input::State>>>), wake: Option<rune::Waker>) {
+    video.stop.store(true, Ordering::Relaxed);
+    video.stop = Arc::default();
+    for &feed in &feeds {
+        let avcc = helper_url(&video.base, &video.device, &video.host, &video.ticket, feed, "avcc");
+        let mjpeg = helper_url(&video.base, &video.device, &video.host, &video.ticket, None, "mjpeg");
+        let fallback = video.fallback && feed.is_none();
+        let (pixels, shared, stop, state, wake) = (stream.0.clone(), stream.1.clone(), video.stop.clone(), stream.2.cloned(), wake.clone());
+        std::thread::spawn(move || {
+            let wake = move || {
+                if let Some(wake) = &wake {
+                    wake();
+                }
+            };
+            // A fixed display's feed paints only while that display shows; the other one can
+            // emit its shutdown black frame.
+            let present = || {
+                feed.is_none_or(|id| state.as_ref().is_none_or(|state| state.lock().unwrap_or_else(|e| e.into_inner()).screen.as_ref().and_then(|s| s.screen_id) == Some(id)))
+            };
+            if fallback {
+                video::prime(&mjpeg);
+            }
+            let failed = match video::read_avcc(&avcc, &pixels, &shared, &stop, &wake, &present) {
+                Ok(()) => None,
+                Err(video::Failure::Decoder(_)) if fallback => read_stream(&mjpeg, &pixels, &shared, &stop, &wake).err().map(str::to_owned),
+                Err(video::Failure::Decoder(e)) => Some(e),
+                Err(video::Failure::WebRtc) => Some(WEBRTC.to_owned()),
+                Err(video::Failure::Missing) if feed.is_some() => Some(NO_PANEL_FEEDS.to_owned()),
+                Err(video::Failure::Missing | video::Failure::Stream) => Some(STREAM_FAILED.to_owned()),
+            };
+            if let Some(failed) = failed
+                && !stop.load(Ordering::Relaxed)
+            {
+                shared.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed);
+                wake();
+            }
+        });
+    }
+    video.feeds = feeds;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -203,11 +269,12 @@ fn encode(value: &str) -> String {
 }
 
 /// serve-sim's `stream.<ext>` behind the server's device-hub proxy, with the media ticket and host.
-fn helper_url(base: &str, device: &str, host: &str, ticket: &str, ext: &str) -> String {
+fn helper_url(base: &str, device: &str, host: &str, ticket: &str, panel: Option<u32>, ext: &str) -> String {
     format!(
-        "{}/api/device-hub/vendor/serve-sim/helper/{}/stream.{ext}?wsTicket={}&hostId={}",
+        "{}/api/device-hub/vendor/serve-sim/helper/{}{}/stream.{ext}?wsTicket={}&hostId={}",
         base.trim_end_matches('/'),
         encode(device),
+        panel.map_or(String::new(), |id| format!("/panel/{id}")),
         encode(ticket),
         encode(host)
     )
@@ -391,6 +458,7 @@ fn sync_stream(app: &mut App, tx: &mut Tx) {
         wheel_until: None,
         grab: None,
         phone: None,
+        video: None,
     };
     let wake = app.ui.panel.waker.clone();
     let wake = move || {
@@ -455,6 +523,7 @@ fn fixture_stream(key: String, transport: Transport, android: bool, kind: String
         wheel_until: None,
         grab: None,
         phone: None,
+        video: None,
     }
 }
 
@@ -994,7 +1063,15 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
         if let Some(at) = stream.duo.activation_deadline(frame_time) {
             tx.wake_after(Duration::from_secs_f64(((at - frame_time) / 1000.).max(0.)));
         }
-        let error = stream.input.as_ref().and_then(|input| input.state.lock().unwrap_or_else(|e| e.into_inner()).duo.error.clone());
+        let (error, requested) = stream.input.as_ref().map_or((None, None), |input| {
+            let state = input.state.lock().unwrap_or_else(|e| e.into_inner());
+            let angle = state.duo.requested().filter(|c| c["control"] == "angle").and_then(|c| c["value"].as_f64()).map(|a| a as f32);
+            (state.duo.error.clone(), angle)
+        });
+        if let Some(holding) = stream.duo.preview(requested) {
+            let touching = matches!(stream.grab, Some(Grab::Touch(..)));
+            choosing(stream, |m, choose| m.hold(holding || touching, frame_time, choose));
+        }
         if stream.duo.control_error(error) {
             stream.duo.end_pinch();
             let active = duo_snaps(stream, false);
@@ -1234,36 +1311,32 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let ticket = reply.ok().and_then(|v| v["ticket"].as_str().map(str::to_owned));
         match (ticket, stream.key.split_once('\u{0}')) {
             (Some(ticket), Some((host, device))) => {
-                let (avcc, mjpeg) = (helper_url(&base, device, host, &ticket, "avcc"), helper_url(&base, device, host, &ticket, "mjpeg"));
-                let fallback = stream.transport == Transport::Avcc { mjpeg: true };
-                let (pixels, shared, stop) = (stream.pixels.clone(), stream.shared.clone(), stream.stop.clone());
-                std::thread::spawn(move || {
-                    let wake = move || {
-                        if let Some(wake) = &wake {
-                            wake();
-                        }
-                    };
-                    if fallback {
-                        video::prime(&mjpeg);
-                    }
-                    let failed = match video::read_avcc(&avcc, &pixels, &shared, &stop, &wake) {
-                        Ok(()) => None,
-                        Err(video::Failure::Decoder(_)) if fallback => read_stream(&mjpeg, &pixels, &shared, &stop, &wake).err().map(str::to_owned),
-                        Err(video::Failure::Decoder(e)) => Some(e),
-                        Err(video::Failure::WebRtc) => Some(WEBRTC.to_owned()),
-                        Err(video::Failure::Stream) => Some(STREAM_FAILED.to_owned()),
-                    };
-                    if let Some(failed) = failed
-                        && !stop.load(Ordering::Relaxed)
-                    {
-                        shared.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(failed);
-                        wake();
-                    }
-                });
+                let mut video = IosVideo {
+                    base: base.clone(),
+                    host: host.to_owned(),
+                    device: device.to_owned(),
+                    ticket,
+                    fallback: stream.transport == Transport::Avcc { mjpeg: true },
+                    feeds: vec![],
+                    elected: None,
+                    stop: Arc::default(),
+                };
+                start_video(&mut video, vec![None], (&stream.pixels, &stream.shared, stream.input.as_ref().map(|i| &i.state)), wake.clone());
+                stream.video = Some(video);
             }
             _ => stream.shared.lock().unwrap_or_else(|e| e.into_inner()).failed = Some(STREAM_FAILED.into()),
         }
         changed = true;
+    }
+    // Web `setDuoPanels`/`startDuoVideo`: a Duo's feeds follow its readout.
+    let duo_screen = screen_state(stream).filter(|s| s.supports_hinge);
+    if let Some(video) = stream.video.as_mut()
+        && let Some(screen) = duo_screen
+    {
+        if duo::reopens(&video.feeds, video.elected, &screen) {
+            start_video(video, duo::feeds(&screen), (&stream.pixels, &stream.shared, stream.input.as_ref().map(|i| &i.state)), wake.clone());
+        }
+        video.elected = screen.screen_id;
     }
     let mut shared = stream.shared.lock().unwrap_or_else(|e| e.into_inner());
     if shared.frames == 0 && shared.failed.is_none() && stream.started.elapsed() >= FIRST_FRAME {
@@ -2316,6 +2389,12 @@ pub fn duo_fixture(app: &mut App) {
 /// An iPhone Duo showing display `screen_id` (1 the cover, 3 the inner) with its hinge at `angle`
 /// in stand `pose`, held as that display's framebuffer reads upright, for scenes.
 pub fn duo_fixture_at(app: &mut App, screen_id: u32, angle: f64, pose: Option<&str>) {
+    duo_fixture_with(app, screen_id, angle, pose, None);
+}
+
+/// As `duo_fixture_at`, with a hinge command to `requested` degrees the device hasn't answered,
+/// the hinge already eased to it.
+pub fn duo_fixture_with(app: &mut App, screen_id: u32, angle: f64, pose: Option<&str>, requested: Option<f64>) {
     sync_phone(app);
     let Some(stream) = app.ui.panel.device.stream.as_mut() else { return };
     let cover = screen_id == 1;
@@ -2333,6 +2412,9 @@ pub fn duo_fixture_at(app: &mut App, screen_id: u32, angle: f64, pose: Option<&s
         hinge_angle: Some(angle),
         hinge_pose: pose.map(Into::into),
     });
+    if let Some(requested) = requested {
+        state.duo.enqueue(json!({"control": "angle", "value": requested}), Instant::now());
+    }
     drop(state);
     stream.input = Some(input);
     let model = stream.phone.as_ref().map(|(_, m)| m.clone()).filter(|m| m.hinge.is_some());
@@ -2341,6 +2423,9 @@ pub fn duo_fixture_at(app: &mut App, screen_id: u32, angle: f64, pose: Option<&s
         && let Some((pose, _)) = stream.duo.screen(&screen, motion::IDENTITY, &snaps)
     {
         stream.motion.set_pose(pose, now_ms(), true);
+    }
+    if stream.duo.preview(requested.map(|a| a as f32)).is_some() {
+        stream.duo.angle = requested.unwrap_or(angle) as f32;
     }
     sync_phone(app);
 }
@@ -2351,7 +2436,7 @@ mod tests {
 
     #[test]
     fn the_device_scenes_show_their_device() {
-        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo", "panel-device-duo-closed", "panel-device-duo-cover-open", "panel-device-duo-book", "panel-device-duo-open"] {
+        for name in ["panel-device-stream", "panel-device-3d-model", "panel-device-fold", "panel-device-keyboard", "panel-device-duo", "panel-device-duo-closed", "panel-device-duo-cover-open", "panel-device-duo-book", "panel-device-duo-open", "panel-device-duo-preview"] {
             let mut s = App::new();
             (super::super::SCENES.iter().find(|(n, _)| *n == name).unwrap().1)(&mut s);
             let thread = super::super::context(&s).map(|(id, _)| id).unwrap_or_default();
@@ -2408,9 +2493,10 @@ mod tests {
         assert_eq!(transport(&state, &json!({"hostId": "local", "platform": "android"})), Transport::Semu);
         assert_eq!(transport(&json!({"easHosts": [{"id": "e", "kind": "eas"}]}), &json!({"hostId": "e", "platform": "ios"})), Transport::WebRtc);
         assert_eq!(
-            helper_url("http://h:3000/", "A B/1", "box", "t+k", "mjpeg"),
+            helper_url("http://h:3000/", "A B/1", "box", "t+k", None, "mjpeg"),
             "http://h:3000/api/device-hub/vendor/serve-sim/helper/A%20B%2F1/stream.mjpeg?wsTicket=t%2Bk&hostId=box"
         );
+        assert_eq!(helper_url("http://h:3000", "d", "box", "t", Some(3), "avcc"), "http://h:3000/api/device-hub/vendor/serve-sim/helper/d/panel/3/stream.avcc?wsTicket=t&hostId=box");
         let devices = json!({"hosts": [{"id": "local", "label": "This Mac", "kind": "local"}], "devices": [
             {"hostId": "local", "id": "1", "platform": "android", "name": "Pixel", "version": "Android 15", "booted": false},
             {"hostId": "local", "id": "2", "platform": "ios", "name": "iPhone SE", "version": "iOS 18", "booted": false},

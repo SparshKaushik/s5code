@@ -24,6 +24,8 @@ pub enum Failure {
     WebRtc,
     /// The stream failed or ended; the panel offers Reconnect.
     Stream,
+    /// The hub has no such feed (a fixed Duo display feed on an older hub).
+    Missing,
 }
 
 pub fn paint(pixels: &Pixels, shared: &Mutex<Shared>, wake: &dyn Fn(), width: u32, height: u32, rgba: Vec<u8>) {
@@ -48,14 +50,16 @@ pub fn prime(mjpeg: &str) {
     }
 }
 
-/// Reads `stream.avcc` until the panel lets go, reconnecting when it stalls.
-pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &AtomicBool, wake: &dyn Fn()) -> Result<(), Failure> {
+/// Reads `stream.avcc` until the panel lets go, reconnecting when it stalls. Every frame is
+/// decoded, but only painted while `present` (a fixed Duo display feed paints while it shows).
+pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &AtomicBool, wake: &dyn Fn(), present: &dyn Fn() -> bool) -> Result<(), Failure> {
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(STALL).build();
     let mut decoded = false;
     while !stop.load(Ordering::Relaxed) {
         let response = match agent.get(url).call() {
             Ok(response) => response,
             Err(ureq::Error::Status(409, _)) => return Err(Failure::WebRtc),
+            Err(ureq::Error::Status(400 | 404 | 405 | 410, _)) => return Err(Failure::Missing),
             Err(_) => return Err(Failure::Stream),
         };
         let mut reader = response.into_reader();
@@ -74,7 +78,7 @@ pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &Atom
             };
             for chunk in avcc.push(&chunk[..n]) {
                 match chunk {
-                    Chunk::Seed(jpeg) if !decoded => paint_jpeg(pixels, shared, wake, &jpeg),
+                    Chunk::Seed(jpeg) if !decoded && present() => paint_jpeg(pixels, shared, wake, &jpeg),
                     Chunk::Seed(_) => {}
                     Chunk::Description(record) => {
                         let (params, size) = h264::avcc_record(&record).ok_or_else(|| Failure::Decoder("Unreadable H.264 description.".into()))?;
@@ -84,7 +88,9 @@ pub fn read_avcc(url: &str, pixels: &Pixels, shared: &Mutex<Shared>, stop: &Atom
                     Chunk::Keyframe(sample) | Chunk::Delta(sample) => match feed.unit(&h264::length_nals(&sample, length_size)) {
                         Ok(Some(frame)) => {
                             decoded = true;
-                            paint(pixels, shared, wake, frame.width, frame.height, frame.rgba);
+                            if present() {
+                                paint(pixels, shared, wake, frame.width, frame.height, frame.rgba);
+                            }
                         }
                         Ok(None) => {}
                         // A corrupt sample: wait for the next keyframe on a fresh decoder.

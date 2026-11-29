@@ -1636,6 +1636,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-device-duo-cover-open", |s| duo_scene(s, 1, 150., None)),
     ("panel-device-duo-book", |s| duo_scene(s, 3, 90., Some("book"))),
     ("panel-device-duo-open", |s| duo_scene(s, 3, 180., None)),
+    ("panel-device-duo-preview", |s| {
+        scene(s, Some(Surface::Device));
+        device::fixture(s, json!([{"hostId": "local", "deviceId": "duo", "platform": "ios"}]));
+        device::duo_fixture_with(s, 3, 110., Some("laptop"), Some(40.));
+    }),
     ("panel-device-tools", |s| {
         scene(s, Some(Surface::Device));
         device::fixture(s, json!([{"hostId": "local", "deviceId": "ios-16", "platform": "ios"}]));
