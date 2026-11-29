@@ -68,8 +68,10 @@ impl Gate {
 }
 
 /// The observation a shell row gives, with the status the toast's title and icon follow.
-pub fn observe_row(row: &serde_json::Value) -> (Thread, Status, Observation) {
-    let thread = Thread::from_shell(row);
+/// `child` is a hidden subagent's or side chat's request on this row, as web's coordinator reads
+/// `pendingSubagentRequestsAtom`.
+pub fn observe_row(row: &serde_json::Value, child: Option<logic::ChildRequest>) -> (Thread, Status, Observation) {
+    let thread = Thread::from_shell(row).with_child_request(child);
     let run_status = thread.run.as_ref().map(|r| r.status.as_str());
     let mut status = logic::status(&thread);
     if status == Status::Ready && run_status == Some("failed") {
@@ -89,6 +91,8 @@ struct Watched {
     gate: Gate,
     previous: HashMap<String, Observation>,
     revision: Option<u64>,
+    /// The hidden-child requests the last observation saw.
+    flags: Vec<(String, logic::ChildRequest)>,
 }
 
 #[derive(Default)]
@@ -236,19 +240,33 @@ fn observe(s: &mut App) -> bool {
     let changed = close_hidden(s, &hidden, live.as_ref());
     let keys = crate::env::keys(s);
     s.ui.notify.watched.retain(|k, _| keys.contains(k));
+    // The focused environment also holds the other environments' copied rows; those are theirs.
+    let own = |r: &&serde_json::Value| r.get(crate::env::TAG).is_none();
+    let requests = {
+        let rows: Vec<(&str, &serde_json::Value)> = keys
+            .iter()
+            .filter_map(|key| crate::env::source(s, key).map(|src| (key, src.state())))
+            .flat_map(|(key, st)| st.threads.iter().filter(own).map(move |r| (key.as_str(), r)))
+            .collect();
+        logic::child_requests(&rows, &crate::shell::sidebar::env_keys(s))
+    };
     let mut presented = vec![];
     for key in keys {
         let mut watched = s.ui.notify.watched.remove(&key).unwrap_or_default();
+        // A task delegated elsewhere can flag a thread here without this shell changing.
+        let mut flags: Vec<(String, logic::ChildRequest)> = requests.iter().filter(|(k, _)| k.starts_with(&logic::thread_key(&key, ""))).map(|(k, v)| (k.clone(), *v)).collect();
+        flags.sort_by(|a, b| a.0.cmp(&b.0));
         // A reconnecting shell keeps its last observations, as the web's `reconnecting` entry does.
         if let Some(st) = crate::env::source(s, &key).map(|src| src.state())
             && st.shell_ready
-            && watched.revision != Some(st.shell_revision)
+            && (watched.revision != Some(st.shell_revision) || watched.flags != flags)
         {
             watched.revision = Some(st.shell_revision);
+            watched.flags = flags;
             let mut next = HashMap::new();
-            // The focused environment also holds the other environments' copied rows; those are theirs.
-            for row in st.threads.iter().chain(st.archived.iter()).filter(|r| r.get(crate::env::TAG).is_none()) {
-                let (thread, status, observation) = observe_row(row);
+            for row in st.threads.iter().chain(st.archived.iter()).filter(own) {
+                let child = requests.get(&logic::thread_key(&key, crate::data::s(row, "id"))).copied();
+                let (thread, status, observation) = observe_row(row, child);
                 // Subagents and side chats surface on their parent.
                 if thread.hidden {
                     continue;
@@ -787,21 +805,26 @@ mod tests {
         let mut done = base.clone();
         done["status"] = json!("completed");
         done["latestRunCompletedAt"] = json!("2026-01-01T00:00:09.000Z");
-        let (_, status, o) = observe_row(&done);
+        let (_, status, o) = observe_row(&done, None);
         assert_eq!(status, Status::Ready);
         assert!(o.settled && o.attention.is_none());
         assert_eq!(o.completed_at, data::iso_ms("2026-01-01T00:00:09.000Z"));
         let mut asking = base.clone();
         asking["status"] = json!("running");
         asking["pendingRuntimeRequest"] = json!({"kind": "user_input"});
-        let (_, status, o) = observe_row(&asking);
+        let (_, status, o) = observe_row(&asking, None);
         assert_eq!(status, Status::Input);
         assert_eq!(o.attention.as_deref(), Some("r1:Input"));
         let mut failed = base;
         failed["status"] = json!("failed");
-        let (_, status, o) = observe_row(&failed);
+        let (_, status, o) = observe_row(&failed, None);
         assert_eq!(status, Status::Failed);
         assert_eq!(title_for(Kind::Input, status), "Thread failed");
+        assert!(!o.settled);
+        // A parent whose subagent waits on an approval asks for attention itself, as on web.
+        let (_, status, o) = observe_row(&done, Some(logic::ChildRequest::Approval));
+        assert_eq!(status, Status::Approval);
+        assert_eq!(o.attention.as_deref(), Some("r1:Approval"));
         assert!(!o.settled);
     }
 

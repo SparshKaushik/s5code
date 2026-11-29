@@ -33,6 +33,7 @@ mod url_handler;
 #[cfg(windows)]
 mod url_handler_windows;
 mod menu_bar;
+pub(crate) use menu_bar::text_menu;
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -73,6 +74,7 @@ const DEVELOPER_TOOLS: &str = "Toggle Developer Tools";
 #[derive(Default)]
 pub struct Ui {
     menu_bar: menu_bar::Ui,
+    text_menu: Option<menu_bar::TextMenu>,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
     pub wsl_error: Option<String>,
@@ -331,6 +333,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("desktop-application-menu", menu_bar::scene),
     ("desktop-application-menu-bar", menu_bar::scene_bar),
     ("desktop-application-menu-file", menu_bar::scene_file),
+    ("desktop-text-menu", menu_bar::text_menu_scene),
     ("desktop-developer-tools", |s| {
         crate::scene_clock(s);
         s.ui.desktop.element_tree = Some("window [0, 0, 1100 × 780]\n  navigation [0, 0, 264 × 780]\n    tree [0, 52, 264 × 728]\n  main [264, 0, 836 × 780]\n    textbox (focused) [412, 640, 540 × 90]\n".into());
@@ -610,6 +613,7 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
             .children(menu_visible.then(|| el().h(menu_height)))
             .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
     }
+    menu_bar::text_menu_view(s, t, &mut overlays);
     let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays)
         .on_window_focus(|s: &mut App, focused, tx| {
             crate::notify::window_focus(s, focused);

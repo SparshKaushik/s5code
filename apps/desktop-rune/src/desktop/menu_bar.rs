@@ -194,6 +194,58 @@ impl Editor {
     }
 }
 
+/// A right-click menu on an editable field: the field it acts on and where it opened.
+#[derive(Clone, Copy)]
+pub(super) struct TextMenu {
+    editor: Editor,
+    at: (f32, f32),
+}
+
+const TEXT_MENU: [Item; 4] = [Item::Cut, Item::Copy, Item::Paste, Item::SelectAll];
+
+/// Electron's `context-menu` on editable text, without spelling suggestions: Cut, Copy, Paste and
+/// Select All for the keyed field, which the right-click focuses as Chromium's does.
+pub(crate) fn text_menu(key: &'static str) -> impl Fn(&mut App, rune::PointerPress, &mut Tx) + 'static {
+    move |s, at, tx| {
+        let Some(editor) = Editor::from_key(key) else { return };
+        tx.focus_first_in(key);
+        s.ui.desktop.text_menu = Some(TextMenu { editor, at: (at.x, at.y) });
+    }
+}
+
+/// Electron's `editFlags`: Cut and Copy need a selection, and a secure field only takes Paste.
+fn text_menu_items(field: Option<&TextEdit>) -> [(Item, bool); 4] {
+    let secure = field.is_some_and(TextEdit::is_secure);
+    let selected = !secure && field.is_some_and(|field| !field.selected().is_empty());
+    TEXT_MENU.map(|item| (item, match item {
+        Item::Cut | Item::Copy => selected,
+        Item::SelectAll => !secure,
+        _ => true,
+    }))
+}
+
+pub(super) fn text_menu_view(s: &App, t: &T, overlays: &mut Vec<El>) {
+    let Some(TextMenu { editor, at }) = s.ui.desktop.text_menu else { return };
+    let mut menu = Menu::new("text-context-menu").native(true).width(198.).open(true).at(at.0, at.1)
+        .on_close(|s: &mut App| s.ui.desktop.text_menu = None);
+    for (item, enabled) in text_menu_items(editor.read(s)) {
+        let (label, shortcut) = item.display();
+        let shortcut = if cfg!(target_os = "macos") { shortcut.replace("Ctrl+", "⌘") } else { shortcut.to_owned() };
+        menu = menu.item(MenuItem::new(label).preserve_editor_focus().disabled(!enabled).shortcut(shortcut)
+            .on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                s.ui.desktop.text_menu = None;
+                s.ui.desktop.menu_bar = Ui { editable: true, editor: Some(editor), ..Ui::default() };
+                item.run(s, tx);
+            }));
+    }
+    menu.overlay(&kit::theme(t), overlays);
+}
+
+pub(super) fn text_menu_scene(s: &mut App) {
+    crate::scene_clock(s);
+    s.ui.desktop.text_menu = Some(TextMenu { editor: Editor::Composer, at: (520., 440.) });
+}
+
 #[derive(Default)]
 pub(super) struct Ui {
     pub(super) visible: bool,
@@ -389,6 +441,19 @@ pub(super) fn scene_file(s: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_menu_follows_electrons_edit_flags() {
+        let enabled = |field: Option<&TextEdit>| text_menu_items(field).map(|(item, on)| (item.display().0, on));
+        let mut field = TextEdit::new("hello world");
+        assert_eq!(enabled(Some(&field)), [("Cut", false), ("Copy", false), ("Paste", true), ("Select All", true)]);
+        field.anchor = 0;
+        field.focus = 5;
+        assert_eq!(enabled(Some(&field)), [("Cut", true), ("Copy", true), ("Paste", true), ("Select All", true)]);
+        let secret = TextEdit::new("hunter2").secure();
+        assert_eq!(enabled(Some(&secret)), [("Cut", false), ("Copy", false), ("Paste", true), ("Select All", false)], "a password only takes Paste");
+        assert_eq!(enabled(None), [("Cut", false), ("Copy", false), ("Paste", true), ("Select All", true)], "a field the right-click is still focusing");
+    }
 
     #[test]
     fn alt_alone_toggles_and_other_keys_cancel_it() {

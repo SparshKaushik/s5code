@@ -40,8 +40,8 @@ pub struct StartupFailure {
 
 const FIRST_PORT: u16 = 3773;
 /// Electron's trace log rotation: 10 MB, 10 files.
-const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
-const LOG_MAX_FILES: u32 = 10;
+pub(crate) const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub(crate) const LOG_MAX_FILES: u32 = 10;
 const READINESS_PATH: &str = "/.well-known/t3/environment";
 const READINESS_TIMEOUT: Duration = Duration::from_secs(180);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -227,7 +227,7 @@ fn configured_port(value: Option<&str>) -> Option<u16> {
 
 /// Electron's `makeRotatingLogFileWriter` shift: `<log>.N` drops, each `.n` moves to `.n+1`,
 /// and the log becomes `.1`.
-fn rotate_log(path: &Path, max_files: u32) {
+pub(crate) fn rotate_log(path: &Path, max_files: u32) {
     let numbered = |n: u32| PathBuf::from(format!("{}.{n}", path.display()));
     let _ = std::fs::remove_file(numbered(max_files));
     for n in (1..max_files).rev() {

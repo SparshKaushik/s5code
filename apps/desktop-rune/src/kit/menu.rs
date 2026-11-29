@@ -43,6 +43,8 @@ pub struct MenuItem {
     leading: Option<El>,
     trailing: Option<El>,
     description: Option<String>,
+    label_color: Option<rune::Color>,
+    tooltip: Option<String>,
     acts: Acts,
     pick: Option<Pick>,
 }
@@ -75,9 +77,21 @@ impl MenuItem {
             leading: None,
             trailing: None,
             description: None,
+            label_color: None,
+            tooltip: None,
             acts: Acts::default(),
             pick: None,
         }
+    }
+    /// The label's own colour while the row is not highlighted, such as an ignored file's muted name.
+    pub fn label_color(mut self, color: rune::Color) -> Self {
+        self.label_color = Some(color);
+        self
+    }
+    /// A tooltip on the label, such as a file's full path.
+    pub fn tooltip(mut self, value: impl Into<String>) -> Self {
+        self.tooltip = Some(value.into());
+        self
     }
     pub fn icon(mut self, glyph: &'static Icon) -> Self {
         self.glyph = Some(glyph);
@@ -166,6 +180,10 @@ impl MenuItem {
     pub(super) fn transform(mut self, f: Box<dyn FnOnce(El) -> El>) -> Self {
         self.acts.transform(f);
         self
+    }
+    /// Keys the row handles first, such as a folder menu's Left to go up a folder.
+    pub fn on_key<S: 'static>(self, f: impl Fn(&mut S, &rune::KeyEvent, &mut Tx) -> bool + 'static) -> Self {
+        self.transform(Box::new(move |e| e.on_key(f)))
     }
     /// Menu bar commands still act on the field or selection below the bar.
     pub(crate) fn preserve_editor_focus(self) -> Self {
@@ -350,9 +368,10 @@ impl MenuItem {
                 ),
             );
         }
+        let label_fg = self.label_color.filter(|_| !(native && highlighted)).unwrap_or(fg);
         let label = text(self.label)
             .font(if description.is_some() { rune::TextStyle { weight: 500., ..font } } else { font })
-            .color(fg)
+            .color(label_fg)
             .grow(1.)
             .truncate()
             .group_color(if native {
@@ -360,6 +379,10 @@ impl MenuItem {
             } else {
                 k.c.text_base
             });
+        let label = match self.tooltip {
+            Some(tip) => label.help(tip),
+            None => label,
+        };
         e = match description {
             Some(description) => e.child(
                 col()
