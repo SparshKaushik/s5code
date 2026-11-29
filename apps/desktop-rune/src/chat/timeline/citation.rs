@@ -398,6 +398,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     app.ui.chat.timeline.md_links.citing.is_some() && advance(app, tx)
 }
 
+/// Scenes: the warning for a cited response the thread no longer has.
+pub fn scene_unavailable(app: &mut App) {
+    crate::shell::palette::toast_warning(app, UNAVAILABLE.0, Some(UNAVAILABLE.1), Vec::new(), false);
+}
+
 /// The open chip's popover (ContextChipPopover with AssistantCitationQuote), over its block.
 pub fn popover(app: &App, t: &T) -> Option<El> {
     let (anchor, href) = app.ui.chat.timeline.md_links.citation.as_ref()?;
