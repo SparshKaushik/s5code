@@ -543,6 +543,11 @@ pub fn check() -> i32 {
             eprintln!("check-server: {LOCAL_OFF}");
             1
         }
+        #[cfg(windows)]
+        Ok(Event::WslReady { .. }) => {
+            eprintln!("check-server: expected the native server");
+            1
+        }
         Err(_) => {
             eprintln!("check-server: timed out waiting for the server");
             1
