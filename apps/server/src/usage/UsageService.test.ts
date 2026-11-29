@@ -3497,7 +3497,13 @@ describe("UsageService", () => {
       });
 
       const service = yield* UsageService.make.pipe(
-        Effect.provide(layerService({ prefix: "usage-service-opencode-test", home, settings })),
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-opencode-test",
+            home,
+            settings: withDefaultInstances(settings, "opencode"),
+          }),
+        ),
       );
       const summary = yield* service.readSummary(WINDOW);
       // The environment also scans OPENCODE_DATA_DIR, which stays missing in

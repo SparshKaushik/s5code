@@ -543,8 +543,8 @@ export const buildAntigravityPrompt = Effect.fn("buildAntigravityPrompt")(functi
         bytes[0] === 0xff && bytes[1] === 0xfe
           ? "utf-16le"
           : bytes[0] === 0xfe && bytes[1] === 0xff
-            ? "UTF-16BE"
-            : "UTF-8";
+            ? "utf-16be"
+            : "utf-8";
       const decoded = Option.liftThrowable((data: Uint8Array) =>
         new TextDecoder(encoding, { fatal: true }).decode(data),
       )(bytes);
