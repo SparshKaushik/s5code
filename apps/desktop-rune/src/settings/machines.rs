@@ -1067,7 +1067,7 @@ mod tests {
         net = s5_net::Net::in_memory("http://box.test");
         net.state_mut().conn = s5_net::Conn::Open;
         *env::source_mut(&mut s, "box").unwrap() = Source::Live(net);
-        assert_eq!(version_gap(&s, "box"), Some(("0.1.5".to_owned(), "0.1.7".to_owned())));
+        assert_eq!(version_gap(&s, "box"), Some(("0.1.5".to_owned(), client_version().to_owned())));
         assert!(row_update(&s, "box"), "FAILED: an outdated server is offered the row's Update");
         assert_eq!(env::short_status(&s, "box"), "Client not supported");
         update_row(&mut s, "box");
