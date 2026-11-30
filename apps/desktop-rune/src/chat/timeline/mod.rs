@@ -311,8 +311,8 @@ fn compaction_view(app: &App, item: &Value, t: &T) -> El {
     let spoken = match words {
         lifecycle::CompactionText::Plain(label) => {
             // ContextCompactionTimelineRow's `active`: the compaction still running.
-            let shown = if s(item, "status") == "running" { work::shimmer(app, label.clone(), color, t) } else { text(label.clone()).color(color) };
-            content = content.child(shown.font(theme::TEXT_XS));
+            let shown = if s(item, "status") == "running" { work::shimmer(app, label.clone(), color, theme::TEXT_XS, t) } else { text(label.clone()).color(color).font(theme::TEXT_XS) };
+            content = content.child(shown);
             label
         }
         lifecycle::CompactionText::Tokens { lead, before, after } => {

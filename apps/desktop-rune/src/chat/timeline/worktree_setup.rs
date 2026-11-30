@@ -382,7 +382,7 @@ pub(super) fn card(app: &App, thread: &str, snapshot: &Value, t: &T, embedded: b
             .gap(6.0)
             .center_y()
             .child(row().size(24.0, 24.0).center().child(stage_icon(status, t)))
-            .child(if status == "running" { super::work::shimmer(app, label.to_owned(), stage_color(status, t), t) } else { text(label.to_owned()).color(stage_color(status, t)) }.font(theme::TEXT_SM).truncate().shrink().min_w(0.0))
+            .child(if status == "running" { super::work::shimmer(app, label.to_owned(), stage_color(status, t), theme::TEXT_SM, t) } else { text(label.to_owned()).color(stage_color(status, t)).font(theme::TEXT_SM).truncate().shrink().min_w(0.0) })
             .child(rune::spacer())
             .children(trailing.map(|d| text(d).font(theme::TEXT_XS).color(t.c.muted_foreground).truncate().shrink().min_w(0.0)))
             .children(time.map(|e| text(e).font(theme::TEXT_XS).color(t.c.muted_foreground)))

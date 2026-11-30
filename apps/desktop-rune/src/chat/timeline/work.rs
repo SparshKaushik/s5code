@@ -7,7 +7,7 @@ use super::{item_view, toggle};
 use crate::data::s;
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, icons};
-use rune::{Color, El, ScrollSpec, Span, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, col, el, icon, row, text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -577,33 +577,24 @@ pub fn attempt_view(app: &App, id: &str, items: &[&Value], t: &T) -> El {
     out
 }
 
-/// ActivityShimmerOverlay's band, by character from its leading edge (its mask, 4.5rem across).
-const BAND: [f32; 9] = [0.05, 0.17, 0.4, 0.7, 1.0, 0.7, 0.4, 0.17, 0.05];
-/// The steps a sweep takes, one a second.
-const SWEEP_STEPS: i64 = 3;
+/// ActivityShimmerOverlay's band (its mask, 4.5rem across) and sweep period.
+const BAND: f32 = 72.0;
+const SWEEP_SECONDS: f64 = 2.2;
 
-/// The lit characters of a `chars`-long label at clock `second`, each with how far toward bright.
-fn band(chars: usize, second: i64) -> Vec<(usize, f32)> {
-    let step = second.rem_euclid(SWEEP_STEPS);
-    let center = (2 * step + 1) * chars as i64 / (2 * SWEEP_STEPS);
-    let half = (BAND.len() / 2) as i64;
-    BAND.iter()
-        .enumerate()
-        .filter_map(|(i, w)| {
-            let at = center - half + i as i64;
-            (0..chars as i64).contains(&at).then_some((at as usize, *w))
-        })
-        .collect()
-}
-
-/// ActivityShimmerOverlay: a live label with a foreground band across it. Web sweeps the band in
-/// 30 steps every 2.2s; this steps it on the one-second clock the live timers already redraw on,
-/// so it costs no frames of its own. Off under reduced motion, as on web.
-pub fn shimmer(app: &App, label: String, ink: Color, t: &T) -> El {
-    let lit = if app.ui.chat.timeline.reduced_motion.get() { Vec::new() } else { band(label.chars().count(), app.now_ms.div_euclid(1000)) };
-    let bounds: Vec<(usize, usize)> = label.char_indices().map(|(i, c)| (i, i + c.len_utf8())).collect();
-    let spans: Vec<Span> = lit.into_iter().map(|(i, w)| Span::new(bounds[i].0, bounds[i].1).color(ink.mix(t.c.foreground, w))).collect();
-    text(label).color(ink).spans(spans)
+/// ActivityShimmerOverlay: a live label with a foreground band sweeping across it. A clipped window
+/// slides over the dim label while the bright copy inside slides back by as much, so it stays on
+/// the label. Both are paint-time loops, so the sweep is smooth and never rebuilds the view. Off
+/// under reduced motion, as on web.
+pub fn shimmer(app: &App, label: String, ink: Color, font: rune::TextStyle, t: &T) -> El {
+    let dim = text(label.clone()).font(font).color(ink);
+    if app.ui.chat.timeline.reduced_motion.get() {
+        return dim;
+    }
+    let width = rune::text::measure(&label, &[], font, None).0.max(1.0);
+    let sweep = |from: f32, to: f32| rune::LoopSpec::slide(SWEEP_SECONDS, [from, 0.0], [to, 0.0]).easing(rune::Easing::LINEAR);
+    let lit = el().absolute(0.0, 0.0).w(BAND).h_full().looping(sweep(1.0, -width / BAND)).child(text(label).font(font).color(t.c.foreground).absolute(0.0, 0.0));
+    let sheen = el().key("shimmer-sheen").absolute(0.0, 0.0).w(BAND).h_full().clip_fade(BAND / 2.0, 0.0, BAND / 2.0, 0.0).looping(sweep(-1.0, width / BAND)).child(lit);
+    row().shrink().min_w(0.0).child(dim).child(sheen)
 }
 
 /// WorkingTimelineRow: the turn in flight's header; compacting, behind a minimize glyph and lit.
@@ -617,7 +608,7 @@ pub fn working_view(app: &App, label: String, compacting: bool, background: Opti
         .pt(4.0)
         .pb(8.0)
         .child(
-            line.child(if compacting { shimmer(app, label, t.c.muted_foreground, t) } else { text(label).color(t.c.muted_foreground) }.font(theme::TEXT_SM.lh(22.75)))
+            line.child(if compacting { shimmer(app, label, t.c.muted_foreground, theme::TEXT_SM.lh(22.75), t) } else { text(label).color(t.c.muted_foreground).font(theme::TEXT_SM.lh(22.75)) })
                 .children(background.map(|chip| row().grow(1.0).justify_end().child(chip))),
         )
         .child(el().w_full().h(1.0).fill(t.c.border.alpha_mul(0.6)))
@@ -633,7 +624,7 @@ pub fn thinking_view(app: &App, t: &T) -> El {
         .center_y()
         .label("Thinking")
         .child(icon(&icons::BRAIN, 16.0).color(t.c.muted_foreground))
-        .child(shimmer(app, "Thinking".into(), t.c.muted_foreground, t).font(theme::TEXT_SM))
+        .child(shimmer(app, "Thinking".into(), t.c.muted_foreground, theme::TEXT_SM, t))
 }
 
 /// UserMessageIntentMarker's tooltip for a message that steered a running turn.
@@ -658,14 +649,6 @@ pub fn steer_marker(help: &'static str, t: &T) -> El {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn the_shimmer_band_steps_across_a_label_once_a_second() {
-        let peak = |second: i64| band(15, second).into_iter().find(|(_, w)| *w == 1.0).map(|(i, _)| i);
-        assert_eq!([0, 1, 2, 3].map(peak), [Some(2), Some(7), Some(12), Some(2)], "FAILED: three steps a sweep, then it starts over");
-        assert!(band(3, 0).iter().all(|(i, _)| *i < 3), "FAILED: the band stays on the label");
-        assert!(band(0, 7).is_empty());
-    }
 
     fn summarize(items: &[Value]) -> String {
         summary(&items.iter().collect::<Vec<_>>())
