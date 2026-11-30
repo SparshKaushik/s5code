@@ -1457,7 +1457,6 @@ fn editor(ui: &Ui, t: &T, wrap: bool, laid_out: Option<f32>, read_only: bool) ->
     } else {
         text_input(&ui.editor, font).spellcheck(false)
             .key("file-editor")
-            .on_secondary_press(crate::desktop::text_menu("file-editor"))
             .label(&ui.selected)
             .color(t.c.contrast_foreground)
             .caret(t.c.contrast_foreground, t.c.primary.alpha_mul(0.3))
@@ -1676,7 +1675,6 @@ fn explorer_header(ui: &Ui, t: &T) -> El {
     let reload = button("Refresh workspace files", &icons::REFRESH_CW).on_press(refresh).build(t).help("Refresh files");
     let search = text_input(&ui.query, theme::TEXT_SM).spellcheck(false)
         .key("files-search")
-        .on_secondary_press(crate::desktop::text_menu("files-search"))
         .label("Search files")
         .single_line()
         .h(28.)
