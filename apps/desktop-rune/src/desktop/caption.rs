@@ -315,8 +315,11 @@ pub(super) fn client_frame(content: El, t: &T, focused: bool, size: Option<[f32;
     let Some([w, h]) = size.filter(|_| margin != [0.0; 4]) else { return (content.w_full().h_full(), Vec::new()) };
     let [l, top, r, b] = margin;
     let (iw, ih) = ((w - l - r).max(0.0), (h - top - b).max(0.0));
+    // Keyed by focus so the elevation swaps at once, as Chromium repaints it, rather than
+    // springing between the two.
+    let key = if focused { "window-shadow-active" } else { "window-shadow-inactive" };
     let shadow = FRAME_SHADOWS[usize::from(!focused)].iter().fold(
-        el().key("window-shadow").absolute(l, top).size(iw, ih).radius(FRAME_RADIUS).outline(1.0 / scale, 0.0, Color::BLACK.alpha(0x26 as f32 / 255.0)),
+        el().key(key).transition(rune::Transition::none()).absolute(l, top).size(iw, ih).radius(FRAME_RADIUS).outline(1.0 / scale, 0.0, Color::BLACK.alpha(0x26 as f32 / 255.0)),
         |e, &(y, blur, a)| e.box_shadow(rune::Shadow { y, blur, color: Color::BLACK.alpha(a), ..Default::default() }),
     );
     let content = content.absolute(l, top).size(iw, ih).fill(t.c.background).clip_rounded(FRAME_RADIUS);

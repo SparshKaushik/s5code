@@ -2548,18 +2548,19 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
     // The capture fly-in lands on the main composer, not a side chat's.
     let main = !side(s);
     let drop_key = active_key(s);
-    let window = crate::desktop::capture::window_size(cx);
+    let content = crate::desktop::capture::content_rect(cx);
     let mut body = col()
         .key(keyed(s, "composer"))
         .on_drawn_layout_tx(move |s: &mut App, rect, tx| {
             if main {
                 s.ui.chat.composer.mention_drop_rect = Some((drop_key.clone(), rect));
+                crate::desktop::capture::note_landing(rect, content);
             }
             tx.live_only();
         })
         .on_screen_layout(move |s: &mut App, rect: [f32; 4]| {
             if main {
-                crate::desktop::capture::note_composer(s, rect, window);
+                crate::desktop::capture::note_composer(s, rect);
             }
         })
         .on_drop_files(move |s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| {
