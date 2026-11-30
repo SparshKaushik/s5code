@@ -239,14 +239,14 @@ fn spawn(s: &mut App, job: impl FnOnce() -> Event + Send + 'static) {
 }
 
 fn client(config: &Config) -> Clerk {
-    Clerk { fapi: config.fapi.clone(), client_jwt: shared().client_jwt.clone() }
+    Clerk::new(config.fapi.clone(), shared().client_jwt.clone())
 }
 
-/// Keeps the client token Clerk rotated in its last reply.
+/// Keeps the client token Clerk rotated in its last reply, never one a request merely held.
 fn keep(clerk: &Clerk) {
     let mut state = shared();
-    if clerk.client_jwt.is_some() && state.client_jwt != clerk.client_jwt {
-        state.client_jwt = clerk.client_jwt.clone();
+    if clerk.issued.is_some() && state.client_jwt != clerk.issued {
+        state.client_jwt = clerk.issued.clone();
         save(&state);
     }
 }
@@ -449,7 +449,7 @@ fn finish(s: &mut App) {
 /// Saves the session a finished sign-in made, with the client token that holds it.
 fn store(clerk: &Clerk, identity: &Identity) {
     let mut state = shared();
-    state.client_jwt = clerk.client_jwt.clone().or(state.client_jwt.take());
+    state.client_jwt = clerk.issued.clone().or(state.client_jwt.take());
     state.identity = Some(identity.clone());
     state.relay.clear();
     state.environments.clear();

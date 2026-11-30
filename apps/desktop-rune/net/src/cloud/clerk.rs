@@ -158,6 +158,16 @@ pub fn providers(environment: &Value) -> Vec<(String, String)> {
 pub struct Clerk {
     pub fapi: String,
     pub client_jwt: Option<String>,
+    /// The token Clerk sent back on this client's last reply that carried one. The token holds
+    /// a rotating secret, so only a returned one may be saved: a slower request still holding
+    /// the token it started with must not overwrite a newer rotation.
+    pub issued: Option<String>,
+}
+
+impl Clerk {
+    pub fn new(fapi: String, client_jwt: Option<String>) -> Self {
+        Self { fapi, client_jwt, issued: None }
+    }
 }
 
 impl Clerk {
@@ -172,7 +182,8 @@ impl Clerk {
         }
         .map_err(|e| failure(action, e))?;
         if let Some(jwt) = response.header("authorization").map(|h| h.strip_prefix("Bearer ").unwrap_or(h).trim().to_owned()).filter(|j| !j.is_empty()) {
-            self.client_jwt = Some(jwt);
+            self.client_jwt = Some(jwt.clone());
+            self.issued = Some(jwt);
         }
         read_json(action, response)
     }
@@ -268,6 +279,28 @@ impl Clerk {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_token_clerk_returned_counts_as_issued() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let fapi = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for header in ["", "Authorization: Bearer rotated\r\n"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0; 4096];
+                let _ = stream.read(&mut buffer).unwrap();
+                let body = "{}";
+                write!(stream, "HTTP/1.1 200 OK\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut clerk = Clerk::new(fapi, Some("held".into()));
+        clerk.client().unwrap();
+        assert_eq!(clerk.issued, None, "a token the request only carried must not be saved over a newer rotation");
+        clerk.client().unwrap();
+        assert_eq!((clerk.issued.as_deref(), clerk.client_jwt.as_deref()), (Some("rotated"), Some("rotated")));
+        server.join().unwrap();
+    }
 
     #[test]
     fn the_publishable_key_names_the_frontend_api() {
