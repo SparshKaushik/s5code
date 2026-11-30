@@ -109,8 +109,6 @@ pub struct Ui {
     appearance: Option<crate::Appearance>,
     inspect_frame: Cell<bool>,
     element_tree: Option<String>,
-    /// The pointer is over the caption's close button, whose glyph turns white on its red.
-    caption_close_hot: bool,
 }
 
 /// What a launch restores: the size in points, off macOS and Wayland the outer position in
@@ -231,6 +229,7 @@ fn restore_size(saved: Option<[f32; 2]>) -> (f32, f32) {
 /// The app's menu, chrome and window behaviour.
 pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     rune::set_app_id(APP_ID);
+    caption::prepare();
     // Electron's `trafficLightPosition` under its 52 pt topbar; the titlebar band drags.
     let handle = app.handle();
     let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true })
