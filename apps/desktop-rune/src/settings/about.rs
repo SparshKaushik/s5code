@@ -1,4 +1,4 @@
-use super::{controls as c, request};
+use super::controls as c;
 use crate::kit::{self, Menu, Placement};
 use crate::{
     App, Route,
@@ -305,7 +305,7 @@ pub(super) fn poll(s: &mut App) -> bool {
     }
     let mut changed = false;
     if s.ui.settings.about.track.is_none() {
-        s.ui.settings.about.track = Some(crate::desktop::prefs().get::<String>(TRACK_KEY).unwrap_or_else(|| "latest".into()));
+        s.ui.settings.about.track = Some(crate::desktop::updates::channel());
         changed = true;
     }
     if let Some(id) = s.ui.settings.about.lookup {
@@ -348,20 +348,6 @@ pub(super) fn escape(s: &mut App) -> bool {
 }
 
 pub fn view(s: &App, t: &T) -> El {
-    let version = s
-        .state()
-        .config
-        .as_ref()
-        .and_then(|c| c["environment"]["serverVersion"].as_str())
-        .unwrap_or("Unknown");
-    let update = s.ui.settings.results.get("server.getNpmRelease");
-    let target = update.and_then(|v| v["version"].as_str());
-    let can_update = s
-        .state()
-        .config
-        .as_ref()
-        .and_then(|c| c["environment"]["capabilities"]["serverSelfUpdate"].as_str())
-        .is_some_and(|capability| capability != "unsupported");
     let policy = primary_policy(s);
     let mut app = Vec::new();
     if let Some(policy) = policy {
@@ -408,41 +394,6 @@ pub fn view(s: &App, t: &T) -> El {
             .child(button),
     );
     app.push(track_row(s, t, policy, denial.is_some()));
-    // Web keeps this under Connections (`ServerUpdateAction`); here it names the server apart.
-    let mut controls = row().gap(8.0).child(
-        c::button("Check Server Release", t)
-            .on_press(|s: &mut App| request(s, "server.getNpmRelease", json!({"spec":"latest"}))),
-    );
-    // One update state with the chat banner (`chat::server_update`).
-    use crate::chat::server_update::{self as update, Status};
-    let description = match update::status(s) {
-        Status::Running { stage, target, .. } => {
-            controls = controls.child(kit::Button::new(stage.label()).size("sm").variant("outline").disabled(true).build(t));
-            format!("Version {version} · Updating to {target}")
-        }
-        Status::Failed { target, message, .. } if !update::dismissed(s, &s.ui.env.active) => {
-            let retry = target.clone();
-            controls = controls
-                .child(c::button("Retry", t).disabled(!can_update).on_press(move |s: &mut App| update::start(s, &retry)))
-                .child(c::button("Dismiss", t).on_press(|s: &mut App| update::dismiss(s, &s.ui.env.active.clone())));
-            message.clone()
-        }
-        _ => {
-            if let Some(target) = target.filter(|target| *target != version) {
-                let target = target.to_owned();
-                controls = controls.child(
-                    c::button("Update", t)
-                        .disabled(!can_update)
-                        .on_press(move |s: &mut App| s.ui.settings.update_version = Some(target.clone())),
-                );
-            }
-            match target {
-                Some(v) if v != version => format!("Version {version} · Latest release: {v}"),
-                _ => format!("Version {version}"),
-            }
-        }
-    };
-    app.push(about_row(t, "Server", &description, controls));
     // Web's `CliCommandSettingsRow`, desktop only.
     #[cfg(unix)]
     if let Some(cli) = crate::desktop::cli::row(s) {
@@ -817,36 +768,6 @@ pub fn about_row_with(t: &T, title: &str, beside: Option<El>, description: &str,
                 .child(text(description.to_owned()).font(theme::TEXT_XS.lh(18.0)).color(t.c.muted_foreground).wrap()),
         )
         .child(row().key(super::focus_key(title)).center_y().child(control))
-}
-pub fn update_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
-    let Some(version) = &s.ui.settings.update_version else {
-        return;
-    };
-    let version = version.clone();
-    crate::kit::Dialog::new("update-server", "Update server?")
-        .open(true)
-        .alert()
-        .description(format!(
-            "Install {version}? The server will restart and connected clients will reconnect."
-        ))
-        .on_close(|s: &mut App| s.ui.settings.update_version = None)
-        .child(
-            row()
-                .gap(8.0)
-                .child(
-                    c::button("Cancel", t)
-                        .on_press(|s: &mut App| s.ui.settings.update_version = None),
-                )
-                .child(
-                    crate::kit::Button::new("Update server")
-                        .on_press(move |s: &mut App| {
-                            crate::chat::server_update::start(s, &version);
-                            s.ui.settings.update_version = None;
-                        })
-                        .build(t),
-                ),
-        )
-        .build(t, layers);
 }
 
 #[cfg(test)]

@@ -91,7 +91,6 @@ pub struct Ui {
     pub acp_icons: acp_icons::AcpIcons,
     pub auth_response: TextEdit,
     pub auth_fields: HashMap<String, TextEdit>,
-    pub update_version: Option<String>,
     /// The archived thread whose right-click menu is open: id, title, and where.
     pub archive_menu: Option<(String, String, f32, f32)>,
     pub icon_picker: Option<project_icon::Draft>,
@@ -1336,7 +1335,6 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     }
     tasks::editor(s, t, &mut overlays);
     background::overlays(s, t, &mut overlays);
-    about::update_dialog(s, t, &mut overlays);
     about::overlays(s, t, &mut overlays);
     checkout_grouping::overlays(s, t, &mut overlays);
     thread_details::overlay(s, t, &mut overlays);
@@ -2128,8 +2126,7 @@ pub fn on_key(s: &mut App, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             s.ui.settings.scope_open = false;
             return true;
         }
-        if s.ui.settings.update_version.take().is_some()
-            || themes::editor_escape(s)
+        if themes::editor_escape(s)
             || s.ui.settings.archive_menu.take().is_some()
         {
             return true;

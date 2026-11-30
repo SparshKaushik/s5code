@@ -146,8 +146,11 @@ pub fn disabled(s: &App) -> Option<String> {
     None
 }
 
-fn channel() -> String {
-    super::prefs().get::<String>("updateChannel").filter(|c| c == "nightly").unwrap_or_else(|| "latest".into())
+/// The saved track, else this build's own (Electron's `resolveDefaultDesktopUpdateChannel`):
+/// a nightly or alpha build follows Nightly until someone picks Stable.
+pub(crate) fn channel() -> String {
+    let saved = super::prefs().get::<String>("updateChannel").filter(|c| c == "nightly" || c == "latest");
+    saved.unwrap_or_else(|| crate::settings::about::update_channel(version()).to_owned())
 }
 
 /// Semver order for `X.Y.Z[-pre]`: a release outranks its prereleases, whose dot-separated
