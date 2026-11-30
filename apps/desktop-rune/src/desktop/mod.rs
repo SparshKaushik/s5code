@@ -489,7 +489,7 @@ pub fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
         Accelerator::Settings => open_settings(s),
         Accelerator::Reload { force } => reload(s, force),
         Accelerator::Zoom(step) => zoom(s, tx, step),
-        Accelerator::FullScreen => toggle_fullscreen(),
+        Accelerator::FullScreen => tx.toggle_full_screen(),
         Accelerator::Minimize => tx.minimize(),
         Accelerator::Swallow => {}
     }

@@ -3241,7 +3241,7 @@ fn image_tile(s: &App, t: &T, i: usize, path: &str, name: &str) -> El {
 fn attach(tx: &mut Tx, at: Option<String>) {
     let options = rune::FileDialogOptions { title: "Attach files".into(), ..Default::default() };
     tx.open_files(options, move |s: &mut App, picked, _| {
-        if let Ok(paths) = picked && !paths.is_empty() {
+        if let Ok(Some(paths)) = picked && !paths.is_empty() {
             acting(s, at, |s| add_files(s, paths.into_iter().map(|path| path.display().to_string())));
         }
     });

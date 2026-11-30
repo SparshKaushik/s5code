@@ -322,7 +322,7 @@ pub fn scope_menu(s: &App, _model: &Model, t: &T, overlays: &mut Vec<El>) {
         .on_edit(|s: &mut App| &mut s.ui.shell.sidebar.scope_search)
         .on_input_change(|s: &mut App, _: &mut Tx| s.ui.shell.sidebar.scope_active = None)
         .on_input_key(move |s: &mut App, e: &rune::KeyEvent, tx: &mut Tx| {
-            if s.ui.shell.sidebar.scope_search.preedit.is_some() {
+            if s.ui.shell.sidebar.scope_search.is_composing() {
                 return false;
             }
             let at = active.map(|n| field_keys[n].clone());

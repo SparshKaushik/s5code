@@ -2021,7 +2021,7 @@ fn search_field(u: &Ui, t: &T, key: &'static str, live: bool) -> El {
                 false
             });
         // Rune wraps a placeholder wider than its field; a truncated line behind the field stands in.
-        let hint = (u.query.text.is_empty() && u.query.preedit.is_none()).then(|| {
+        let hint = (u.query.text.is_empty() && !u.query.is_composing()).then(|| {
             row().pin(Some(8.0), Some(0.0), Some(0.0), Some(0.0)).center_y().child(text(placeholder).font(theme::TEXT_SM).color(t.c.placeholder).truncate().shrink().min_w(0.0))
         });
         row().grow(1.0).min_w(0.0).h_full().center_y().children(hint).child(input)
