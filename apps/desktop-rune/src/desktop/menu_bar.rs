@@ -524,6 +524,17 @@ mod tests {
         assert_eq!(moved.text, "fix it", "a field that changed since the right-click is left alone");
     }
 
+    /// The platform's own checker on the CI machine: Hunspell on Linux, ISpellChecker on Windows.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn the_system_checker_flags_teh_and_suggests_the() {
+        let text = "I saw teh cat yesterday";
+        let flagged: Vec<&str> = rune::spell::misspelled(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(flagged, ["teh"]);
+        let fixes = rune::spell::suggestions("teh");
+        assert!(fixes.iter().any(|s| s == "the"), "{fixes:?}");
+    }
+
     #[test]
     fn alt_alone_toggles_and_other_keys_cancel_it() {
         let mut s = App::new();
