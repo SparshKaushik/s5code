@@ -1261,8 +1261,25 @@ fn fall_back(s: &mut App) -> bool {
 }
 
 /// Lands a pairing that finished, and SSH environments' tunnel work.
+/// The environment this app hosts (web's `primaryEnvironmentId`), once its server reports it.
+pub(crate) fn local_id(s: &App) -> Option<String> {
+    let config = source(s, LOCAL)?.state().config.as_ref()?;
+    config["environment"]["environmentId"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+/// This app's own environment saved as another one (T3 Connect setup once listed it among the
+/// account's computers): it only reaches itself the long way, so it goes.
+fn drop_self(s: &mut App) -> bool {
+    let Some(own) = local_id(s) else { return false };
+    if !s.ui.env.saved.iter().any(|e| e.id == own) {
+        return false;
+    }
+    remove(s, &own);
+    true
+}
+
 pub fn poll(s: &mut App) -> bool {
-    let changed = ssh::poll(s) | adopt_catalog(s) | fall_back(s) | return_to_preferred(s) | recheck_outdated(s);
+    let changed = ssh::poll(s) | adopt_catalog(s) | fall_back(s) | return_to_preferred(s) | recheck_outdated(s) | drop_self(s);
     let Some(result) = s.ui.env.pairing.as_ref().and_then(|rx| rx.try_recv().ok()) else { return changed };
     s.ui.env.pairing = None;
     paired(s, result);

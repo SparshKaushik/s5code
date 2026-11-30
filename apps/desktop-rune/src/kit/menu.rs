@@ -809,18 +809,32 @@ pub fn set_glass_opacity(percent: f32) {
 pub fn glass_opacity() -> f32 {
     GLASS_OPACITY.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10000.0
 }
+/// Glass (backdrop blur under translucent popups) is off for now: surfaces draw opaque, as web
+/// does at 100% glass opacity, until the blur renders reliably.
+pub(crate) const GLASS: bool = false;
+
+/// `blur` while [`GLASS`] is on, else none.
+pub(crate) fn glass_blur(blur: f32) -> f32 {
+    if GLASS { blur } else { 0. }
+}
+
+/// A translucent surface's alpha: `alpha` while [`GLASS`] is on, else opaque.
+pub(crate) fn glass_alpha(alpha: f32) -> f32 {
+    if GLASS { alpha } else { 1. }
+}
+
 pub(crate) fn glass(e: El, k: &Kit, native: bool) -> El {
     if native {
         let c = native_colors(k.dark);
         return e
             .radius(6.)
-            .fill(c.fill.alpha_mul(0.94))
-            .backdrop_blur(16.)
+            .fill(c.fill.alpha_mul(glass_alpha(0.94)))
+            .backdrop_blur(glass_blur(16.))
             .border(1., c.border)
             .shadow(8., 24., rune::Color::BLACK.alpha_mul(0.35));
     }
     // dropdown-glass: popover 18% over popover at the glass opacity; 100% also drops the blur.
-    let opacity = glass_opacity();
+    let opacity = if GLASS { glass_opacity() } else { 1. };
     e.radius(8.)
         .fill(k.c.layer_01.alpha_mul(0.18 + 0.82 * opacity))
         .backdrop_blur(if opacity >= 1.0 { 0. } else if k.dark { 16. } else { 12. })

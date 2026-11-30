@@ -13,8 +13,10 @@ pub struct State {
     pub files: Files,
     triage: Option<Triage>,
     scratch: Option<Scratch>,
-    /// The server's keybindings and config issues last seen, to toast when a reload changes them.
-    keybindings: Option<(Value, Value)>,
+    /// The primary server's `keybindingsUpdated` count last toasted for.
+    keybindings_seen: u64,
+    /// The last keybindings toast and when, so one change reported twice toasts once.
+    keybindings_last: Option<(String, i64)>,
     /// The warning's "Open keybindings.json" request.
     keybindings_open: Option<u64>,
 }
@@ -553,25 +555,32 @@ pub(super) fn keybindings_warning(s: &mut App, message: &str) {
     super::toast_warning(s, INVALID_KEYBINDINGS, Some(message), vec![open], !usable);
 }
 
-/// KeybindingsUpdateToast: a reload that changes the bindings or their issues, after the first.
+/// `KeybindingsUpdateToast`: each `keybindingsUpdated` the primary server reports. A save and
+/// the file watcher each publish the same change, so the same toast within 2 s shows once.
 fn keybindings_reload(s: &mut App) -> Option<(&'static str, String)> {
-    let config = s.state().config.as_ref()?;
-    let (bindings, issues) = (&config["keybindings"], &config["issues"]);
-    let seen = &s.ui.shell.palette.act.keybindings;
-    if seen.as_ref().is_some_and(|(b, i)| b == bindings && i == issues) {
+    const COOLDOWN_MS: i64 = 2_000;
+    let state = crate::env::source(s, crate::env::LOCAL)?.state();
+    let revision = state.keybindings_revision;
+    let issues = state.config.as_ref().map_or(Value::Null, |c| c["issues"].clone());
+    let act = &mut s.ui.shell.palette.act;
+    // A new connection counts from zero again.
+    if revision <= act.keybindings_seen {
+        act.keybindings_seen = revision;
         return None;
     }
-    let first = seen.is_none();
-    let (bindings, issues) = (bindings.clone(), issues.clone());
-    s.ui.shell.palette.act.keybindings = Some((bindings, issues.clone()));
-    if first {
-        return None;
-    }
+    act.keybindings_seen = revision;
     let issue = issues.as_array().into_iter().flatten().find(|v| v["kind"].as_str().is_some_and(|k| k.starts_with("keybindings.")));
-    Some(match issue {
+    let toast = match issue {
         Some(issue) => (INVALID_KEYBINDINGS, data::s(issue, "message").to_owned()),
         None => ("Keybindings updated", "Keybindings configuration reloaded successfully.".to_owned()),
-    })
+    };
+    let now = data::now_ms();
+    let key = format!("{}\n{}", toast.0, toast.1);
+    if act.keybindings_last.as_ref().is_some_and(|(last, at)| *last == key && now - at < COOLDOWN_MS) {
+        return None;
+    }
+    act.keybindings_last = Some((key, now));
+    Some(toast)
 }
 
 pub fn poll(s: &mut App) -> bool {
@@ -698,17 +707,24 @@ mod tests {
     #[test]
     fn keybinding_reloads_toast_after_the_first_snapshot() {
         let mut app = App::new();
-        let set = |app: &mut App, bindings: Value, issues: Value| {
+        app.ui.env.active = crate::env::LOCAL.into();
+        let reload = |app: &mut App, issues: Value, events: u64| {
             if let crate::data::Source::Fixture(st) = &mut app.src {
-                st.config = Some(json!({ "keybindings": bindings, "issues": issues }));
+                st.config = Some(json!({ "keybindings": [], "issues": issues }));
+                st.keybindings_revision += events;
             }
             keybindings_reload(app)
         };
-        assert_eq!(set(&mut app, json!([{ "command": "a" }]), json!([])), None, "the first snapshot is silent");
-        assert_eq!(set(&mut app, json!([{ "command": "a" }]), json!([])), None, "nothing changed");
-        assert_eq!(set(&mut app, json!([{ "command": "b" }]), json!([])).map(|t| t.0), Some("Keybindings updated"));
+        assert_eq!(reload(&mut app, json!([]), 0), None, "a snapshot or a switch to this environment is no reload");
+        assert_eq!(reload(&mut app, json!([]), 1).map(|t| t.0), Some("Keybindings updated"));
+        assert_eq!(reload(&mut app, json!([]), 1), None, "the watcher repeating a save");
         let bad = json!([{ "kind": "keybindings.invalid-entry", "message": "bad key" }]);
-        assert_eq!(set(&mut app, json!([{ "command": "b" }]), bad), Some(("Invalid keybindings configuration", "bad key".to_owned())));
+        assert_eq!(reload(&mut app, bad.clone(), 1), Some(("Invalid keybindings configuration", "bad key".to_owned())));
+        assert_eq!(reload(&mut app, bad, 0), None, "issues alone, from a snapshot, toast nothing");
+        if let crate::data::Source::Fixture(st) = &mut app.src {
+            st.keybindings_revision = 0;
+        }
+        assert_eq!(reload(&mut app, json!([]), 0), None, "a reconnect counts from zero");
 
         // `KeybindingsConfigWarning`: the open button greys out without a file or an editor.
         keybindings_warning(&mut app, "bad key");

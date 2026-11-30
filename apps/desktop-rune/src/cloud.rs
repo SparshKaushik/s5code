@@ -701,7 +701,8 @@ fn reconnect_relay_environments(s: &mut App) {
 /// where each one is.
 fn adopt_imports(s: &mut App, list: &[Linked]) {
     let imports = std::mem::take(&mut s.ui.cloud.imports);
-    for (id, label) in imports {
+    let own = crate::env::local_id(s);
+    for (id, label) in imports.into_iter().filter(|(id, _)| own.as_ref() != Some(id)) {
         match list.iter().find(|l| l.id == id) {
             Some(linked) => {
                 let linked = Linked { label: if linked.label.is_empty() { label } else { linked.label.clone() }, ..linked.clone() };
@@ -911,11 +912,11 @@ fn environment_rows(s: &App, t: &T, empty: Option<&str>) -> Vec<El> {
                 .child(muted(message.clone(), t))
                 .child(row().mt(8.0).child(kit::Button::new("Retry").variant("outline").size("sm").disabled(s.ui.cloud.loading).on_press(refresh).build(t))),
         )],
-        Some(Ok(list)) if list.is_empty() => match empty {
+        Some(Ok(_)) if others(s).is_empty() => match empty {
             Some(copy) => vec![row().w_full().px(16.0).py(24.0).justify_center().child(text(copy.to_owned()).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().align(rune::Align::Center))],
             None => vec![pad(col().w_full().gap(12.0).child(text("No computers linked yet.").font(theme::TEXT_SM).color(t.c.muted_foreground)).child(link_hint(t)))],
         },
-        Some(Ok(list)) => list
+        Some(Ok(_)) => others(s)
             .iter()
             .map(|linked| {
                 let (status, action) = standing(s, linked);
@@ -961,8 +962,14 @@ pub fn section(s: &App, t: &T) -> Option<El> {
 /// The account's computers the wizard lists: those not saved yet and those saved through
 /// T3 Connect. One saved over another address is set up from the main list.
 fn wizard_computers(s: &App) -> Vec<Linked> {
+    others(s).into_iter().filter(|l| !s.ui.env.saved.iter().any(|e| e.id == l.id) || crate::env::reached_by_relay(s, &l.id)).collect()
+}
+
+/// The account's computers but this one (web `isVisibleEnvironment`'s `primaryEnvironmentId`).
+fn others(s: &App) -> Vec<Linked> {
+    let own = crate::env::local_id(s);
     match &s.ui.cloud.environments {
-        Some(Ok(list)) => list.iter().filter(|l| !s.ui.env.saved.iter().any(|e| e.id == l.id) || crate::env::reached_by_relay(s, &l.id)).cloned().collect(),
+        Some(Ok(list)) => list.iter().filter(|l| own.as_ref() != Some(&l.id)).cloned().collect(),
         _ => vec![],
     }
 }

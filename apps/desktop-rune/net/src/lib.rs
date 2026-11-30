@@ -53,6 +53,8 @@ pub struct State {
     pub vcs: HashMap<String, Value>,
     /// Bumps whenever a shell item touches `projects`, `threads` or `archived`.
     pub shell_revision: u64,
+    /// Bumps on each `keybindingsUpdated` config event: a reload of the keybindings file.
+    pub keybindings_revision: u64,
     /// The trace ID of the failure behind `Conn::Closed`, from the relay or the server's
     /// `traceparent`, so a failure can be reported. Cleared once connected.
     pub conn_trace: Option<String>,
@@ -107,6 +109,7 @@ impl Default for State {
             thread_views: HashMap::new(),
             vcs: HashMap::new(),
             shell_revision: 0,
+            keybindings_revision: 0,
             conn_trace: None,
         }
     }
@@ -761,8 +764,22 @@ impl State {
             Route::Resource(..) => {}
             Route::Config => {
                 if item["type"] == "snapshot" {
-                    self.config = Some(item["config"].clone());
+                    // Snapshots never carry published themes or usage-limit sources: keep them
+                    // until their own events replace them (`applyServerConfigProjection`).
+                    let mut config = item["config"].clone();
+                    for key in ["environmentThemes", "usageLimitSources"] {
+                        if let Some(kept) = self.config.as_ref().and_then(|c| c.get(key)).filter(|v| !v.is_null())
+                            && config.get(key).is_none_or(Value::is_null)
+                            && config.is_object()
+                        {
+                            config[key] = kept.clone();
+                        }
+                    }
+                    self.config = Some(config);
                     return;
+                }
+                if item["type"] == "keybindingsUpdated" {
+                    self.keybindings_revision += 1;
                 }
                 if let Some(config) = &mut self.config {
                     let payload = item.get("payload").unwrap_or(&item);

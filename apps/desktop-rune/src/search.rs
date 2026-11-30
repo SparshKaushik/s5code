@@ -396,8 +396,8 @@ pub fn overlay(s: &App, t: &T) -> Vec<El> {
         .h(420.)
         .radius(16.)
         .clip_rounded(16.)
-        .fill(t.c.background.alpha_mul(0.8))
-        .backdrop_blur(16.)
+        .fill(t.c.background.alpha_mul(crate::kit::menu::glass_alpha(0.8)))
+        .backdrop_blur(crate::kit::menu::glass_blur(16.))
         .border(1., t.c.contrast_foreground.alpha_mul(0.1))
         .child(head);
     if enabled && let Some(status) = status_line(s, t) {
@@ -440,8 +440,8 @@ fn results(s: &App, matches: &[Value], pending: bool, t: &T) -> El {
         let mut heading = row()
             .w_full()
             .sticky_top(0.)
-            .fill(t.c.background.alpha_mul(0.95))
-            .backdrop_blur(4.)
+            .fill(t.c.background.alpha_mul(crate::kit::menu::glass_alpha(0.95)))
+            .backdrop_blur(crate::kit::menu::glass_blur(4.))
             .h(32.)
             .px(12.)
             .gap(8.)

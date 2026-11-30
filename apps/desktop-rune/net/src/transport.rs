@@ -45,8 +45,9 @@ fn subscribe(route: &Route, sub: &Subscription) -> Value {
             "orchestration.subscribeShell",
             json!({"requestCompletionMarker":true}),
         ),
-        // Opt in to `environmentThemesUpdated`, which the palette lists as published themes.
-        Route::Config => ("subscribeServerConfig", json!({"environmentThemes": true})),
+        // Opt in to `environmentThemesUpdated` (published themes) and `usageLimitSourcesUpdated`
+        // (the usage page's limit hubs), as web's connection runtime does.
+        Route::Config => ("subscribeServerConfig", json!({"environmentThemes": true, "usageLimitSources": true})),
         Route::Thread(id) => (
             "orchestration.subscribeThread",
             json!({"threadId":id,"requestCompletionMarker":true,"acceptBoundedSnapshot":true,"acceptDeferredWork":true}),

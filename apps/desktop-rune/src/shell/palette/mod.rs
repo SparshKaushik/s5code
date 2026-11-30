@@ -2474,8 +2474,8 @@ fn palette(s: &App, t: &T) -> Vec<El> {
         .max_h(if tall { 490. } else { 420. })
         .radius(16.)
         .clip_rounded(16.)
-        .fill(t.c.background.alpha_mul(0.8))
-        .backdrop_blur(16.)
+        .fill(t.c.background.alpha_mul(crate::kit::menu::glass_alpha(0.8)))
+        .backdrop_blur(crate::kit::menu::glass_blur(16.))
         .border(1., t.c.contrast_foreground.alpha_mul(0.1))
         .child(head);
     if let Some(summary) = summary(s, t) {
