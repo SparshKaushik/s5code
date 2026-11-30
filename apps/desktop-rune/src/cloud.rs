@@ -238,8 +238,32 @@ fn spawn(s: &mut App, job: impl FnOnce() -> Event + Send + 'static) {
     });
 }
 
-fn client(config: &Config) -> Clerk {
-    Clerk::new(config.fapi.clone(), shared().client_jwt.clone())
+/// One Clerk call at a time. Every reply rotates the client token, so two requests holding the
+/// same token race to save theirs, and a reply to the stale one can stand in for the session.
+static CLERK: Mutex<()> = Mutex::new(());
+
+/// A Clerk client holding the newest saved token, and the turn to use it.
+struct Client {
+    clerk: Clerk,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Client {
+    type Target = Clerk;
+    fn deref(&self) -> &Clerk {
+        &self.clerk
+    }
+}
+
+impl std::ops::DerefMut for Client {
+    fn deref_mut(&mut self) -> &mut Clerk {
+        &mut self.clerk
+    }
+}
+
+fn client(config: &Config) -> Client {
+    let turn = CLERK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Client { clerk: Clerk::new(config.fapi.clone(), shared().client_jwt.clone()), _turn: turn }
 }
 
 /// Keeps the client token Clerk rotated in its last reply, never one a request merely held.
@@ -388,9 +412,12 @@ pub fn sign_in(s: &mut App, strategy: &str) {
     s.ui.cloud.error = None;
     let strategy = strategy.to_owned();
     spawn(s, move || {
-        let mut clerk = client(&config);
-        let started = clerk.start_sign_in(&strategy, &attempt);
-        keep(&clerk);
+        let started = {
+            let mut clerk = client(&config);
+            let started = clerk.start_sign_in(&strategy, &attempt);
+            keep(&clerk);
+            started
+        };
         match started {
             Ok((sign_in, page)) if crate::settings::codex_callback::open_browser(&page) => Event::Started { attempt, sign_in },
             Ok(_) => Event::Failed { attempt, message: "Could not open your sign-in browser.".into() },

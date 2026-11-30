@@ -47,11 +47,32 @@ pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let location = info.location().map_or_else(|| "an unknown location".to_owned(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
-        let _ = PANIC.try_with(|p| p.try_borrow_mut().map(|mut p| *p = Some((location, Backtrace::force_capture()))));
+        let backtrace = Backtrace::force_capture();
+        log_panic(&format!("{}\n{location}\n\n{backtrace}", message(info.payload())));
+        let _ = PANIC.try_with(|p| p.try_borrow_mut().map(|mut p| *p = Some((location, backtrace))));
         default(info);
     }));
+    if std::fs::metadata(panic_log()).is_ok_and(|m| m.len() > 1024 * 1024) {
+        crate::host::rotate_log(&panic_log(), 1);
+    }
     if let Some((message, report)) = std::env::var_os(CARRIED).and_then(|path| take_carried(Path::new(&path))) {
         CRASH.with(|c| *c.borrow_mut() = Some(Crash { message, report, copied_at: None, bare: false }));
+    }
+}
+
+/// Where every panic is kept, on any thread: an app opened from the Finder or the Dock has no
+/// terminal to print to, and a relaunch drops the crash it carried once it shows it.
+fn panic_log() -> PathBuf {
+    crate::host::t3_home().join("userdata/logs/desktop-rune-panic.log")
+}
+
+fn log_panic(entry: &str) {
+    use std::io::Write;
+    let path = panic_log();
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
+    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "=== {} {} {} (thread {thread})\n{entry}\n", crate::shell::palette::add_project::iso_now(), crate::onboarding::app_display_name(), crate::desktop::updates::version());
     }
 }
 
