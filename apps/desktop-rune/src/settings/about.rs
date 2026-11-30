@@ -38,13 +38,14 @@ const STORES: &[(&str, &str, &str)] = &[
 ];
 
 /// Shared `cliReleaseChannelOf`: `X-nightly.YYYYMMDD.N` and `X-preview.YYYYMMDD.N`, else stable.
+/// Rune's daily `X-alpha.YYYYMMDD.N` builds are their own channel on the Nightly update track.
 pub(crate) fn release_channel(version: &str) -> &'static str {
     let Some((base, rest)) = version.split_once('-') else { return "stable" };
     if base.is_empty() || base.contains('+') {
         return "stable";
     }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    for channel in ["nightly", "preview"] {
+    for channel in ["nightly", "preview", "alpha"] {
         let tail = rest.strip_prefix(channel).and_then(|r| r.strip_prefix('.'));
         if let Some((date, n)) = tail.and_then(|t| t.split_once('.')) {
             if date.len() == 8 && digits(date) && digits(n) {
@@ -56,8 +57,8 @@ pub(crate) fn release_channel(version: &str) -> &'static str {
 }
 
 /// Shared `desktopUpdateChannelOf`.
-fn update_channel(version: &str) -> &'static str {
-    if release_channel(version) == "nightly" { "nightly" } else { "latest" }
+pub(crate) fn update_channel(version: &str) -> &'static str {
+    if matches!(release_channel(version), "nightly" | "alpha") { "nightly" } else { "latest" }
 }
 
 /// Web `channelSwitchLabel`.
@@ -857,6 +858,8 @@ mod tests {
         assert_eq!(release_channel("0.2.0"), "stable");
         assert_eq!(release_channel("0.2.0-nightly.20261113.4"), "nightly");
         assert_eq!(release_channel("0.2.0-preview.20261113.1"), "preview");
+        assert_eq!(release_channel("0.0.1-alpha.20261130.7"), "alpha");
+        assert_eq!(update_channel("0.0.1-alpha.20261130.7"), "nightly");
         assert_eq!(release_channel("0.2.0-nightly.2026111.4"), "stable", "the date has eight digits");
         assert_eq!(release_channel("0.2.0-beta.1"), "stable");
         assert_eq!(update_channel("0.2.0-preview.20261113.1"), "latest");

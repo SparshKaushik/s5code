@@ -1,7 +1,7 @@
 name: Rune release
 
-# Builds S5 Code (Rune) for macOS arm64 and Linux x64 with a version stamped in, writes the
-# `rune-update.json` manifest the app's updater reads (apps/desktop-rune/src/desktop/updates.rs),
+# Builds S5 Code (Rune) for macOS arm64 and, unless `linux` is off, Linux x64 with a version
+# stamped in, writes the `rune-update.json` manifest the app's updater reads (updates.rs),
 # checks each archive with the stamped app itself (`--check-update-archive`), and, only when
 # dispatched with `publish`, creates the `rune-v<version>` GitHub release. Rune releases never
 # become the repository's "Latest" release, which stays Electron's.
@@ -20,6 +20,10 @@ on:
         description: "Create the GitHub release (off: build and check only)"
         type: boolean
         default: false
+      linux:
+        description: "Also build Linux x64 (off: macOS arm64 only)"
+        type: boolean
+        default: true
       notes:
         description: "Release notes shown in the app's update dialog"
         required: false
@@ -168,6 +172,7 @@ jobs:
 
   linux:
     needs: meta
+    if: ${{ inputs.linux }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -252,6 +257,7 @@ jobs:
 
   manifest:
     needs: [macos, linux]
+    if: ${{ !cancelled() && needs.macos.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.linux.result) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -265,6 +271,7 @@ jobs:
       - name: Write rune-update.json
         env:
           NOTES: ${{ inputs.notes }}
+          LINUX: ${{ inputs.linux }}
         run: |
           python3 - <<'PY'
           import datetime, glob, hashlib, json, os
@@ -274,7 +281,8 @@ jobs:
                   data = open(os.path.join("release", entry["name"]), "rb").read()
                   assert hashlib.sha256(data).hexdigest() == entry["sha256"] and len(data) == entry["size"], entry
                   files[platform] = entry
-          assert set(files) == {"macos-arm64", "linux-x64"}, files
+          expected = {"macos-arm64", "linux-x64"} if os.environ["LINUX"] == "true" else {"macos-arm64"}
+          assert set(files) == expected, files
           manifest = {
               "version": os.environ["VERSION"],
               "releaseDate": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),

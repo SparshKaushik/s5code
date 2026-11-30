@@ -240,7 +240,7 @@ fn get_json(url: &str) -> Result<Value, String> {
 /// Electron's `offerable`: a release on the track, never below a track switch's checked
 /// release, and without a switch only a newer one on this build's own track.
 pub fn offerable(candidate: &str, channel: &str, floor: Option<&str>, current: &str) -> bool {
-    let track = |v: &str| if crate::settings::about::release_channel(v) == "nightly" { "nightly" } else { "latest" };
+    let track = crate::settings::about::update_channel;
     track(candidate) == channel
         && match floor {
             Some(floor) => !newer(floor, candidate) && candidate != current,
@@ -847,6 +847,7 @@ mod tests {
         assert!(!offerable("1.2.3", "latest", None, nightly), "a saved Stable track after a restart crosses only through a switch");
         assert!(!offerable("1.2.5-nightly.20261101.1", "latest", Some("1.2.3"), nightly), "another track's release");
         assert!(offerable("1.2.5-nightly.20261101.1", "nightly", None, nightly));
+        assert!(offerable("0.0.1-alpha.20261201.2", "nightly", None, "0.0.1-alpha.20261130.1"), "daily alphas ride the Nightly track");
         assert!(!offerable(nightly, "nightly", None, nightly), "the running build");
         assert!(!offerable("1.2.3", "latest", Some("1.2.3"), "1.2.3"));
     }
