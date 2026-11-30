@@ -269,90 +269,17 @@ fn expanded_diagram(app: &App, t: &T) -> Option<El> {
     Some(el().key("diagram-lightbox").absolute(0.0, 0.0).w_full().h_full().padding(48.0).fill(rune::Color::BLACK.alpha(0.8)).child(dialog))
 }
 
+/// Rune's GFM table (web's `.chat-markdown table`): columns sized to their content that shrink,
+/// wrapping, no narrower than their longest word.
 fn table(app: &App, source: &str, t: &T, marks: Option<&Marks>, ink: rune::Color, anchor: String) -> El {
-    if source.contains("\\|") || source.lines().nth(1).is_some_and(|line| line.contains(':')) {
-        let table = Markdown::new(source)
-            .selectable(true)
-            .highlights(marks_for(marks, source))
-            .on_link_tx(md_links::open)
-            .on_link_secondary(md_links::file_menu)
-            .link_style(md_links::look(t))
-            .link_help(md_links::help)
-            .render(&style(t, ink));
-        return with_copy(app, table, source, anchor, t);
-    }
-    let lines: Vec<Vec<&str>> = source
-        .lines()
-        .enumerate()
-        .filter(|(i, _)| *i != 1)
-        .map(|(_, line)| {
-            line.trim()
-                .trim_matches('|')
-                .split('|')
-                .map(str::trim)
-                .collect()
-        })
-        .collect();
-    let columns = lines.first().map_or(0, Vec::len);
-    let mut widths = vec![0.0_f32; columns];
-    for (i, cells) in lines.iter().enumerate() {
-        for (j, cell) in cells.iter().take(columns).enumerate() {
-            let code = cell.starts_with('`') && cell.ends_with('`');
-            let font = if code {
-                theme::mono(rune::tok::TextStyle {
-                    size: 11.9,
-                    ..theme::TEXT_SM
-                })
-            } else if i == 0 {
-                theme::weight(theme::TEXT_SM, 600.0)
-            } else {
-                theme::TEXT_SM
-            };
-            let measured = rune::text::measure(cell.trim_matches('`'), &[], font, None).0;
-            widths[j] = widths[j].max(
-                measured
-                    + if code { 10.33 } else { 0.0 }
-                    + if j == 0 || j + 1 == columns {
-                        12.0
-                    } else {
-                        24.0
-                    },
-            );
-        }
-    }
-    let total: f32 = widths.iter().sum();
-    let mut table = col().w_full();
-    for (i, cells) in lines.iter().enumerate() {
-        let mut line = row().w_full();
-        for (j, cell) in cells.iter().take(columns).enumerate() {
-            let font = if i == 0 {
-                theme::weight(theme::TEXT_SM.lh(22.75), 600.0)
-            } else {
-                theme::TEXT_SM.lh(22.75)
-            };
-            line = line.child(
-                col()
-                    .w_frac(widths[j] / total.max(1.0))
-                    .min_w(0.0)
-                    .pl(if j == 0 { 0.0 } else { 12.0 })
-                    .pr(if j + 1 == columns { 0.0 } else { 12.0 })
-                    .py(if i == 0 { 8.8 } else { 7.2 })
-                    .child(
-                        Markdown::new(*cell)
-                            .highlights(marks_for(marks, cell))
-                            .on_link_tx(md_links::open)
-                            .on_link_secondary(md_links::file_menu)
-                            .link_style(md_links::look(t))
-                            .link_help(md_links::help)
-                            .selectable(true)
-                            .render(&style(t, ink).body_font(font)),
-                    ),
-            );
-        }
-        table = table
-            .child(line)
-            .child(el().w_full().h(1.0).fill(t.c.border.alpha_mul(0.6)));
-    }
+    let table = Markdown::new(source)
+        .selectable(true)
+        .highlights(marks_for(marks, source))
+        .on_link_tx(md_links::open)
+        .on_link_secondary(md_links::file_menu)
+        .link_style(md_links::look(t))
+        .link_help(md_links::help)
+        .render(&style(t, ink));
     with_copy(app, table, source, anchor, t)
 }
 
