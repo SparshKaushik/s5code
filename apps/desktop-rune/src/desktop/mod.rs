@@ -34,7 +34,6 @@ mod url_handler;
 mod url_handler_windows;
 pub mod caption;
 mod menu_bar;
-pub(crate) use menu_bar::text_menu;
 
 use std::cell::Cell;
 use std::fmt::Write;
@@ -75,7 +74,7 @@ const DEVELOPER_TOOLS: &str = "Toggle Developer Tools";
 #[derive(Default)]
 pub struct Ui {
     menu_bar: menu_bar::Ui,
-    text_menu: Option<menu_bar::TextMenu>,
+    text_menu: Option<rune::text_menu::TextMenu>,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
     pub wsl_error: Option<String>,
@@ -233,6 +232,7 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     // Electron's `trafficLightPosition` under its 52 pt topbar; the titlebar band drags.
     let handle = app.handle();
     let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true })
+        .on_text_menu(menu_bar::text_menu)
         .on_frame_drawn(move |runtime| {
             if runtime.state.ui.desktop.inspect_frame.replace(false) {
                 let tree = element_tree(&runtime.elements());
@@ -337,7 +337,6 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("desktop-application-menu-file", menu_bar::scene_file),
     ("desktop-text-menu", menu_bar::text_menu_scene),
     ("desktop-spelling", menu_bar::spelling_scene),
-    ("desktop-spelling-menu", menu_bar::spelling_menu_scene),
     ("desktop-developer-tools", |s| {
         crate::scene_clock(s);
         s.ui.desktop.element_tree = Some("window [0, 0, 1100 × 780]\n  navigation [0, 0, 264 × 780]\n    tree [0, 52, 264 × 728]\n  main [264, 0, 836 × 780]\n    textbox (focused) [412, 640, 540 × 90]\n".into());
