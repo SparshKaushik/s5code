@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 mod editor;
+mod electron;
 pub(crate) mod open_vsx;
 mod vscode;
 
@@ -32,8 +33,9 @@ pub fn library(s: &App) -> Vec<Value> {
                 .cloned(),
         )
         .collect();
-    // `useThemeCards`: published themes come last, and an id already listed wins.
-    for theme in environment_themes(s) {
+    // `useThemeCards`: published themes come last, and an id already listed wins. Electron's saved
+    // themes sit with the custom ones, so a library edited there shows here too.
+    for theme in electron::themes().iter().cloned().chain(environment_themes(s)) {
         if !out.iter().any(|v| v["id"] == theme["id"]) {
             out.push(theme);
         }
