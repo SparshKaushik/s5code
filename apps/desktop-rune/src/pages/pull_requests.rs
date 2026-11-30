@@ -2105,7 +2105,7 @@ fn compact_menu(t: &T, name: &'static str, label: &str, current: String, open: b
 fn top_bar(s: &App, t: &T, meets_overlay: bool, overlays: &mut Vec<El>) -> El {
     let u = &s.ui.pages.pull_requests;
     let title = || text("Pull requests").font(theme::SM_MEDIUM).color(t.c.foreground).truncate().shrink().min_w(0.0);
-    let bar = row().key("pr-header").w_full().h(layout::TOPBAR_H).shrink().pl(20.0).pr(crate::desktop::caption::bar_pr(s, 20.0, meets_overlay)).gap(8.0).center_y().window_drag();
+    let bar = row().key("pr-header").w_full().h(layout::TOPBAR_H).shrink().pl(crate::desktop::caption::bar_pl(s, 20.0)).pr(crate::desktop::caption::bar_pr(s, 20.0, meets_overlay)).gap(8.0).center_y().window_drag();
     let panel = (u.selected.is_none() && supported(s)).then(|| panel_control(s, t));
     let crumbs = |label: &str| row().role("navigation").label(label).gap(12.0).center_y().shrink().min_w(0.0);
     if !u.condensed {
