@@ -1,7 +1,8 @@
 //! Clerk's Frontend API as `@clerk/electron` drives it: requests marked native carry the client
 //! JWT as a bearer token and get a fresh one back in `Authorization`. A sign-in opens the provider
-//! in the system browser and returns on `s5code://app/?__clerk_oauth_attempt=…` with a
-//! `rotating_token_nonce`, which completes it.
+//! in the system browser and returns on `s5code-rune://app/?__clerk_oauth_attempt=…` with a
+//! `rotating_token_nonce`, which completes it. Rune's own scheme, since Electron S5 Code also
+//! claims `s5code://` and the OS would hand the sign-in to whichever app it picked.
 
 use serde_json::Value;
 
@@ -11,6 +12,8 @@ const API_VERSION: &str = "2026-08-20";
 const JS_VERSION: &str = "6.40.0";
 const ELECTRON_SDK_VERSION: &str = "0.1.3";
 const ATTEMPT: &str = "__clerk_oauth_attempt";
+/// The scheme Clerk returns sign-ins on: allowlist `s5code-rune://app/` as a native redirect URL.
+pub const SCHEME: &str = "s5code-rune";
 
 /// The Frontend API origin a publishable key names: `pk_live_` + base64 of `host$`.
 pub fn frontend_api(publishable_key: &str) -> Option<String> {
@@ -23,7 +26,7 @@ pub fn frontend_api(publishable_key: &str) -> Option<String> {
 }
 
 pub fn redirect_url(attempt: &str) -> String {
-    format!("s5code://app/?{ATTEMPT}={attempt}")
+    format!("{SCHEME}://app/?{ATTEMPT}={attempt}")
 }
 
 /// What the browser hands back on the deep link.
@@ -36,7 +39,7 @@ pub enum Callback {
 /// The sign-in result in a deep link, or `None` for any other link.
 pub fn callback(link: &str) -> Option<Callback> {
     let url = url::Url::parse(link).ok()?;
-    if url.scheme() != "s5code" || url.host_str() != Some("app") || !matches!(url.path(), "" | "/") {
+    if !matches!(url.scheme(), SCHEME | "s5code") || url.host_str() != Some("app") || !matches!(url.path(), "" | "/") {
         return None;
     }
     let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).filter(|v| !v.is_empty());
@@ -90,6 +93,29 @@ pub fn outcome(response: &Value) -> Outcome {
     }
     let error = &attempt["first_factor_verification"]["error"];
     Outcome::Incomplete(error["long_message"].as_str().or(error["message"].as_str()).or(attempt["status"].as_str()).unwrap_or("unknown").to_owned())
+}
+
+/// Where an email sign-in stands after a request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Done(Identity),
+    /// Clerk emailed a code that finishes the sign-in.
+    Code(Code),
+}
+
+/// A sign-in waiting on an emailed code: the first factor, or the second Clerk asks of a
+/// password on a new device (client trust).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Code {
+    pub sign_in: String,
+    pub second: bool,
+    pub email_address: String,
+}
+
+/// The emailed-code factor a sign-in offers, by its email address id.
+fn email_factor(sign_in: &Value, second: bool) -> Option<String> {
+    let key = if second { "supported_second_factors" } else { "supported_first_factors" };
+    sign_in[key].as_array()?.iter().find(|f| f["strategy"] == "email_code")?["email_address_id"].as_str().map(str::to_owned)
 }
 
 /// The signed-in user, as the Settings section names them.
@@ -179,6 +205,54 @@ impl Clerk {
         }
     }
 
+    /// `signIn.create({identifier, password})`.
+    pub fn sign_in_with_password(&mut self, email: &str, password: &str) -> Result<Step, Failure> {
+        let form = [("identifier", email), ("password", password), ("strategy", "password")];
+        let response = self.call("sign in", "POST", "/v1/client/sign_ins", &[], Some(&form))?;
+        self.next(&response)
+    }
+
+    /// `signIn.create({identifier})`, then the emailed code as the first factor.
+    pub fn email_code(&mut self, email: &str) -> Result<Step, Failure> {
+        let response = self.call("send a sign-in code", "POST", "/v1/client/sign_ins", &[], Some(&[("identifier", email)]))?;
+        self.next(&response)
+    }
+
+    pub fn resend_code(&mut self, code: &Code) -> Result<Step, Failure> {
+        self.prepare(code.sign_in.clone(), code.second, code.email_address.clone())
+    }
+
+    pub fn verify_code(&mut self, code: &Code, entered: &str) -> Result<Step, Failure> {
+        let action = if code.second { "attempt_second_factor" } else { "attempt_first_factor" };
+        let form = [("strategy", "email_code"), ("code", entered)];
+        let response = self.call("check the code", "POST", &format!("/v1/client/sign_ins/{}/{action}", code.sign_in), &[], Some(&form))?;
+        self.next(&response)
+    }
+
+    fn next(&mut self, response: &Value) -> Result<Step, Failure> {
+        let sign_in = &response["response"];
+        let id = sign_in["id"].as_str().unwrap_or_default().to_owned();
+        let status = sign_in["status"].as_str().unwrap_or("unknown");
+        let second = match status {
+            "complete" => {
+                let session = sign_in["created_session_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| Failure::new("Clerk did not start a session."))?;
+                return Ok(Step::Done(identity(response).filter(|i| i.session == session).unwrap_or(Identity { session: session.to_owned(), ..Identity::default() })));
+            }
+            "needs_first_factor" => false,
+            "needs_second_factor" | "needs_client_trust" => true,
+            other => return Err(Failure::new(format!("Could not finish signing in ({other})."))),
+        };
+        let email = email_factor(sign_in, second).ok_or_else(|| Failure::new("This account needs a verification method S5 Code cannot use here. Continue with Google instead."))?;
+        self.prepare(id, second, email)
+    }
+
+    fn prepare(&mut self, sign_in: String, second: bool, email_address: String) -> Result<Step, Failure> {
+        let action = if second { "prepare_second_factor" } else { "prepare_first_factor" };
+        let form = [("strategy", "email_code"), ("email_address_id", email_address.as_str())];
+        self.call("send a sign-in code", "POST", &format!("/v1/client/sign_ins/{sign_in}/{action}"), &[], Some(&form))?;
+        Ok(Step::Code(Code { sign_in, second, email_address }))
+    }
+
     /// A short-lived session JWT minted with `template` (the relay's audience).
     pub fn session_token(&mut self, session: &str, template: &str) -> Result<String, Failure> {
         let response = self.call("refresh your T3 Connect session", "POST", &format!("/v1/client/sessions/{session}/tokens/{template}"), &[], Some(&[]))?;
@@ -211,7 +285,12 @@ mod tests {
 
     #[test]
     fn deep_links_complete_or_fail_the_attempt_they_name() {
-        assert_eq!(redirect_url("a-1"), "s5code://app/?__clerk_oauth_attempt=a-1");
+        assert_eq!(redirect_url("a-1"), "s5code-rune://app/?__clerk_oauth_attempt=a-1");
+        let sign_in = json!({"supported_first_factors": [{"strategy": "password"}, {"strategy": "email_code", "email_address_id": "idn_1"}],
+            "supported_second_factors": [{"strategy": "totp"}]});
+        assert_eq!(email_factor(&sign_in, false).as_deref(), Some("idn_1"));
+        assert_eq!(email_factor(&sign_in, true), None, "an authenticator app cannot be answered here");
+        assert_eq!(callback("s5code-rune://app/?__clerk_oauth_attempt=a-1&rotating_token_nonce=n"), Some(Callback::Completed { attempt: "a-1".into(), nonce: "n".into() }));
         assert_eq!(callback("s5code://app/?__clerk_oauth_attempt=a-1&rotating_token_nonce=nonce-9"), Some(Callback::Completed { attempt: "a-1".into(), nonce: "nonce-9".into() }));
         assert_eq!(callback("s5code://app/?__clerk_oauth_attempt=a-1&__clerk_status=failed&__clerk_error_code=oauth_access_denied"), Some(Callback::Failed { attempt: "a-1".into(), code: "oauth_access_denied".into() }));
         assert_eq!(callback("s5code://app/settings/connections"), None);

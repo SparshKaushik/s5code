@@ -23,7 +23,7 @@ pub(super) fn register() {
     let Ok(exe) = std::env::current_exe() else { return };
     std::thread::spawn(move || {
         let command = open_command(&exe);
-        for scheme in ["s5code", "t3code"] {
+        for scheme in ["s5code", "t3code", s5_net::cloud::clerk::SCHEME] {
             let visible = format!(r"HKCR\{scheme}");
             let key = format!(r"HKCU\Software\Classes\{scheme}");
             if scheme == "t3code" && reg(&["query", &visible]) && !reg(&["query", &key, "/v", OWNER]) {

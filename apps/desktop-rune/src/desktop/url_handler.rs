@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const SCHEMES: [&str; 2] = ["s5code", "t3code"];
+/// `s5code-rune` is Rune's alone: T3 Connect sign-ins return on it (`clerk::SCHEME`).
+const SCHEMES: [&str; 3] = ["s5code", "t3code", s5_net::cloud::clerk::SCHEME];
 
 pub fn register() {
     if rune::is_headless() {
@@ -47,7 +48,7 @@ fn default_handler(mime: &str) -> Option<String> {
 
 fn should_set_default(scheme: &str, current: &str, own_entry: &str) -> bool {
     // The compatibility scheme may already belong to an upstream T3 Code installation.
-    current != own_entry && (scheme == SCHEMES[0] || current.is_empty())
+    current != own_entry && (scheme != "t3code" || current.is_empty())
 }
 
 fn applications_dir() -> Option<PathBuf> {
@@ -99,6 +100,7 @@ mod tests {
         assert!(!should_set_default("t3code", own, own));
         assert!(!should_set_default("t3code", upstream, own));
         assert!(should_set_default("s5code", upstream, own));
+        assert!(should_set_default("s5code-rune", "s5code.desktop", own), "sign-ins must come back to Rune");
     }
 
     #[test]
@@ -108,6 +110,6 @@ mod tests {
         assert_eq!(exec_target("/home/a b/$x/rune"), r#""/home/a b/\\$x/rune""#);
         let entry = entry("/home/a b/rune");
         assert!(entry.contains("Exec=\"/home/a b/rune\" %U\n"), "{entry}");
-        assert!(entry.contains("MimeType=x-scheme-handler/s5code;x-scheme-handler/t3code;\n") && entry.contains("NoDisplay=true\n"));
+        assert!(entry.contains("MimeType=x-scheme-handler/s5code;x-scheme-handler/t3code;x-scheme-handler/s5code-rune;\n") && entry.contains("NoDisplay=true\n"));
     }
 }

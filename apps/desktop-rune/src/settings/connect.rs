@@ -36,7 +36,7 @@ pub struct Ui {
     /// When the next link-state read is due; a sleeping thread wakes the app then.
     next_read: Option<Instant>,
     /// Web `openAuthPrompt`: the sign-in dialog.
-    prompt: bool,
+    pub(crate) prompt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -700,7 +700,7 @@ pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
                     .child(text(if pending.finishing { "Signing in\u{2026}" } else { "Finish signing in in your browser" }).font(theme::TEXT_SM).color(t.c.muted_foreground).grow(1.0))
                     .child(kit::Button::new("Cancel").variant("ghost").size("sm").disabled(pending.finishing).on_press(crate::cloud::cancel_sign_in).build(t)),
             ),
-            None => body.child(crate::cloud::provider_buttons(s, t, false)),
+            None => body.child(crate::cloud::sign_in_form(s, t)),
         };
         if let Some(error) = &cloud.error {
             body = body.child(text(error.clone()).font(theme::TEXT_XS).color(t.c.destructive).wrap());

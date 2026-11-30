@@ -836,6 +836,59 @@ pub fn label(path: &str) -> &str {
 }
 
 /// The nav entry a page highlights: itself, or the page that links to a detail page.
+/// Web `SidebarFooter`'s `T3ConnectSidebarSignIn`, or its avatar once signed in, which opens the
+/// account (Rune keeps it under Connections rather than Clerk's profile modal).
+fn connect_footer(s: &App, t: &T) -> Option<El> {
+    crate::cloud::config()?;
+    let footer = col().w_full().padding(8.0);
+    let Some(identity) = &s.ui.cloud.identity else {
+        return Some(
+            footer.child(
+                row()
+                    .key("settings-connect-sign-in")
+                    .w_full()
+                    .h(32.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(8.0)
+                    .hover(t.c.sidebar_row_hover)
+                    .focusable(true)
+                    .role("button")
+                    .label("Sign in to T3 Connect")
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(|s: &mut App| s.ui.settings.connect.prompt = true)
+                    .child(icon(&icons::LOG_IN, 16.0).color(t.sb.sidebar_icon_color))
+                    .child(text("Sign in to T3 Connect").font(theme::TEXT_SM).color(t.c.foreground)),
+            ),
+        );
+    };
+    let name = [identity.name.as_str(), identity.email.as_str()].into_iter().find(|v| !v.is_empty()).unwrap_or("T3 Connect account").to_owned();
+    let initial = name.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    Some(
+        footer.child(
+            row()
+                .key("settings-connect-account")
+                .padding(4.0)
+                .mb(4.0)
+                .radius(8.0)
+                .hover(t.c.sidebar_row_hover)
+                .focusable(true)
+                .role("button")
+                .label(format!("T3 Connect account: {name}"))
+                .cursor(rune::Cursor::Pointer)
+                .on_press(|s: &mut App| s.navigate(Route::Settings("connections".into())))
+                .child(
+                    el().size(28.0, 28.0)
+                        .center()
+                        .radius(14.0)
+                        .fill(t.c.primary)
+                        .child(text(initial).font(theme::XS_MEDIUM).color(t.c.primary_foreground)),
+                ),
+        ),
+    )
+}
+
 fn nav_parent(path: &str) -> &str {
     DETAIL.iter().find(|(p, ..)| *p == path).map(|(.., parent)| *parent).unwrap_or(path)
 }
@@ -1163,6 +1216,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .child(nav.grow(1.0).min_h(0.0).scroll(rune::ScrollSpec {
             stick_bottom: false,
         }).scroll_edge_fade(12.0))
+        .children(connect_footer(s, t))
         .child(el().h(1.0).w_full().fill(t.c.border));
     let mut header = row()
         .h(47.0)

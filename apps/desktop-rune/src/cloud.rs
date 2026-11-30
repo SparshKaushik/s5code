@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use rune::{El, col, icon, row, text};
+use rune::{El, TextEdit, col, el, icon, row, text};
 use s5_net::cloud::Failure;
 use s5_net::cloud::clerk::{self, Callback, Clerk, Identity};
 use s5_net::cloud::dpop::Key;
@@ -56,12 +56,25 @@ pub struct SignIn {
     pub finishing: bool,
 }
 
+/// Clerk's email sign-in: a password, or a code it emails.
+#[derive(Default)]
+pub struct EmailForm {
+    pub email: TextEdit,
+    pub password: TextEdit,
+    pub code: TextEdit,
+    /// The sign-in waiting on the emailed code.
+    pub pending: Option<clerk::Code>,
+    /// The request in flight; a reply for another is stale.
+    pub busy: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Ui {
     pub identity: Option<Identity>,
     /// The social providers the instance offers, once loaded.
     pub providers: Vec<(String, String)>,
     pub signing_in: Option<SignIn>,
+    pub email: EmailForm,
     /// The account's computers: `None` until listed.
     pub environments: Option<Result<Vec<Linked>, String>>,
     /// Each listed computer's relay status (web `RelayEnvironmentAvailability`).
@@ -96,6 +109,7 @@ pub enum Event {
     Providers(Vec<(String, String)>),
     Started { attempt: String, sign_in: String },
     Failed { attempt: String, message: String },
+    EmailCode { attempt: String, result: Result<clerk::Code, String> },
     SignedIn { attempt: String, result: Result<Identity, String> },
     Environments(Result<Vec<Linked>, Failure>),
     Status(String, Result<Status, Failure>),
@@ -424,18 +438,93 @@ fn finish(s: &mut App) {
     spawn(s, move || {
         let mut clerk = client(&config);
         let result = clerk.finish_sign_in(&sign_in, &nonce).map_err(|f| f.message);
-        if let Ok(identity) = &result {
-            let mut state = shared();
-            state.client_jwt = clerk.client_jwt.clone().or(state.client_jwt.take());
-            state.identity = Some(identity.clone());
-            state.relay.clear();
-            state.environments.clear();
-            save(&state);
-        } else {
-            keep(&clerk);
+        match &result {
+            Ok(identity) => store(&clerk, identity),
+            Err(_) => keep(&clerk),
         }
         Event::SignedIn { attempt, result }
     });
+}
+
+/// Saves the session a finished sign-in made, with the client token that holds it.
+fn store(clerk: &Clerk, identity: &Identity) {
+    let mut state = shared();
+    state.client_jwt = clerk.client_jwt.clone().or(state.client_jwt.take());
+    state.identity = Some(identity.clone());
+    state.relay.clear();
+    state.environments.clear();
+    save(&state);
+}
+
+/// One step of the email sign-in, off the UI thread.
+fn email_step(s: &mut App, job: impl FnOnce(&mut Clerk) -> Result<clerk::Step, Failure> + Send + 'static) {
+    let Some(config) = config() else { return };
+    if s.ui.cloud.email.busy.is_some() || s.ui.cloud.signing_in.is_some() {
+        return;
+    }
+    let attempt = s5_net::uuid();
+    s.ui.cloud.email.busy = Some(attempt.clone());
+    s.ui.cloud.error = None;
+    spawn(s, move || {
+        let mut clerk = client(&config);
+        let step = job(&mut clerk);
+        match step {
+            Ok(clerk::Step::Done(identity)) => {
+                store(&clerk, &identity);
+                Event::SignedIn { attempt, result: Ok(identity) }
+            }
+            Ok(clerk::Step::Code(code)) => {
+                keep(&clerk);
+                Event::EmailCode { attempt, result: Ok(code) }
+            }
+            Err(failure) => {
+                keep(&clerk);
+                Event::EmailCode { attempt, result: Err(failure.message) }
+            }
+        }
+    });
+}
+
+fn email(s: &App) -> String {
+    s.ui.cloud.email.email.text.trim().to_owned()
+}
+
+pub fn sign_in_with_password(s: &mut App) {
+    let (email, password) = (email(s), s.ui.cloud.email.password.text.clone());
+    if email.is_empty() || password.is_empty() {
+        return;
+    }
+    email_step(s, move |clerk| clerk.sign_in_with_password(&email, &password));
+}
+
+pub fn send_email_code(s: &mut App) {
+    let email = email(s);
+    if email.is_empty() {
+        s.ui.cloud.error = Some("Enter your email address.".into());
+        return;
+    }
+    email_step(s, move |clerk| clerk.email_code(&email));
+}
+
+pub fn verify_email_code(s: &mut App) {
+    let (Some(code), entered) = (s.ui.cloud.email.pending.clone(), s.ui.cloud.email.code.text.trim().to_owned()) else { return };
+    if entered.is_empty() {
+        return;
+    }
+    email_step(s, move |clerk| clerk.verify_code(&code, &entered));
+}
+
+pub fn resend_email_code(s: &mut App) {
+    let Some(code) = s.ui.cloud.email.pending.clone() else { return };
+    email_step(s, move |clerk| clerk.resend_code(&code));
+}
+
+/// Back from the code to the email form.
+pub fn email_back(s: &mut App) {
+    let form = &mut s.ui.cloud.email;
+    (form.pending, form.busy) = (None, None);
+    form.code.clear();
+    s.ui.cloud.error = None;
 }
 
 /// `s5code://app/?__clerk_oauth_attempt=…`, handed over by the OS.
@@ -532,14 +621,32 @@ fn land(s: &mut App, event: Event) {
                 ui.error = Some(message);
             }
         }
+        Event::EmailCode { attempt, result } => {
+            if ui.email.busy.as_deref() != Some(attempt.as_str()) {
+                return;
+            }
+            ui.email.busy = None;
+            match result {
+                Ok(code) => {
+                    if ui.email.pending.as_ref() != Some(&code) {
+                        ui.email.code.clear();
+                    }
+                    ui.email.pending = Some(code);
+                }
+                Err(message) => ui.error = Some(message),
+            }
+        }
         Event::SignedIn { attempt, result } => {
-            if ui.signing_in.as_ref().is_none_or(|p| p.attempt != attempt) {
+            let by_email = ui.email.busy.as_deref() == Some(attempt.as_str());
+            if !by_email && ui.signing_in.as_ref().is_none_or(|p| p.attempt != attempt) {
                 return;
             }
             ui.signing_in = None;
+            ui.email.busy = None;
             match result {
                 Ok(identity) => {
                     let user = identity.user.clone();
+                    ui.email = EmailForm::default();
                     ui.identity = Some(identity);
                     ui.environments = None;
                     ui.account = account::Account::default();
@@ -679,6 +786,76 @@ pub(crate) fn provider_buttons(s: &App, t: &T, busy: bool) -> El {
     buttons
 }
 
+/// Clerk's `<SignIn />` as this instance configures it: the social providers, then an email
+/// with its password or an emailed code. No sign-up: new accounts start with a provider.
+pub(crate) fn sign_in_form(s: &App, t: &T) -> El {
+    let form = &s.ui.cloud.email;
+    let busy = form.busy.is_some() || s.ui.cloud.signing_in.is_some();
+    if let Some(code) = &form.pending {
+        let sent = if code.second { "This device is new to your account. " } else { "" };
+        return col()
+            .w_full()
+            .gap(8.0)
+            .child(muted(format!("{sent}Enter the code sent to {}.", email(s)), t))
+            .child(
+                kit::Input::new(&form.code)
+                    .placeholder("Verification code")
+                    .disabled(busy)
+                    .on_edit(|s: &mut App| &mut s.ui.cloud.email.code)
+                    .on_submit(|s: &mut App, _| verify_email_code(s))
+                    .build(t)
+                    .single_line(),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .flex_wrap()
+                    .child(kit::Button::new("Verify").size("sm").disabled(busy || form.code.text.trim().is_empty()).on_press(verify_email_code).build(t))
+                    .child(kit::Button::new("Resend code").variant("ghost").size("sm").disabled(busy).on_press(resend_email_code).build(t))
+                    .child(kit::Button::new("Back").variant("ghost").size("sm").on_press(email_back).build(t)),
+            );
+    }
+    let divider = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el().h(1.0).grow(1.0).fill(t.c.border))
+        .child(text("or").font(theme::TEXT_XS).color(t.c.muted_foreground))
+        .child(el().h(1.0).grow(1.0).fill(t.c.border));
+    let typed = !form.email.text.trim().is_empty();
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(provider_buttons(s, t, busy))
+        .child(divider)
+        .child(
+            kit::Input::new(&form.email)
+                .placeholder("Email address")
+                .disabled(busy)
+                .on_edit(|s: &mut App| &mut s.ui.cloud.email.email)
+                .on_submit(|s: &mut App, _| sign_in_with_password(s))
+                .build(t)
+                .single_line(),
+        )
+        .child(
+            kit::Input::new(&form.password)
+                .placeholder("Password")
+                .disabled(busy)
+                .on_edit(|s: &mut App| &mut s.ui.cloud.email.password)
+                .on_submit(|s: &mut App, _| sign_in_with_password(s))
+                .build(t)
+                .single_line()
+                .secure(),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .flex_wrap()
+                .child(kit::Button::new("Sign in").size("sm").disabled(busy || !typed || form.password.text.is_empty()).on_press(sign_in_with_password).build(t))
+                .child(kit::Button::new("Email me a code").variant("ghost").size("sm").disabled(busy || !typed).on_press(send_email_code).build(t)),
+        )
+}
+
 /// The account row: sign in, the sign-in in flight, or who is signed in.
 fn account(s: &App, t: &T) -> El {
     let ui = &s.ui.cloud;
@@ -696,7 +873,13 @@ fn account(s: &App, t: &T) -> El {
                 .child(kit::Button::new("Refresh").variant("ghost-muted").size("sm").icon(&icons::REFRESH_CW).disabled(ui.loading).on_press(refresh).build(t))
                 .child(kit::Button::new("Sign out").variant("outline").size("sm").on_press(sign_out).build(t)),
         ),
-        (None, None) => ("Sign in to T3 Connect".into(), "Reach the computers linked to your account from anywhere, without pairing each one.", provider_buttons(s, t, false)),
+        (None, None) => (
+            "Sign in to T3 Connect".into(),
+            "Reach the computers linked to your account from anywhere, without pairing each one.",
+            provider_buttons(s, t, false).child(
+                kit::Button::new("Continue with email").variant("outline").size("sm").on_press(|s: &mut App| s.ui.settings.connect.prompt = true).build(t),
+            ),
+        ),
     };
     let mut copy = col()
         .grow(1.0)
@@ -825,7 +1008,7 @@ pub fn wizard_option(s: &App, t: &T) -> Option<El> {
     }
     let mut body = col().w_full().px(12.0).pb(12.0).gap(12.0);
     if !signed_in {
-        body = body.child(muted("Sign in to reach the computers linked to your account.", t)).child(provider_buttons(s, t, ui.signing_in.is_some()));
+        body = body.child(muted("Sign in to reach the computers linked to your account.", t)).child(sign_in_form(s, t));
         if let Some(error) = &ui.error {
             body = body.child(text(error.clone()).font(theme::TEXT_XS).color(t.c.destructive).wrap());
         }
@@ -940,6 +1123,22 @@ mod tests {
         land(&mut s, Event::Environments(Err(Failure::new("Could not list T3 Connect environments: HTTP 502"))));
         assert!(!s.ui.cloud.loading);
         assert_eq!(s.ui.cloud.environments, Some(Err("Could not list T3 Connect environments: HTTP 502".into())));
+    }
+
+    #[test]
+    fn email_sign_ins_wait_on_the_code_and_ignore_stale_replies() {
+        let mut s = App::new();
+        let code = clerk::Code { sign_in: "sia_2".into(), second: true, email_address: "idn_1".into() };
+        s.ui.cloud.email.busy = Some("e-1".into());
+        land(&mut s, Event::EmailCode { attempt: "e-0".into(), result: Err("stale".into()) });
+        assert_eq!((s.ui.cloud.email.busy.as_deref(), s.ui.cloud.error.as_deref()), (Some("e-1"), None));
+        land(&mut s, Event::EmailCode { attempt: "e-1".into(), result: Ok(code.clone()) });
+        assert_eq!((s.ui.cloud.email.busy.as_deref(), s.ui.cloud.email.pending.as_ref()), (None, Some(&code)));
+        s.ui.cloud.email.busy = Some("e-2".into());
+        let identity = Identity { session: "sess_2".into(), ..Identity::default() };
+        land(&mut s, Event::SignedIn { attempt: "e-2".into(), result: Ok(identity.clone()) });
+        assert_eq!(s.ui.cloud.identity.as_ref(), Some(&identity));
+        assert!(s.ui.cloud.email.pending.is_none() && s.ui.cloud.email.busy.is_none(), "a finished sign-in clears the form");
     }
 
     #[test]
