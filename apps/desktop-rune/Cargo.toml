@@ -76,3 +76,10 @@ incremental = true
 # `El::window_resize`, `El::window_maximize` (snap layouts), the drag region's window menu, and `El::spellcheck`.
 # Every Rune crate in the tree comes from the fork so none mixes the two sources.
 [patch."https://github.com/anomalyco/rune"]
+rune = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-mermaid = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-motion = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-staging = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
+rune-taffy = { git = "https://github.com/SparshKaushik/rune", rev = "d8692e28cc3c3d5c93ffbfa3a0f2b695079a2377" }
