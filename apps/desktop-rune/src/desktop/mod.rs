@@ -232,7 +232,7 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     caption::prepare();
     // Electron's `trafficLightPosition` under its 52 pt topbar; the titlebar band drags.
     let handle = app.handle();
-    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true })
+    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true, client_frame: Some(caption::CLIENT_FRAME) })
         .on_frame_drawn(move |runtime| {
             if runtime.state.ui.desktop.inspect_frame.replace(false) {
                 let tree = element_tree(&runtime.elements());
@@ -603,7 +603,10 @@ pub(crate) fn content_scale(s: &App) -> f32 {
 /// The window's content: the app at its zoom. Zoom draws the app
 /// `k` times larger over a window `1/k` the size, as Chromium's zoom factor lays a page out.
 pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El {
-    let size = cx.layout_size(FRAME);
+    let window = cx.layout_size(FRAME);
+    // The app sees the content's size: a Linux client frame's margin is outside it.
+    let [l, top, r, b] = rune::client_frame_margin();
+    let size = window.map(|[w, h]| [(w - l - r).max(0.0), (h - top - b).max(0.0)]);
     s.ui.desktop.window.set(size);
     let k = content_scale(s);
     let menu_visible = !cfg!(target_os = "macos") && s.ui.desktop.menu_bar.visible;
@@ -624,7 +627,10 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
         caption::view(s, t, size, &mut overlays);
     }
     menu_bar::text_menu_view(s, t, &mut overlays);
-    let frame = el().key(FRAME).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays)
+    let scale = cx.env().scale;
+    let content = el().key("window-content").child(app).children(developer_tools(s, t)).children(overlays);
+    let (content, around) = caption::client_frame(content, t, !s.ui.notify.background, window, scale);
+    let frame = el().key(FRAME).w_full().h_full().children(around).child(content)
         .on_window_focus(|s: &mut App, focused, tx| {
             crate::notify::window_focus(s, focused);
             if !cfg!(target_os = "macos") {
@@ -641,7 +647,6 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
         }
         true
     });
-    let scale = cx.env().scale;
     frame.on_screen_layout(move |s: &mut App, [x, y, _, _]| {
         s.ui.desktop.origin = Some([(x * scale).round() as i32, (y * scale).round() as i32]);
     })

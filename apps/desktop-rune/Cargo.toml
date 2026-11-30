@@ -77,10 +77,10 @@ incremental = true
 # window menu, the outside resize borders on Windows, and `El::spellcheck`.
 # Every Rune crate in the tree comes from the fork so none mixes the two sources.
 [patch."https://github.com/anomalyco/rune"]
-rune = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-mermaid = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-motion = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-staging = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
-rune-taffy = { git = "https://github.com/SparshKaushik/rune", rev = "18a6d18ea8f170bf0d1133c9c8225efdd81d4ae1" }
+rune = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-mermaid = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-motion = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-staging = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
+rune-taffy = { git = "https://github.com/SparshKaushik/rune", rev = "ee1dba27019f6b32d9e71bd0482e12331ad60829" }
