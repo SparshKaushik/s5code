@@ -403,9 +403,9 @@ pub(super) fn focus(s: &mut App, focused: bool, _: &mut Tx) {
 pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
     let ui = &s.ui.desktop.menu_bar;
     let k = kit::theme(t);
-    overlays.push(kit::motion::layer().key("app-menu-outside")
+    let outside = kit::motion::layer().key("app-menu-outside")
         .preserve_focus_on_press(true).keeps_text_selection()
-        .on_press(|s: &mut App| s.ui.desktop.menu_bar.close()));
+        .on_press(|s: &mut App| s.ui.desktop.menu_bar.close());
     let mut popups = Vec::new();
     let mut bar = row().key("app-menu-bar").transition(rune::Transition::none()).role("menubar").label("Application menu")
         .w_full().h(HEIGHT - 1.).px(5.).gap(2.).center_y().fill(t.c.background)
@@ -452,9 +452,12 @@ pub(super) fn view(s: &App, t: &T, overlays: &mut Vec<El>) {
             .min_width(if group == Group::View { 300. } else { 250. }).gutter(2.)
             .build(&k, &mut popups).self_center());
     }
-    overlays.push(col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT).transition(rune::Transition::none())
-        .instant_changes().child(bar).child(el().w_full().h(1.).fill(t.c.border)));
-    overlays.extend(popups);
+    let bar = col().pin(Some(0.), Some(0.), Some(0.), None).h(HEIGHT).transition(rune::Transition::none())
+        .instant_changes().child(bar).child(el().w_full().h(1.).fill(t.c.border));
+    // One modal over the app, so the bar takes the pointer over a dialog too: Rune leaves input
+    // only to the topmost modal, as Electron's native bar sits outside the page.
+    overlays.push(kit::motion::layer().key("app-menu").modal(false, |s: &mut App| s.ui.desktop.menu_bar.close())
+        .child(outside).child(bar).children(popups));
 }
 
 pub(super) fn scene(s: &mut App) {

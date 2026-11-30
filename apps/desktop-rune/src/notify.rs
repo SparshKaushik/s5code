@@ -6,6 +6,7 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod sound;
 
 use std::collections::{HashMap, HashSet};
 
@@ -105,7 +106,7 @@ pub struct Ui {
     badge: usize,
     clicked: Option<String>,
     applied_mode: Option<String>,
-    sounds: Option<[rune::Player; 2]>,
+    sounds: Option<[sound::Sound; 2]>,
 }
 
 fn mode(s: &App) -> &str {
@@ -346,26 +347,15 @@ fn present(s: &mut App, environment: &str, id: &str, description: String, status
 }
 
 fn play_sound(s: &mut App, kind: Kind) {
-    let sounds = s.ui.notify.sounds.get_or_insert_with(|| {
-        let dir = std::env::temp_dir().join("s5code-rune-sounds");
-        let _ = std::fs::create_dir_all(&dir);
-        let clip = |name: &str, bytes: &[u8]| {
-            let path = dir.join(name);
-            if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-                let _ = std::fs::write(&path, bytes);
-            }
-            rune::Player::audio(path)
-        };
-        [
-            clip("notification-completion.mp3", include_bytes!("../assets/notification-completion.mp3")),
-            clip("notification-input.mp3", include_bytes!("../assets/notification-input.mp3")),
-        ]
-    });
-    let player = &sounds[if kind == Kind::Completion { 0 } else { 1 }];
-    // A sound already playing is not restarted on top of itself.
-    if !player.is_playing() {
-        player.play();
-    }
+    let sounds = s.ui.notify.sounds.get_or_insert_with(sounds);
+    sounds[if kind == Kind::Completion { 0 } else { 1 }].play();
+}
+
+fn sounds() -> [sound::Sound; 2] {
+    [
+        sound::Sound::new("notification-completion.mp3", include_bytes!("../assets/notification-completion.mp3")),
+        sound::Sound::new("notification-input.mp3", include_bytes!("../assets/notification-input.mp3")),
+    ]
 }
 
 /// The in-app notification, a toast in the app's stack as web's coordinator raises it.
@@ -729,10 +719,8 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
     fn the_notification_sounds_open() {
-        for name in ["notification-completion.mp3", "notification-input.mp3"] {
-            let clip = rune::Player::audio(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name));
-            assert_eq!(clip.state(), rune::PlayerState::Ready, "{name}");
-            assert!(clip.duration().is_some_and(|d| d > 0.1), "{name}: {:?}", clip.duration());
+        for clip in sounds() {
+            assert!(clip.duration().is_some_and(|d| d > 0.1), "{:?}", clip.duration());
         }
     }
 
