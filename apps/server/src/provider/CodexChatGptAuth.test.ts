@@ -14,15 +14,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
 import { subscribeChatGptHandoff } from "./CodexChatGptHandoff.ts";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
-import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
@@ -37,16 +36,29 @@ const instanceId = ProviderInstanceId.make("managed-codex-test");
 const makeHarnessFor = Effect.fnUntraced(function* (
   instanceId: ProviderInstanceId,
   bytes: Map<string, Uint8Array> = new Map(),
-  failAnalytics = false,
 ) {
   const environmentId = environmentIds.get(bytes) ?? EnvironmentId.make(NodeCrypto.randomUUID());
   environmentIds.set(bytes, environmentId);
   const environment = ServerEnvironment.ServerEnvironmentIdentity.of({
     getEnvironmentId: Effect.succeed(environmentId),
   });
-  const keys = yield* Effect.promise(() => generateKeyPair("RS256"));
-  const jwk = yield* Effect.promise(() => exportJWK(keys.publicKey));
-  const untrustedKeys = yield* Effect.promise(() => generateKeyPair("RS256"));
+  const signingKeyFor = (kid: string) => {
+    const pair = NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+    return {
+      kid,
+      privateKey: pair.privateKey,
+      publicJwk: { ...pair.publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" },
+    };
+  };
+  let signingKey = signingKeyFor("test");
+  let jwksRequests = 0;
+  const untrustedKeys = NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const signIdToken = (claims: Record<string, unknown>, privateKey: NodeCrypto.KeyObject) => {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const signingInput = `${encode({ alg: "RS256", kid: signingKey.kid })}.${encode(claims)}`;
+    const signature = NodeCrypto.sign("sha256", Buffer.from(signingInput), privateKey);
+    return `${signingInput}.${signature.toString("base64url")}`;
+  };
   const secrets = ServerSecretStore.ServerSecretStore.of({
     get: (name) => Effect.sync(() => Option.fromUndefinedOr(bytes.get(name))),
     set: (name, value) =>
@@ -99,9 +111,8 @@ const makeHarnessFor = Effect.fnUntraced(function* (
               return;
             }
             if (request.url === "/jwks") {
-              response.end(
-                JSON.stringify({ keys: [{ ...jwk, kid: "test", alg: "RS256", use: "sig" }] }),
-              );
+              jwksRequests += 1;
+              response.end(JSON.stringify({ keys: [signingKey.publicJwk] }));
               return;
             }
             if (request.url === "/revoke") {
@@ -167,21 +178,20 @@ const makeHarnessFor = Effect.fnUntraced(function* (
                   .digest("base64url"),
                 authorize.searchParams.get("code_challenge"),
               );
-              const token = await new SignJWT({
-                nonce: invalidNonce ? "incorrect" : authorize.searchParams.get("nonce"),
-                email,
-              })
-                .setProtectedHeader({ alg: "RS256", kid: "test" })
-                .setIssuer(identityFailure === "issuer" ? "https://untrusted-issuer.test" : origin)
-                .setAudience(
-                  identityFailure === "audience"
-                    ? "oaiapp_untrusted_audience"
-                    : body.get("client_id")!,
-                )
-                .setSubject(subject)
-                .setIssuedAt()
-                .setExpirationTime("1h")
-                .sign(identityFailure === "signature" ? untrustedKeys.privateKey : keys.privateKey);
+              const token = signIdToken(
+                {
+                  nonce: invalidNonce ? "incorrect" : authorize.searchParams.get("nonce"),
+                  email,
+                  iss: identityFailure === "issuer" ? "https://untrusted-issuer.test" : origin,
+                  aud:
+                    identityFailure === "audience"
+                      ? "oaiapp_untrusted_audience"
+                      : body.get("client_id")!,
+                  sub: subject,
+                  exp: 4_102_444_800,
+                },
+                identityFailure === "signature" ? untrustedKeys.privateKey : signingKey.privateKey,
+              );
               response.end(
                 JSON.stringify({
                   access_token: "initial-access",
@@ -212,26 +222,11 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("mock address");
   origin = `http://127.0.0.1:${address.port}`;
-  const analyticsEvents: {
-    event: string;
-    properties: Readonly<Record<string, unknown>> | undefined;
-  }[] = [];
-  const analytics = AnalyticsService.AnalyticsService.of({
-    record: (event, properties) =>
-      failAnalytics
-        ? Effect.die("analytics unavailable")
-        : Effect.sync(() => {
-            analyticsEvents.push({ event, properties });
-          }),
-    flush: Effect.void,
-    recordOwners: () => Effect.void,
-  });
   const auth = yield* makeCodexChatGptAuth({
     instanceId,
     discoveryUrl: `${origin}/discovery`,
     resource: `${origin}/v1`,
   }).pipe(
-    Effect.provideService(AnalyticsService.AnalyticsService, analytics),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
   );
@@ -283,7 +278,10 @@ const makeHarnessFor = Effect.fnUntraced(function* (
   });
   return {
     auth,
-    analyticsEvents,
+    jwksRequests: () => jwksRequests,
+    rotateSigningKey: () => {
+      signingKey = signingKeyFor("rotated");
+    },
     secrets,
     environmentId,
     bytes,
@@ -298,7 +296,7 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         },
         "owner",
         { discoveryUrl: `${origin}/discovery`, resource: `${origin}/v1` },
-      ).pipe(Stream.provideService(AnalyticsService.AnalyticsService, analytics)),
+      ),
     finishCallback: (state: { authorizationUrl: string | null }) =>
       Effect.promise(() => fetch(prepareCallback(state))),
     destination: Effect.gen(function* () {
@@ -320,7 +318,6 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         discoveryUrl: `${origin}/discovery`,
         resource: `${origin}/v1`,
       }).pipe(
-        Effect.provideService(AnalyticsService.AnalyticsService, analytics),
         Effect.provideService(ServerSecretStore.ServerSecretStore, destinationStore),
         Effect.provideService(ServerEnvironment.ServerEnvironmentIdentity, environment),
       );
@@ -385,8 +382,8 @@ const makeHarnessFor = Effect.fnUntraced(function* (
     setIdentityFailure: (value: "issuer" | "audience" | "signature") => {
       identityFailure = value;
     },
-    mismatchCallbackState: () => {
-      mismatchedState = true;
+    mismatchCallbackState: (value = true) => {
+      mismatchedState = value;
     },
     setCallbackClientId: (value: string) => {
       callbackClientId = value;
@@ -649,6 +646,17 @@ it.effect(
           h.exchanges[2]!.get("redirect_uri"),
           reconnect.searchParams.get("redirect_uri"),
         );
+        assert.strictEqual(h.jwksRequests(), 1);
+        h.rotateSigningKey();
+        yield* h.auth.controller.logout(Effect.void);
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        assert.strictEqual(h.jwksRequests(), 2);
+        yield* TestClock.adjust("10 minutes");
+        yield* h.auth.controller.logout(Effect.void);
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        assert.strictEqual(h.jwksRequests(), 3);
       }),
     ),
 );
@@ -844,16 +852,24 @@ it.effect(
     ),
 );
 
-it.effect("rejects mismatched callback state before any token exchange or credential write", () =>
+it.effect("rejects mismatched callback state and keeps waiting for the real redirect", () =>
   provision(
     Effect.gen(function* () {
       const h = yield* makeHarness;
       h.mismatchCallbackState();
       yield* h.signIn;
-      assert.include((yield* h.phase("failed")).message!, "could not be verified");
+      assert.include(h.callbackResponses[0]!.body, "does not belong to the active sign-in");
       assert.strictEqual(h.exchanges.length, 0);
       assert.deepEqual(h.storedRecords(), []);
       assert.isTrue(Option.isNone(yield* h.auth.read));
+      h.mismatchCallbackState(false);
+      const waiting = yield* h.phase("waiting");
+      const redirectUri = new URL(waiting.authorizationUrl!).searchParams.get("redirect_uri")!;
+      const unparsable = yield* Effect.promise(() => fetch(`${new URL(redirectUri).origin}//`));
+      assert.strictEqual(unparsable.status, 404);
+      yield* h.finishCallback(waiting);
+      yield* h.phase("succeeded");
+      assert.strictEqual(h.exchanges.length, 1);
     }),
   ),
 );
@@ -1352,6 +1368,70 @@ it.effect("an expired initial code retains the issued ID for a fresh authorizati
   ),
 );
 
+it.effect.each([false, true])(
+  "removes only the selected incomplete connection across restart (authenticated: %s)",
+  (authenticated) =>
+    provision(
+      Effect.gen(function* () {
+        const h = yield* makeHarness;
+        if (authenticated) {
+          yield* h.signIn;
+          yield* h.phase("succeeded");
+        }
+        const credentials = yield* h.auth.read;
+        h.setCallbackClientId("oaiapp_failed");
+        h.setCodeError("invalid_grant");
+        yield* h.changeAccount;
+        const failed = yield* h.phase("failed");
+        const methodId = "chatgpt-profile:oaiapp_failed";
+        assert.isTrue(failed.methods!.find((method) => method.id === methodId)?.canRemove);
+        h.setCallbackClientId("oaiapp_other_failed");
+        yield* h.changeAccount;
+        yield* h.phase("failed");
+        const { waiting } = yield* h.startRemote(methodId);
+        const busy = yield* Effect.flip(h.auth.controller.removeMethod!(methodId));
+        assert.include(busy.detail, "Finish or cancel");
+        yield* h.auth.controller.cancel("owner", waiting.flowId!);
+        const removed = yield* h.auth.controller.removeMethod!(methodId);
+        assert.isFalse(removed.methods!.some((method) => method.id === methodId));
+        assert.isTrue(
+          removed.methods!.some((method) => method.id === "chatgpt-profile:oaiapp_other_failed"),
+        );
+        assert.deepEqual(yield* h.auth.read, credentials);
+        h.setCallbackClientId("oaiapp_new_failed");
+        yield* h.changeAccount;
+        const next = yield* h.phase("failed");
+        const profiles = next.methods!.filter((method) => method.id.startsWith("chatgpt-profile:"));
+        assert.strictEqual(new Set(profiles.map((method) => method.name)).size, profiles.length);
+        yield* h.auth.controller.removeMethod!("chatgpt-profile:oaiapp_new_failed");
+        const last = yield* h.auth.controller.removeMethod!("chatgpt-profile:oaiapp_other_failed");
+        assert.strictEqual(
+          last.methods!.filter((method) => method.id.startsWith("chatgpt-profile:")).length,
+          authenticated ? 1 : 0,
+        );
+        const restarted = yield* h.recreateAuth;
+        yield* restarted.controller.refreshMethods!;
+        const state = yield* restarted.controller.subscribe("owner").pipe(Stream.runHead);
+        assert.deepEqual(Option.getOrThrow(state).methods, last.methods);
+        if (authenticated) {
+          assert.isFalse(
+            last.methods!.find((method) => method.id === "chatgpt-profile:oaiapp_test")?.canRemove,
+          );
+          yield* Effect.flip(h.auth.controller.removeMethod!("chatgpt-profile:oaiapp_test"));
+          yield* h.auth.controller.logout(Effect.void);
+        }
+        h.setCodeError(undefined);
+        h.setCallbackClientId("oaiapp_test");
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        assert.strictEqual(
+          h.authorizationRequests.at(-1)!.searchParams.get("client_id"),
+          authenticated ? "oaiapp_test" : "dynamic_agent_client",
+        );
+      }),
+    ),
+);
+
 it.effect("identity-only sign-in requests consent on an explicit retry, then rechecks scopes", () =>
   provision(
     Effect.gen(function* () {
@@ -1481,24 +1561,6 @@ it.effect("primary completes OAuth and destination imports and owns the refresh 
       );
       assert.isTrue(stopped);
       assert.strictEqual(imported.phase, "succeeded");
-      assert.deepStrictEqual(
-        h.analyticsEvents.map(({ event }) => event),
-        [
-          "chatgpt.auth.started",
-          "chatgpt.auth.completed",
-          "chatgpt.transfer.started",
-          "chatgpt.transfer.completed",
-        ],
-      );
-      assert.isTrue(
-        h.analyticsEvents.every(({ properties }) => properties?.flow === "primary_handoff"),
-      );
-      assert.strictEqual(h.analyticsEvents[1]?.properties?.outcome, "succeeded");
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.outcome, "succeeded");
-      assert.notProperty(h.analyticsEvents[1]?.properties ?? {}, "connectedAccountCount");
-      assert.strictEqual(h.analyticsEvents[1]?.properties?.intent, "different_account");
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.connectedAccountCount, 1);
-      assert.strictEqual(h.analyticsEvents[3]?.properties?.savedConnectionCount, 1);
       const saved = Option.getOrThrow(yield* destination.auth.read);
       assert.strictEqual(saved.clientId, result.profile.registration.clientId);
       assert.strictEqual(saved.refreshToken, "initial-refresh");
@@ -1613,24 +1675,18 @@ it.effect(
         const callback = new URL(
           new URL(state.authorizationUrl!).searchParams.get("redirect_uri")!,
         );
-        const request = yield* Effect.tryPromise(() => fetch(callback)).pipe(Effect.result);
-        assert.strictEqual(request._tag, "Failure");
+        const rejected = yield* Effect.promise(() =>
+          fetch(callback).then(
+            () => false,
+            () => true,
+          ),
+        );
+        assert.isTrue(rejected);
         assert.isTrue(Option.isNone(yield* h.auth.read));
       }),
     ),
 );
 
-it.effect("telemetry failures do not fail a verified ChatGPT sign-in", () =>
-  provision(
-    Effect.gen(function* () {
-      const h = yield* makeHarnessFor(instanceId, new Map(), true);
-      yield* h.signIn;
-      const state = yield* h.phase("succeeded");
-      assert.strictEqual(state.phase, "succeeded");
-      assert.isTrue(Option.isSome(yield* h.auth.read));
-    }),
-  ),
-);
 it.effect("a running session renews its bound profile but refuses a replacement sign-in", () =>
   provision(
     Effect.gen(function* () {

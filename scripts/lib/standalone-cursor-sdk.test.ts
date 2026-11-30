@@ -21,8 +21,8 @@ it("resolves the pinned SDK's native helpers from the standalone cache", async (
     );
     // Run the actual SDK resolver, with the filesystem primitives it imports.
     const resolverSource = source.slice(
-      source.indexOf("function D61($){"),
-      source.indexOf("function A61($){"),
+      source.indexOf("function USt(e){"),
+      source.indexOf("function FSt(e){"),
     );
     const env: NodeJS.ProcessEnv = {
       T3CODE_CURSOR_SDK_PLATFORM_DIR: NodePath.join(directory, "cache"),
@@ -35,12 +35,13 @@ it("resolves the pinned SDK's native helpers from the standalone cache", async (
         execPath: NodePath.join(directory, "bin/server"),
         env,
       },
-      U61: NodePath.join,
-      Iw0: NodePath.resolve,
-      Kh0: NodePath.dirname,
-      Yh1: NodePath.parse,
-      Oo8: () => undefined,
-      Fo8: () => false,
+      MSt: NodePath.join,
+      M1e: NodePath.resolve,
+      mze: NodePath.dirname,
+      sYt: NodePath.parse,
+      lon: () => undefined,
+      con: () => false,
+      don: undefined,
     }) as (input: {
       relativePath: string;
       excludedWorkspaceDirs: string[];

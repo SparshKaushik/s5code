@@ -1,0 +1,52 @@
+name: Rune alpha (daily)
+
+# Cron only runs from the default branch, so this lives on main and dispatches
+# rune-release.yml on the Rune branch when it has moved since the last alpha release.
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Release even if the branch has not changed"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: rune-alpha
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    if: github.repository == 'SparshKaushik/s5code'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Dispatch alpha release when the branch moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: feat/rune-desktop-prototype
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GH_REPO/commits/$BRANCH" --jq .sha)
+          last=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq '[.[] | select(.tag_name | startswith("rune-v")) | select(.tag_name | contains("-alpha."))][0].target_commitish // ""')
+          echo "branch head: $head, last alpha: ${last:-none}"
+          if [[ "$head" == "$last" && "$FORCE" != "true" ]]; then
+            echo "No changes since the last alpha."
+            exit 0
+          fi
+          base=$(gh api "repos/$GH_REPO/contents/apps/desktop-rune/Cargo.toml?ref=$head" --jq .content \
+            | base64 -d | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)
+          version="$base-alpha.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+          notes="Automated alpha of $BRANCH at ${head:0:10}."
+          [[ -n "$last" ]] && notes+=" Changes: https://github.com/$GH_REPO/compare/$last...$head"
+          echo "Dispatching rune-release.yml for $version"
+          gh workflow run rune-release.yml --ref "$BRANCH" \
+            -f version="$version" -f prerelease=true -f publish=true -f linux=false -f notes="$notes"

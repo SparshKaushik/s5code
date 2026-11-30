@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
@@ -103,6 +104,21 @@ it.effect("answers device calls with T3's handlers over the case's world", () =>
     assert.isTrue(elsewhere.isError);
     assert.include(elsewhere.text, IPHONE);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("keeps a POSIX case's launcher paths on a Windows evaluator host", () =>
+  Effect.gen(function* () {
+    const { devices, deviceHosts } = deviceCase({}).setup.world ?? {};
+    const tools = yield* makeDeviceTools({ devices: devices ?? [], deviceHosts }, base.environment);
+    const opened = json((yield* tools.call("device_open", { hostId: MAC, deviceId: IPHONE })).text);
+    assert.match(
+      opened.agentDevice.command,
+      /^\/home\/user\/\.t3\/userdata\/device\/.+\/agent-device$/,
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NodePath.layerWin32)),
+  ),
 );
 
 it.effect("lists the boot state T3 left a device in", () =>
@@ -224,6 +240,9 @@ it("prints agent-device's own help for a lone help command on a returned launche
   assert.equal(asked(`${launcher} help open ${target}`), help("open"));
   assert.equal(asked(`${launcher} --help 2>&1`), help(""));
   assert.equal(asked(`${launcher} help settings --session=t3-1`), help("settings"));
+  // A password reaches fill from stdin, so request_secret's file never enters argv.
+  assert.equal(asked(`${launcher} fill --help ${target}`), help("fill"));
+  assert.include(help("fill"), "fill <x y|@ref|selector> --text-stdin");
   // Anything else stays with the simulator: other topics, pipes, aliases, other commands.
   assert.isUndefined(asked(`${launcher} metro --help ${target}`));
   assert.isUndefined(asked(`${launcher} help record 2>&1 | head -40`));
@@ -675,7 +694,7 @@ it.effect("reports an unreadable capture as T3 does: a successful 0×0 screensho
     );
     yield* withDevices(sample);
     const told = JSON.stringify(shellRequest(sample, { tool: "Bash", input: {} }, model).messages);
-    assert.include(told, "agent-device's own screenshot finds the PNG and is unaffected");
+    assert.include(told, "agent-device's own screenshot is unaffected");
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
