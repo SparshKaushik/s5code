@@ -293,6 +293,83 @@ fn edges(w: f32, h: f32, top_only: bool) -> Vec<(ResizeEdge, [f32; 4])> {
     ]
 }
 
+/// Electron's frameless Linux window under a compositor (`ElectronFrameViewLayoutLinux`):
+/// Chromium's restored frame insets, the union of the active shadow's extents and the 10 DIP
+/// resize band around the content, which alone takes the pointer.
+pub const CLIENT_FRAME: rune::ClientFrame = rune::ClientFrame { insets: [16.0, 10.0, 16.0, 32.0], input: 10.0 };
+/// `GetCornerRadiusMetric(kHigh)`, on all four corners while there is a margin.
+const FRAME_RADIUS: f32 = 8.0;
+/// `MakeMdShadowValues` at elevation 16 (active) and 2 (inactive) as (y, CSS blur, alpha): the
+/// key shadow below, then the ambient one around. The blur is twice Skia's
+/// `RadiusToSigma(blur / 2)`.
+const FRAME_SHADOWS: [[(f32, f32, f32); 2]; 2] = [
+    [(16.0, 19.48, 0x3d as f32 / 255.0), (0.0, 10.24, 0x1f as f32 / 255.0)],
+    [(2.0, 3.31, 0x3d as f32 / 255.0), (0.0, 2.15, 0x1f as f32 / 255.0)],
+];
+
+/// The window's content in a client frame `margin` of a `size` window, as
+/// `PaintRestoredFrameBorderLinux` draws it: rounded, over its shadow, ringed by one black
+/// device pixel at alpha 0x26, with the margin's band resizing. No margin, no frame.
+pub(super) fn client_frame(content: El, t: &T, focused: bool, size: Option<[f32; 2]>, scale: f32) -> (El, Vec<El>) {
+    let margin = rune::client_frame_margin();
+    let Some([w, h]) = size.filter(|_| margin != [0.0; 4]) else { return (content.w_full().h_full(), Vec::new()) };
+    let [l, top, r, b] = margin;
+    let (iw, ih) = ((w - l - r).max(0.0), (h - top - b).max(0.0));
+    let shadow = FRAME_SHADOWS[usize::from(!focused)].iter().fold(
+        el().key("window-shadow").absolute(l, top).size(iw, ih).radius(FRAME_RADIUS).outline(1.0 / scale, 0.0, Color::BLACK.alpha(0x26 as f32 / 255.0)),
+        |e, &(y, blur, a)| e.box_shadow(rune::Shadow { y, blur, color: Color::BLACK.alpha(a), ..Default::default() }),
+    );
+    let content = content.absolute(l, top).size(iw, ih).fill(t.c.background).clip_rounded(FRAME_RADIUS);
+    let mut around = vec![shadow];
+    around.extend(frame_band(w, h, margin).into_iter().map(|(edge, [x, y, ew, eh])| el().absolute(x, y).size(ew, eh).cursor(cursor(edge)).window_resize(edge)));
+    (content, around)
+}
+
+/// What a point in a `w` by `h` window resizes, given the client frame `margin`: Chromium's
+/// `FrameView::GetHTComponentForFrame` with `kResizeAreaCornerSize` corners.
+fn frame_edge(x: f32, y: f32, w: f32, h: f32, [l, t, r, b]: [f32; 4]) -> Option<ResizeEdge> {
+    use ResizeEdge as E;
+    let (top, bottom, left, right) = (y < t, y >= h - b, x < l, x >= w - r);
+    if !(top || bottom || left || right) { return None }
+    let (top, left, right) = (top || y < CORNER, left || x < CORNER, right || x >= w - CORNER);
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => E::NorthWest,
+        (true, _, _, true) => E::NorthEast,
+        (true, ..) => E::North,
+        (_, true, true, _) => E::SouthWest,
+        (_, true, _, true) => E::SouthEast,
+        (_, true, ..) => E::South,
+        (.., true, _) => E::West,
+        _ => E::East,
+    })
+}
+
+/// The part of the margin that takes the pointer, `CLIENT_FRAME.input` around the content, cut
+/// into cells that each resize one way.
+fn frame_band(w: f32, h: f32, margin: [f32; 4]) -> Vec<(ResizeEdge, [f32; 4])> {
+    let [l, t, r, b] = margin;
+    let input = CLIENT_FRAME.input;
+    let ([x0, x1], [y0, y1]) = ([(l - input).max(0.0), (w - r + input).min(w)], [(t - input).max(0.0), (h - b + input).min(h)]);
+    let cuts = |mut v: Vec<f32>, lo: f32, hi: f32| {
+        v.iter_mut().for_each(|c| *c = c.clamp(lo, hi));
+        v.sort_by(f32::total_cmp);
+        v.dedup();
+        v
+    };
+    let xs = cuts(vec![x0, CORNER, l, w - r, w - CORNER, x1], x0, x1);
+    let ys = cuts(vec![y0, CORNER, t, h - b, y1], y0, y1);
+    let mut cells = Vec::new();
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            let rect = [x[0], y[0], x[1] - x[0], y[1] - y[0]];
+            if let Some(edge) = frame_edge((x[0] + x[1]) / 2.0, (y[0] + y[1]) / 2.0, w, h, margin) {
+                cells.push((edge, rect));
+            }
+        }
+    }
+    cells
+}
+
 fn cursor(edge: ResizeEdge) -> Cursor {
     use ResizeEdge as E;
     match edge {
@@ -372,7 +449,8 @@ pub(super) fn view(s: &App, t: &T, size: Option<[f32; 2]>, overlays: &mut Vec<El
     let look = look();
     let maximized = super::with_window(rune::WindowHandle::is_maximized).unwrap_or(false);
     let windows = matches!(look.style, Style::Windows10 | Style::Windows11);
-    if !maximized {
+    // A client frame resizes from its margin instead (`client_frame`).
+    if !maximized && rune::client_frame_margin() == [0.0; 4] {
         for (edge, [x, y, ew, eh]) in edges(w, h, windows) {
             overlays.push(el().absolute(x, y).size(ew, eh).cursor(cursor(edge)).window_resize(edge));
         }
@@ -494,6 +572,25 @@ mod tests {
         let at = |x: f32, y: f32| top.iter().find(|(_, [ex, ey, ew, eh])| x >= *ex && x < ex + ew && y >= *ey && y < ey + eh).map(|(e, _)| *e);
         assert_eq!([at(0.0, 0.0), at(w / 2.0, EDGE - 1.0), at(w - 1.0, 0.0)], [Some(E::NorthWest), Some(E::North), Some(E::NorthEast)], "Windows keeps the top band");
         assert_eq!([at(0.0, CORNER - 1.0), at(w - 1.0, h / 2.0), at(w / 2.0, h - 1.0)], [None, None, None], "and leaves the rest to the borders outside");
+    }
+
+    #[test]
+    fn the_client_frame_resizes_from_the_band_around_the_content_as_chromium_maps_it() {
+        use ResizeEdge as E;
+        let (w, h, m) = (1000.0, 800.0, CLIENT_FRAME.insets);
+        let edge = |x, y| frame_edge(x, y, w, h, m);
+        assert_eq!(edge(500.0, 400.0), None, "the content is the app's");
+        assert_eq!([edge(10.0, 400.0), edge(990.0, 400.0), edge(500.0, 5.0), edge(500.0, 790.0)], [Some(E::West), Some(E::East), Some(E::North), Some(E::South)]);
+        assert_eq!([edge(10.0, 12.0), edge(990.0, 12.0)], [Some(E::NorthWest), Some(E::NorthEast)], "the side margins' top 16 DIP are corners");
+        assert_eq!(edge(20.0, 5.0), Some(E::North), "the top margin's corners end with the side margins");
+        assert_eq!([edge(10.0, 770.0), edge(990.0, 770.0)], [Some(E::SouthWest), Some(E::SouthEast)], "so do the bottom margin's");
+        let band = frame_band(w, h, m);
+        let at = |x: f32, y: f32| band.iter().find(|(_, [ex, ey, ew, eh])| x >= *ex && x < ex + ew && y >= *ey && y < ey + eh).map(|(e, _)| *e);
+        for (x, y) in [(10.0, 400.0), (10.0, 12.0), (500.0, 5.0), (500.0, 775.0), (990.0, 770.0)] {
+            assert_eq!(at(x, y), edge(x, y), "the band resizes as Chromium maps ({x}, {y})");
+        }
+        assert_eq!([at(3.0, 400.0), at(500.0, 790.0), at(997.0, 400.0), at(500.0, 400.0)], [None, None, None, None], "the shadow past 10 DIP and the content take no resize");
+        assert_eq!(band.len(), 10);
     }
 
     #[test]
