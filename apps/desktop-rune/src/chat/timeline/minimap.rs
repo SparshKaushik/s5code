@@ -319,7 +319,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
         .pin(Some(STRIP_LEFT), Some(((body_h - rail_h) / 2.0).max(0.0)), None, None)
         .w(hit)
         .h(rail_h)
-        .hover_focus_group()
+        .hover_group()
         .on_hover_change(move |app: &mut App, inside, _: &mut Tx| {
             if !inside {
                 let state = &mut app.ui.chat.timeline.minimap;
@@ -339,7 +339,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 let (list, row) = (list.clone(), items[index].key.clone());
                 button = button.on_press_tx(move |_: &mut App, tx| tx.scroll_center_in(list.clone(), row.clone()));
             }
-            root = root.child(el().key(key).absolute(-6.0, y).hover_focus_group().child(button.group_opacity(0.0, 1.0)));
+            root = root.child(el().key(key).absolute(-6.0, y).hover_group().child(button.group_opacity(0.0, 1.0)));
         }
     }
     if let Some(index) = active {

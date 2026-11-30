@@ -1143,7 +1143,7 @@ fn step_3d(stream: &mut Stream, tx: &mut Tx) -> bool {
         }
         stream.duo.activate(&screen, frame_time);
         let pixels = stream.pixels.clone();
-        pixels.read(|w, h, _, rgba| stream.duo.frame_arrived((w, h), rgba, frame_time));
+        pixels.with_rgba(|w, h, rgba| stream.duo.frame_arrived((w, h), rgba, frame_time));
         if let Some(at) = stream.duo.activation_deadline(frame_time) {
             tx.wake_after(Duration::from_secs_f64(((at - frame_time) / 1000.).max(0.)));
         }

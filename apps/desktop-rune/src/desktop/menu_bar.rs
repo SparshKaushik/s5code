@@ -1,6 +1,5 @@
 //! Electron's auto-hidden File, Edit, View, Window and Help menus off macOS.
 
-use rune::text_menu::{TextCommand, TextMenu};
 use rune::{El, Key, KeyEvent, Modifier, TextEdit, Tx, col, el, row, text};
 
 use crate::kit::{self, Menu, MenuEntry, MenuItem, Placement};
@@ -105,9 +104,9 @@ impl Item {
             Self::ActualSize => super::zoom(s, tx, None),
             Self::ZoomIn => super::zoom(s, tx, Some(super::ZOOM_STEP)),
             Self::ZoomOut => super::zoom(s, tx, Some(-super::ZOOM_STEP)),
-            Self::FullScreen => super::toggle_fullscreen(),
+            Self::FullScreen => tx.toggle_full_screen(),
             Self::Minimize => tx.minimize(),
-            Self::Maximize => { let _ = super::with_window(|w| w.set_maximized(!w.is_maximized())); }
+            Self::Maximize => tx.toggle_maximized(),
             Self::Updates => super::check_for_updates(s),
             Self::Paste => tx.request_paste(),
             Self::Copy if menu.selection => {
@@ -196,66 +195,82 @@ impl Editor {
 }
 
 /// Electron's `context-menu` on editable text, for every field without a menu of its own
-/// (`App::on_text_menu`): the right-click or Menu key has focused the field.
-pub(crate) fn text_menu(s: &mut App, menu: &TextMenu, _: &mut Tx) {
-    s.ui.desktop.text_menu = Some(menu.clone());
+/// (`App::on_field_menu`): Rune hands it over where the platform has no native pop-up (Linux).
+pub(crate) fn text_menu(s: &mut App, req: rune::FieldMenuRequest, _: &mut Tx) {
+    let at = req.point();
+    s.ui.desktop.text_menu = Some(((at.x, at.y), req.into_menu()));
 }
 
-/// A text menu row: its label, shortcut, and command, which a disabled row lacks.
-type TextRow = (String, &'static str, Option<TextCommand>);
+/// A text menu row: its label, shortcut, Rune's item id (`None` disabled), and its check.
+type TextRow = (String, &'static str, Option<String>, Option<bool>);
 
-/// Electron's rows: a misspelled word's first five suggestions, else a disabled "No suggestions",
-/// above a separator (`None`), then Cut, Copy, Paste and Select All as its `editFlags` allow.
-fn text_menu_rows(menu: &TextMenu) -> Vec<Option<TextRow>> {
+/// Rune's field menu as Electron shows it: a misspelled word's first five suggestions, then the
+/// edits, each with its shortcut; separators are `None`. Submenus (the spellcheck languages) stay
+/// with the native menus.
+fn text_menu_rows(menu: &rune::PopupMenu) -> Vec<Option<TextRow>> {
     let mut rows = Vec::new();
-    if let Some(m) = &menu.misspelling {
-        rows.extend(m.suggestions.iter().take(5).map(|with| {
-            Some((with.clone(), "", Some(TextCommand::Replace { range: m.range.clone(), word: m.word.clone(), with: with.clone() })))
-        }));
-        if m.suggestions.is_empty() {
-            rows.push(Some(("No suggestions".to_owned(), "", None)));
+    for entry in menu.entries() {
+        match entry {
+            rune::PopupEntry::Separator => {
+                if rows.last().is_some_and(Option::is_some) {
+                    rows.push(None);
+                }
+            }
+            rune::PopupEntry::Item(item) => {
+                let id = item.id();
+                if id.strip_prefix("suggestion-").and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n >= 5) {
+                    continue;
+                }
+                let shortcut = match id {
+                    "cut" => Item::Cut.display().1,
+                    "copy" => Item::Copy.display().1,
+                    "paste" => Item::Paste.display().1,
+                    "select-all" => Item::SelectAll.display().1,
+                    _ => "",
+                };
+                let check = item.is_checked().then_some(true);
+                rows.push(Some((item.title().to_owned(), shortcut, item.is_enabled().then(|| id.to_owned()), check)));
+            }
+            _ => {}
         }
-        rows.push(None);
     }
-    let edits = [
-        (Item::Cut, menu.can_cut, TextCommand::Cut),
-        (Item::Copy, menu.can_copy, TextCommand::Copy),
-        (Item::Paste, menu.can_paste, TextCommand::Paste),
-        (Item::SelectAll, menu.can_select_all, TextCommand::SelectAll),
-    ];
-    rows.extend(edits.into_iter().map(|(item, on, command)| {
-        let (label, shortcut) = item.display();
-        Some((label.to_owned(), shortcut, on.then_some(command)))
-    }));
+    if rows.last().is_some_and(Option::is_none) {
+        rows.pop();
+    }
     rows
 }
 
 pub(super) fn text_menu_view(s: &App, t: &T, overlays: &mut Vec<El>) {
-    let Some(text_menu) = &s.ui.desktop.text_menu else { return };
-    let mut menu = Menu::new("text-context-menu").native(true).width(198.).open(true).at(text_menu.at.0, text_menu.at.1)
+    let Some(((x, y), popup)) = &s.ui.desktop.text_menu else { return };
+    let mut menu = Menu::new("text-context-menu").native(true).width(198.).open(true).at(*x, *y)
         .on_close(|s: &mut App| s.ui.desktop.text_menu = None);
-    for row in text_menu_rows(text_menu) {
-        let Some((label, shortcut, command)) = row else {
+    for row in text_menu_rows(popup) {
+        let Some((label, shortcut, id, check)) = row else {
             menu = menu.separator();
             continue;
         };
         let shortcut = if cfg!(target_os = "macos") { shortcut.replace("Ctrl+", "⌘") } else { shortcut.to_owned() };
-        let (enabled, field) = (command.is_some(), text_menu.field.clone());
-        menu = menu.item(MenuItem::new(label).preserve_editor_focus().disabled(!enabled).shortcut(shortcut)
-            .on_select_tx(move |s: &mut App, tx: &mut Tx| {
-                s.ui.desktop.text_menu = None;
-                if let Some(command) = command.clone() {
-                    tx.edit_text(field.clone(), command);
-                }
-            }));
+        let mut item = MenuItem::new(label).preserve_editor_focus().disabled(id.is_none()).shortcut(shortcut);
+        if let Some(check) = check {
+            item = item.checked(check);
+        }
+        menu = menu.item(item.on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            s.ui.desktop.text_menu = None;
+            tx.resolve_field_menu(id.as_deref());
+        }));
     }
     menu.overlay(&kit::theme(t), overlays);
 }
 
 pub(super) fn text_menu_scene(s: &mut App) {
     crate::scene_clock(s);
-    let menu = TextMenu { field: "composer-editor".into(), at: (520., 440.), can_cut: false, can_copy: false, can_paste: true, can_select_all: true, misspelling: None };
-    s.ui.desktop.text_menu = Some(menu);
+    let item = |id: &str, title: &str| rune::PopupItem::new(id, title);
+    let menu = rune::PopupMenu::new()
+        .item(item("cut", "Cut").enabled(false))
+        .item(item("copy", "Copy").enabled(false))
+        .item(item("paste", "Paste"))
+        .item(item("select-all", "Select All"));
+    s.ui.desktop.text_menu = Some(((520., 440.), menu));
 }
 
 /// The composer with misspelled words, marked once the system checker has read them. Its
@@ -463,31 +478,20 @@ mod tests {
 
     #[test]
     fn the_text_menu_offers_five_suggestions_above_the_edits_its_flags_allow() {
-        let rows = |menu: &TextMenu| -> Vec<Option<(String, bool)>> {
-            text_menu_rows(menu).into_iter().map(|row| row.map(|(label, _, command)| (label, command.is_some()))).collect()
+        let rows = |menu: &rune::PopupMenu| -> Vec<Option<(String, bool)>> {
+            text_menu_rows(menu).into_iter().map(|row| row.map(|(label, _, id, _)| (label, id.is_some()))).collect()
         };
-        let edits = |selected: bool| ["Cut", "Copy", "Paste", "Select All"].map(|label| Some((label.to_owned(), selected || matches!(label, "Paste" | "Select All"))));
-        let mut menu = TextMenu { field: "composer-editor".into(), at: (0., 0.), can_cut: false, can_copy: false, can_paste: true, can_select_all: true, misspelling: None };
-        assert_eq!(rows(&menu), edits(false));
-        (menu.can_cut, menu.can_copy) = (true, true);
-        menu.misspelling = Some(rune::spell::Misspelling { word: "teh".into(), range: 4..7, suggestions: Vec::new() });
-        assert_eq!(rows(&menu), [vec![Some(("No suggestions".to_owned(), false)), None], edits(true).to_vec()].concat());
-        menu.misspelling.as_mut().unwrap().suggestions = ["the", "tea", "ten", "tee", "eh", "Te"].map(String::from).to_vec();
-        let labels: Vec<_> = rows(&menu).into_iter().take(6).map(|row| row.map(|(label, _)| label)).collect();
-        assert_eq!(labels, [Some("the"), Some("tea"), Some("ten"), Some("tee"), Some("eh"), None].map(|l| l.map(String::from)));
-        let first = text_menu_rows(&menu).swap_remove(0).and_then(|(_, _, command)| command);
-        assert_eq!(first, Some(TextCommand::Replace { range: 4..7, word: "teh".into(), with: "the".into() }));
-    }
-
-    /// The platform's own checker on the CI machine: Hunspell on Linux, ISpellChecker on Windows.
-    #[test]
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    fn the_system_checker_flags_teh_and_suggests_the() {
-        let text = "I saw teh cat yesterday";
-        let flagged: Vec<&str> = rune::spell::misspelled(text).into_iter().map(|r| &text[r]).collect();
-        assert_eq!(flagged, ["teh"]);
-        let fixes = rune::spell::suggestions("teh");
-        assert!(fixes.iter().any(|s| s == "the"), "{fixes:?}");
+        let item = |id: &str, title: &str| rune::PopupItem::new(id, title);
+        let edits = rune::PopupMenu::new().item(item("cut", "Cut").enabled(false)).item(item("paste", "Paste"));
+        assert_eq!(rows(&edits), [Some(("Cut".to_owned(), false)), Some(("Paste".to_owned(), true))]);
+        let words = ["the", "tea", "ten", "tee", "eh", "Te"];
+        let spelled = rune::PopupMenu::new()
+            .items(words.iter().enumerate().map(|(n, w)| item(&format!("suggestion-{n}"), w)))
+            .separator()
+            .item(item("paste", "Paste"));
+        let labels: Vec<_> = rows(&spelled).into_iter().map(|row| row.map(|(label, _)| label)).collect();
+        assert_eq!(labels, [Some("the"), Some("tea"), Some("ten"), Some("tee"), Some("eh"), None, Some("Paste")].map(|l| l.map(String::from)));
+        assert_eq!(text_menu_rows(&spelled)[6].as_ref().map(|r| r.1), Some("Ctrl+V"));
     }
 
     #[test]

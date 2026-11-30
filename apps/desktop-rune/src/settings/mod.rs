@@ -1295,7 +1295,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
                     tx.wake_after(std::time::Duration::from_millis(PULSE_STEP_MS as u64));
                 }
                 tx.scroll_center_in(scroll.clone(), key.clone());
-                tx.focus_first_in(focus.clone());
+                tx.focus(focus.clone(), false);
             },
         ));
     }

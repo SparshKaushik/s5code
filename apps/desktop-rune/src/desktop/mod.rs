@@ -76,7 +76,8 @@ const DEVELOPER_TOOLS: &str = "Toggle Developer Tools";
 #[derive(Default)]
 pub struct Ui {
     menu_bar: menu_bar::Ui,
-    text_menu: Option<rune::text_menu::TextMenu>,
+    /// The field menu Rune handed over, where it opens, in window points.
+    text_menu: Option<((f32, f32), rune::PopupMenu)>,
     /// The bundled server's URL and token, kept for Reload.
     pub server: Option<(String, String)>,
     pub wsl_error: Option<String>,
@@ -133,8 +134,10 @@ fn persisted(current: Bounds, saved: Option<Bounds>, fullscreen: bool) -> Bounds
 }
 
 thread_local! {
-    /// The main window, once it has drawn: full screen and maximize go through it.
+    /// The main window, once it has drawn: its frame's colour scheme goes through it.
     static WINDOW: std::cell::RefCell<Option<rune::WindowHandle>> = const { std::cell::RefCell::new(None) };
+    /// Whether the window is full screen and maximized, as the last frame saw it.
+    static STATE: Cell<(bool, bool)> = const { Cell::new((false, false)) };
 }
 
 pub(crate) fn with_window<R>(f: impl FnOnce(&rune::WindowHandle) -> R) -> Option<R> {
@@ -142,12 +145,11 @@ pub(crate) fn with_window<R>(f: impl FnOnce(&rune::WindowHandle) -> R) -> Option
 }
 
 pub fn is_fullscreen() -> bool {
-    with_window(rune::WindowHandle::is_fullscreen).unwrap_or(false)
+    STATE.get().0
 }
 
-/// View › Toggle Full Screen off macOS (F11), where AppKit's menu item does it on macOS.
-pub fn toggle_fullscreen() {
-    let _ = with_window(|w| w.set_fullscreen(!w.is_fullscreen()));
+fn is_maximized() -> bool {
+    STATE.get().1
 }
 
 impl Ui {
@@ -230,11 +232,13 @@ fn restore_size(saved: Option<[f32; 2]>) -> (f32, f32) {
 /// The app's menu, chrome and window behaviour.
 pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     rune::set_app_id(APP_ID);
-    caption::prepare();
     // Electron's `trafficLightPosition` under its 52 pt topbar; the titlebar band drags.
     let handle = app.handle();
-    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false, caption: true, client_frame: Some(caption::CLIENT_FRAME) })
-        .on_text_menu(menu_bar::text_menu)
+    let app = app.chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 19.0)), drag_regions: false });
+    // Off macOS Rune draws the caption buttons over the top bar and keeps the resize edges.
+    let app = if cfg!(target_os = "macos") { app } else { app.titlebar(rune::Titlebar::new(caption::HEIGHT)) };
+    let app = app
+        .on_field_menu(menu_bar::text_menu)
         .on_frame_drawn(move |runtime| {
             if runtime.state.ui.desktop.inspect_frame.replace(false) {
                 let tree = element_tree(&runtime.elements());
@@ -246,11 +250,8 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     }
     // Electron maximizes a window left maximized before revealing it; Rune's first frame is
     // the earliest the native window takes it.
-    let app = app.on_ready(|window| {
+    let app = app.maximized(!cfg!(target_os = "macos") && prefs().get::<bool>("windowMaximized") == Some(true)).on_ready(|window| {
         WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
-        if !cfg!(target_os = "macos") && prefs().get::<bool>("windowMaximized") == Some(true) {
-            let _ = window.set_maximized(true);
-        }
     });
     #[cfg(target_os = "linux")]
     url_handler::register();
@@ -541,7 +542,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             true
         };
         #[cfg(not(target_os = "macos"))]
-        let applied = with_window(|w| w.set_theme(dark).is_ok()).unwrap_or(false);
+        let applied = with_window(|w| w.set_color_scheme(match dark {
+            None => rune::ColorScheme::System,
+            Some(false) => rune::ColorScheme::Light,
+            Some(true) => rune::ColorScheme::Dark,
+        })).is_some();
         if applied {
             ui.appearance = Some(s.appearance);
         }
@@ -564,7 +569,7 @@ fn save_bounds(ui: &mut Ui, now: i64, tx: &mut Tx) {
     let Some([w, h]) = ui.window.get() else { return };
     // Until the restored window reports in, its offset is unknown: keep the saved position.
     let position = if ui.restored.is_some() { ui.saved.and_then(|b| b.position) } else { outer_position(ui.origin, ui.frame_offset) };
-    let (maximized, fullscreen) = with_window(|w| (w.is_maximized(), w.is_fullscreen())).unwrap_or_default();
+    let (maximized, fullscreen) = (is_maximized(), is_fullscreen());
     let bounds = persisted(Bounds { size: [w.round(), h.round()], position, maximized }, ui.saved, fullscreen);
     if ui.saved == Some(bounds) {
         ui.due = None;
@@ -604,18 +609,17 @@ pub(crate) fn content_scale(s: &App) -> f32 {
 /// The window's content: the app at its zoom. Zoom draws the app
 /// `k` times larger over a window `1/k` the size, as Chromium's zoom factor lays a page out.
 pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El {
-    let window = cx.layout_size(FRAME);
-    // The app sees the content's size: a Linux client frame's margin is outside it.
-    let [l, top, r, b] = rune::client_frame_margin();
-    let size = window.map(|[w, h]| [(w - l - r).max(0.0), (h - top - b).max(0.0)]);
+    let size = cx.layout_size(FRAME);
     s.ui.desktop.window.set(size);
+    STATE.set((cx.is_full_screen(), cx.is_maximized()));
+    caption::note(cx.chrome_insets());
     let k = content_scale(s);
     let menu_visible = !cfg!(target_os = "macos") && s.ui.desktop.menu_bar.visible;
     let menu_height = if menu_visible { menu_bar::HEIGHT } else { 0.0 };
     if let Some([w, h]) = size
         && (k - 1.0).abs() > 1e-3
     {
-        app = app.absolute(0.0, 0.0).size((w - caption::RIGHT_INSET).max(0.) / k, (h - menu_height).max(0.) / k).scale(k).origin(0.0, 0.0);
+        app = app.absolute(0.0, 0.0).size(w / k, (h - menu_height).max(0.) / k).scale(k).origin(0.0, 0.0);
     }
     let mut overlays = Vec::new();
     if !cfg!(target_os = "macos") {
@@ -624,14 +628,12 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
         }
         app = rune::col().w_full().h_full()
             .children(menu_visible.then(|| el().h(menu_height)))
-            .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).pr(caption::RIGHT_INSET).child(app));
-        caption::view(s, t, size, &mut overlays);
+            .child(el().key("app-menu-viewport").w_full().grow(1.).min_h(0.).child(app));
     }
     menu_bar::text_menu_view(s, t, &mut overlays);
     let scale = cx.env().scale;
-    let content = el().key(CONTENT).child(app).children(developer_tools(s, t)).children(overlays);
-    let (content, around) = caption::client_frame(content, t, !s.ui.notify.background, window, scale);
-    let frame = el().key(FRAME).w_full().h_full().children(around).child(content)
+    let content = el().key(CONTENT).w_full().h_full().child(app).children(developer_tools(s, t)).children(overlays);
+    let frame = el().key(FRAME).w_full().h_full().child(content)
         .on_window_focus(|s: &mut App, focused, tx| {
             crate::notify::window_focus(s, focused);
             if !cfg!(target_os = "macos") {

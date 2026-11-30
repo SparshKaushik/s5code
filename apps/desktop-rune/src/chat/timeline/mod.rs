@@ -1183,7 +1183,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                     s(item, "id").to_owned(),
                     col()
                         .w_full()
-                        .hover_focus_group()
+                        .hover_group()
                         .gap(4.0)
                         .pb(8.0)
                         .children(switch.map(|label| divider(t, None, label, t.c.muted_foreground, None, None)))
@@ -1210,7 +1210,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                 s(item, "id").to_owned(),
                 col()
                     .w_full()
-                    .hover_focus_group()
+                    .hover_group()
                     .px(4.0)
                     .gap(6.0)
                     // A finished reply with no words says so (TimelineAssistantRows).

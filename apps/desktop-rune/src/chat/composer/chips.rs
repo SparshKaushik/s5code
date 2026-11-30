@@ -541,13 +541,23 @@ pub fn pill_style(id: &str, contexts: &[Value], notes: &[(String, &'static str, 
     let Some(rest) = id.strip_prefix(PILL) else { return mention_style(id) };
     let kind = rest.split('/').next().unwrap_or("");
     let Some(record) = contexts.iter().find(|r| pill_id(r) == id) else {
-        return PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.62, 0.0, 0.0)).icon(&icons::CIRCLE_DASHED).help(UNRESOLVED);
+        return PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.62, 0.0, 0.0)).icon(&icons::CIRCLE_DASHED);
     };
     match notes.iter().find(|(pill, ..)| pill == id) {
-        Some((_, note, true)) => PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.58, 0.22, 27.0)).icon(&icons::MESSAGES_SQUARE).help(*note),
-        Some((_, note, false)) => style(kind, Some(record)).help(*note),
-        None => style(kind, Some(record)),
+        Some((_, _, true)) => PillStyle::new().bg(Color::TRANSPARENT).fg(rune::color::oklch(0.58, 0.22, 27.0)).icon(&icons::MESSAGES_SQUARE),
+        _ => style(kind, Some(record)),
     }
+}
+
+/// The composer pill's tooltip by id: why a context is gone, or a thread pill's note.
+pub fn pill_help(id: &str, contexts: &[Value], notes: &[(String, &'static str, bool)]) -> Option<String> {
+    if !id.starts_with(PILL) {
+        return None;
+    }
+    if !contexts.iter().any(|r| pill_id(r) == id) {
+        return Some(UNRESOLVED.to_owned());
+    }
+    notes.iter().find(|(pill, ..)| pill == id).map(|(_, note, _)| (*note).to_owned())
 }
 
 /// A path mention: the mention accent with the file type's glyph (a folder keeps the plain one).

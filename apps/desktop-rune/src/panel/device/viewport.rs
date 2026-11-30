@@ -396,7 +396,8 @@ impl Gpu {
             self.screens = [None, None, None];
         }
         let screen = match scene.panel { 1 => 1, 3 => 2, _ => 0 };
-        scene.pixels.read(|width, height, generation, rgba| {
+        let generation = scene.pixels.signature().1;
+        scene.pixels.with_rgba(|width, height, rgba| {
             if self.generation == generation || width == 0 || height == 0 || rgba.len() != (width as usize * height as usize * 4)
                 || !super::duo::accepts_frame((width, height), rgba, scene.screen_size, scene.activating)
             {

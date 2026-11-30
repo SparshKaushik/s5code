@@ -1,11 +1,11 @@
-//! A Markdown paragraph drawn as one text with pictures in its lines (Rune's `InlinePicture`):
+//! A Markdown paragraph drawn as one text with pictures in its lines (Rune's `InlineImage`):
 //! KaTeX formulas, and images, which web draws inline-block in prose. The text wraps, selects
-//! and copies as one, each picture copying as its source. Bold, italic, code and links keep
+//! and copies as one, each picture standing in for its source. Bold, italic, code and links keep
 //! their look; anything richer stays with rune_kit's Markdown (`None`).
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use rune::tok::TextStyle;
-use rune::{Color, El, InlinePicture, Link, PICTURE_MARK, Span, Tx, text};
+use rune::{Color, El, InlineImage, Link, Span, Tx, text};
 
 use crate::App;
 use crate::theme::{self, AlphaMul, T};
@@ -14,12 +14,13 @@ pub(super) struct Picture {
     pub pixels: rune::Pixels,
     /// In points.
     pub size: [f32; 2],
+    /// The source it stands in for, which selection and copy see.
     pub copy: String,
     /// The media key pressing it opens in the lightbox.
     pub open: Option<String>,
     /// Points from its top to the text baseline; `None` centres it on the line.
     pub baseline: Option<f32>,
-    /// Web's media frame: rounded, with a faint border.
+    /// Web's media frame: rounded.
     pub framed: bool,
 }
 
@@ -51,29 +52,30 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
         return None;
     }
     let link_ink = t.c.info_foreground;
-    let frame = t.c.border.alpha_mul(0.4);
     let mut content = String::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut pictures: Vec<InlinePicture> = Vec::new();
-    let mut said = String::new();
+    let mut pictures: Vec<(std::ops::Range<usize>, InlineImage)> = Vec::new();
     let mut open: Vec<(usize, Open)> = Vec::new();
     let mut alt: Option<(String, String)> = None;
-    let mut place = |content: &mut String, said: &mut String, links: &mut Vec<_>, picture: Picture| {
+    let mut place = |content: &mut String, links: &mut Vec<_>, picture: Picture| {
         let at = content.len();
-        content.push(PICTURE_MARK);
-        said.push_str(&picture.copy);
+        // The range it replaces can't hold a line break.
+        content.push_str(&picture.copy.replace('\n', " "));
+        if content.len() == at {
+            content.push(' ');
+        }
         if let Some(key) = picture.open {
             links.push((at..content.len(), format!("{MEDIA}{key}")));
         }
-        let mut shown = InlinePicture::new(at, picture.pixels, picture.size[0], picture.size[1]).copy_as(picture.copy);
-        if let Some(baseline) = picture.baseline {
-            shown = shown.baseline(baseline);
-        }
+        let [w, h] = picture.size;
+        // Without a baseline the picture centres on the line's middle, about 0.35 em up.
+        let ascent = picture.baseline.unwrap_or(h / 2.0 + font.size * 0.35).min(h);
+        let mut shown = InlineImage::new(picture.pixels, w, ascent, h - ascent).label(picture.copy);
         if picture.framed {
-            shown = shown.radius(theme::radius::LG).border(1.0, frame);
+            shown = shown.radius(theme::radius::LG);
         }
-        pictures.push(shown);
+        pictures.push((at..content.len(), shown));
     };
     for event in Parser::new(source) {
         match event {
@@ -82,7 +84,7 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
             Event::End(TagEnd::Image) => {
                 let (name, src) = alt.take()?;
                 let picture = image(&name, &src)?;
-                place(&mut content, &mut said, &mut links, picture);
+                place(&mut content, &mut links, picture);
             }
             Event::Text(words) | Event::Code(words) if alt.is_some() => alt.as_mut()?.0.push_str(&words),
             Event::SoftBreak if alt.is_some() => alt.as_mut()?.0.push(' '),
@@ -105,29 +107,24 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
                 let mut rest: &str = &words;
                 while let Some(at) = rest.find('\u{e000}') {
                     content.push_str(&rest[..at]);
-                    said.push_str(&rest[..at]);
                     let close = rest[at..].find('\u{e001}').map(|c| at + c)?;
                     let index: usize = rest[at + '\u{e000}'.len_utf8()..close].parse().ok()?;
                     let picture = formulas.get_mut(index)?.take()?;
-                    place(&mut content, &mut said, &mut links, picture);
+                    place(&mut content, &mut links, picture);
                     rest = &rest[close + '\u{e001}'.len_utf8()..];
                 }
                 content.push_str(rest);
-                said.push_str(rest);
             }
             Event::Code(code) => {
                 let start = content.len();
                 content.push_str(&code);
-                said.push_str(&code);
                 spans.push(Span::new(start, content.len()).mono().size(font.size * 0.85).bg(t.c.foreground.alpha_mul(0.1), 4.0));
             }
             Event::SoftBreak => {
                 content.push(' ');
-                said.push(' ');
             }
             Event::HardBreak => {
                 content.push('\n');
-                said.push('\n');
             }
             _ => return None,
         }
@@ -136,7 +133,7 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
         return None;
     }
     let gallery: Vec<String> = links.iter().filter_map(|(_, url)| url.strip_prefix(MEDIA).map(str::to_owned)).collect();
-    let mut shown = text(content).font(font).color(ink).wrap().selectable(true).spans(spans).label(said);
+    let mut shown = text(content).font(font).color(ink).wrap().selectable(true).spans(spans);
     for (range, url) in links {
         let help = match url.strip_prefix(MEDIA) {
             Some(_) => Some("Preview image".to_owned()),
@@ -157,5 +154,5 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
         None => super::md_links::open(app, url, tx),
     })
     .on_link_secondary(super::md_links::file_menu);
-    Some(pictures.into_iter().fold(shown, El::picture))
+    Some(pictures.into_iter().fold(shown, |shown, (range, image)| shown.inline_image(range, image)))
 }

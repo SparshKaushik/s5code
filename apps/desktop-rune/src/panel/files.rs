@@ -1830,7 +1830,7 @@ fn tree(app: &App, t: &T) -> El {
         line = line
             .on_drag(move |s: &mut App, drag, tx| {
                 if drag.phase == rune::Phase::Up && !drag.cancelled() && drag.dx.hypot(drag.dy) > 4.0
-                    && crate::chat::composer::drop_file_mention(s, &file_link(&drag_path), drag.window_position())
+                    && crate::chat::composer::drop_file_mention(s, &file_link(&drag_path), drag.window_point())
                 {
                     return;
                 }

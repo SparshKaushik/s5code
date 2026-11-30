@@ -2518,6 +2518,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
                 let (contexts, notes) = (d.contexts.clone(), thread_notes(s, &d.contexts));
                 move |id| chips::pill_style(id, &contexts, &notes)
             })
+            .pill_help({
+                let (contexts, notes) = (d.contexts.clone(), thread_notes(s, &d.contexts));
+                move |id| chips::pill_help(id, &contexts, &notes)
+            })
             .caret(t.c.foreground, t.c.primary.alpha_mul(0.3))
             .on_edit(move |s: &mut App| {
                 let key = acting(s, at.clone(), |s| active_key(s));
