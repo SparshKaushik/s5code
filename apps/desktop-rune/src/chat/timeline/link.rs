@@ -529,7 +529,7 @@ fn form_view(app: &App, item: &Value, thread: &str, busy: bool, t: &T) -> El {
                 .disabled(busy)
                 .on_edit(|app: &mut App| &mut app.ui.chat.timeline.links.address)
                 .on_submit(move |app: &mut App, _| submit(app))
-                .build(t)
+                .build(t).spellcheck(false)
                 .single_line()
                 .label("Address"),
         );
@@ -554,7 +554,7 @@ fn form_view(app: &App, item: &Value, thread: &str, busy: bool, t: &T) -> El {
                             .disabled(busy)
                             .on_edit(|app: &mut App| &mut app.ui.chat.timeline.links.code)
                             .on_submit(move |app: &mut App, _| submit(app))
-                            .build(t)
+                            .build(t).spellcheck(false)
                             .single_line()
                             .label("Pairing code"),
                     )

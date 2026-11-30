@@ -1163,7 +1163,7 @@ fn pairing_form(s: &App, t: &T) -> El {
                     .disabled(pairing)
                     .on_edit(|s: &mut App| &mut s.ui.wizard.link)
                     .on_submit(|s: &mut App, _| submit_link(s))
-                    .build(t)
+                    .build(t).spellcheck(false)
                     .single_line(),
             ),
         );

@@ -429,7 +429,7 @@ pub fn overlays(app: &App, t: &T) -> Vec<El> {
                                     .font("mono")
                                     .on_edit(|app: &mut App| &mut app.ui.chat.timeline.plan.save.as_mut().expect("save dialog").1)
                                     .on_submit(|app: &mut App, _| save(app))
-                                    .build(t),
+                                    .build(t).spellcheck(false),
                             ),
                     )
                     .child(

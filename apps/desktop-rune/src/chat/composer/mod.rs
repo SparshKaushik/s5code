@@ -3394,25 +3394,31 @@ pub fn append_with_chips(s: &mut App, text: &str, records: &[Value], gap: &str) 
     append_chips_to(draft_mut(s), text, records, gap);
 }
 
-pub(crate) fn menu_editor(s: &App) -> Option<&TextEdit> {
+/// The draft a menu edits: the focused one, else the one being typed, which an open text menu
+/// (a modal off macOS) holds focus away from until it closes.
+fn menu_draft(s: &App) -> Option<String> {
     if question_editor(s).is_some() {
         return None;
     }
-    s.ui.chat.composer.drafts.values().find(|draft| draft.edit.focused).map(|draft| &draft.edit)
+    let drafts = &s.ui.chat.composer.drafts;
+    drafts.iter().find(|(_, draft)| draft.edit.focused).map(|(key, _)| key.clone())
+        .or_else(|| Some(active_key(s)).filter(|key| drafts.contains_key(key)))
+}
+
+pub(crate) fn menu_editor(s: &App) -> Option<&TextEdit> {
+    menu_draft(s).and_then(|key| s.ui.chat.composer.drafts.get(&key)).map(|draft| &draft.edit)
 }
 
 pub(crate) fn menu_edit(s: &mut App, apply: impl FnOnce(&mut TextEdit)) {
-    if menu_editor(s).is_none() {
-        return;
-    }
-    let Some((key, draft)) = s.ui.chat.composer.drafts.iter_mut().find(|(_, draft)| draft.edit.focused) else { return };
+    let Some(key) = menu_draft(s) else { return };
+    let Some(draft) = s.ui.chat.composer.drafts.get_mut(&key) else { return };
     if draft.edit.is_secure() {
         return;
     }
     let previous = draft.edit.text.clone();
     apply(&mut draft.edit);
     if previous != draft.edit.text {
-        let target = key.clone();
+        let target = key;
         let main = draft_key(s, s.frame_route());
         acting(s, (target != main).then_some(target), |s| {
             typed(s);
@@ -3558,7 +3564,7 @@ pub fn append_to_draft(s: &mut App, text: &str) {
     d.edit.set_caret(next.len());
 }
 
-fn set_text(s: &mut App, text: &str) {
+pub(crate) fn set_text(s: &mut App, text: &str) {
     let d = draft_mut(s);
     d.edit.replace_text(text);
     d.edit.set_caret(text.len());
@@ -4057,6 +4063,19 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_edits_the_typed_draft_while_its_modal_holds_focus() {
+        let mut s = App::new();
+        set_text(&mut s, "fix teh test");
+        draft_mut(&mut s).edit.focused = false;
+        assert_eq!(menu_editor(&s).map(|edit| edit.text.as_str()), Some("fix teh test"));
+        menu_edit(&mut s, |field| {
+            field.set_selection(4, 7);
+            field.insert("the");
+        });
+        assert_eq!(draft(&s).map(|d| d.edit.text.as_str()), Some("fix the test"));
+    }
 
     #[test]
     fn an_attached_thread_strands_only_on_an_unlinked_machine() {

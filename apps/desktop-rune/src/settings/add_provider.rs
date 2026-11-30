@@ -581,7 +581,7 @@ fn config(s: &App, t: &T) -> El {
         let key = config_key(driver, field);
         let edit = w.config.get(&key).cloned().unwrap_or_default();
         let owned = key.clone();
-        let mut control = input(t, format!("add-provider-config-{key}"), &edit, placeholder, move |s: &mut App| wizard(s).config.entry(owned.clone()).or_default()).label(title);
+        let mut control = input(t, format!("add-provider-config-{key}"), &edit, placeholder, move |s: &mut App| wizard(s).config.entry(owned.clone()).or_default()).spellcheck(false).label(title);
         if providers::is_secret_field(driver, field) {
             control = control.secure();
         }
@@ -781,7 +781,7 @@ fn acp_form(s: &App, t: &T, local: bool) -> El {
         let key = config_key("acpRegistry", field);
         let edit = w.config.get(&key).cloned().unwrap_or_default();
         let owned = key.clone();
-        let control = input(t, format!("add-provider-config-{key}"), &edit, placeholder, move |s: &mut App| wizard(s).config.entry(owned.clone()).or_default()).label(title);
+        let control = input(t, format!("add-provider-config-{key}"), &edit, placeholder, move |s: &mut App| wizard(s).config.entry(owned.clone()).or_default()).spellcheck(false).label(title);
         body = body.child(field_row(t, title, description, None, control));
     }
     if local {
@@ -818,7 +818,7 @@ fn args_section(t: &T, args: &[TextEdit]) -> El {
             .size("sm")
             .font("mono")
             .on_edit(move |s: &mut App| &mut wizard(s).args[index])
-            .build(t)
+            .build(t).spellcheck(false)
             .key(format!("add-provider-arg-{index}"))
             .single_line()
             .grow(1.0)
@@ -873,7 +873,7 @@ fn env_section(t: &T, rows: &[EnvVar]) -> El {
             .font("mono")
             .placeholder("VARIABLE_NAME")
             .on_edit(move |s: &mut App| &mut wizard(s).env[index].name)
-            .build(t)
+            .build(t).spellcheck(false)
             .key(format!("add-provider-env-{index}-name"))
             .single_line()
             .grow(1.0)
@@ -884,7 +884,7 @@ fn env_section(t: &T, rows: &[EnvVar]) -> El {
             .font("mono")
             .placeholder("value")
             .on_edit(move |s: &mut App| &mut wizard(s).env[index].value)
-            .build(t)
+            .build(t).spellcheck(false)
             .key(format!("add-provider-env-{index}-value"))
             .single_line()
             .grow(1.0)

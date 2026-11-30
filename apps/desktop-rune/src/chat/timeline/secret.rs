@@ -129,7 +129,7 @@ pub fn view(app: &App, item: &Value, thread: &str, t: &T) -> El {
         .invalid(ui.errors.contains_key(&id))
         .on_edit(move |app: &mut App| app.ui.chat.timeline.secrets.typed.entry(edit_id.clone()).or_default())
         .on_submit(move |app: &mut App, _| submit(app))
-        .build(t)
+        .build(t).spellcheck(false)
         .single_line()
         .secure()
         .label(label.clone())

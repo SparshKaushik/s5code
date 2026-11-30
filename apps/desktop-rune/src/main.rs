@@ -365,6 +365,8 @@ fn main() {
     // A second launch focuses the running window and exits.
     let Some(instance) = desktop::single::claim() else { return };
     crash::install();
+    // Electron's `webPreferences.spellcheck` defaults on; fields that web marks spellCheck={false} opt out.
+    rune::spell::set_default(true);
     let (fonts, families) = settings::fonts::launch();
     let spec = AppSpec {
         min_size: Some(desktop::MIN_SIZE),

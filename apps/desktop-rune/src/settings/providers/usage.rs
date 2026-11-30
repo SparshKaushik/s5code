@@ -356,7 +356,7 @@ fn key_field(s: &App, t: &T, popups: &mut Vec<El>) -> El {
                 .on_edit(|s: &mut App| &mut s.ui.settings.providers_ui.usage.key_reference)
                 .on_change(|s: &mut App, _| s.ui.settings.providers_ui.usage.key_rejected = false)
                 .on_submit(|s: &mut App, _| save(s))
-                .build(t)
+                .build(t).spellcheck(false)
                 .single_line()
                 .label("Management key reference");
             let mut column = col().grow(1.0).min_w(0.0).gap(4.0).child(input);

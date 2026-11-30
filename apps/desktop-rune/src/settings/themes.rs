@@ -1175,7 +1175,7 @@ pub fn import_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
                 .gap(8.0)
                 .child(text("Theme JSON").font(theme::SM_MEDIUM).color(t.c.foreground))
                 .child(
-                    rune::text_input(&s.ui.settings.theme_import, theme::MONO_XS)
+                    rune::text_input(&s.ui.settings.theme_import, theme::MONO_XS).spellcheck(false)
                         .w_full()
                         .h(220.0)
                         .padding(12.0)

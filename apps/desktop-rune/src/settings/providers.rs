@@ -1139,7 +1139,7 @@ fn display_name_row(s: &App, t: &T, id: &str, name: &str, placeholder: &str) -> 
                 .gap(8.0)
                 .center_y()
                 .child(super::accent::trigger(s, t, id, name))
-                .child(c::input(s, t, &field_key(id, "displayName"), 224.0, placeholder, false)),
+                .child(c::input(s, t, &field_key(id, "displayName"), 224.0, placeholder, false).spellcheck(false)),
         )
 }
 
@@ -1389,7 +1389,7 @@ fn variable_row(s: &App, t: &T, id: &str, index: usize, v: &Value) -> El {
     let redacted = v["valueRedacted"] == true;
     let reference = v.get("secret").filter(|r| r.is_object());
     let key = |part: &str| field_key(id, &format!("env.{index}.{part}"));
-    let mut name_input = c::input(s, t, &key("name"), 0.0, "VARIABLE_NAME", false)
+    let mut name_input = c::input(s, t, &key("name"), 0.0, "VARIABLE_NAME", false).spellcheck(false)
         .font(theme::MONO_SM)
         .grow(1.0)
         .min_w(0.0)
@@ -1439,7 +1439,7 @@ fn variable_row(s: &App, t: &T, id: &str, index: usize, v: &Value) -> El {
         None if v["sensitive"] == true => {
             secret_input(s, t, &key("value"), if redacted { STORED_SECRET } else { "value" }, true).grow(1.0).min_w(0.0).label(value_label)
         }
-        None => c::input(s, t, &key("value"), 0.0, "value", false).font(theme::MONO_SM).grow(1.0).min_w(0.0).label(value_label),
+        None => c::input(s, t, &key("value"), 0.0, "value", false).spellcheck(false).font(theme::MONO_SM).grow(1.0).min_w(0.0).label(value_label),
     };
     let mut bottom = row().w_full().gap(6.0).items_start().child(value);
     if reference.is_none() {
@@ -1783,7 +1783,7 @@ fn models_section(s: &App, t: &T, id: &str, driver: &str, live: Option<&Value>, 
                 .gap(8.0)
                 .center_y()
                 .child(
-                    small_input(&ui.filter, "provider-models-filter", "Filter models", t, false)
+                    small_input(&ui.filter, "provider-models-filter", "Filter models", t, false).spellcheck(false)
                         .w(224.0)
                         .label("Filter models")
                         .on_edit(|s: &mut App| &mut s.ui.settings.providers_ui.filter),
@@ -1972,7 +1972,7 @@ fn models_section(s: &App, t: &T, id: &str, driver: &str, live: Option<&Value>, 
                 .gap(8.0)
                 .center_y()
                 .child(
-                    small_input(&ui.custom, "provider-custom-model", placeholder, t, false)
+                    small_input(&ui.custom, "provider-custom-model", placeholder, t, false).spellcheck(false)
                         .grow(1.0)
                         .min_w(0.0)
                         .on_edit(|s: &mut App| {
@@ -2149,7 +2149,7 @@ fn managed_field_row(s: &App, t: &T, id: &str, field: &str, title: &str, descrip
     let control = if is_secret_field(&driver_of(s, id), field) {
         secret_control(s, t, &key, title, placeholder)
     } else {
-        c::input(s, t, &key, 224.0, placeholder, false)
+        c::input(s, t, &key, 224.0, placeholder, false).spellcheck(false)
     };
     control_row(t, &key, title, description, super::permissions::inert(&key, control, reason))
 }
@@ -2220,7 +2220,7 @@ fn arguments_row(s: &App, t: &T, id: &str, instance: &Value, reason: Option<Stri
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .child(c::input(s, t, &field_key(id, &format!("arg.{index}")), 0.0, "", false).font(theme::MONO_SM).grow(1.0).min_w(0.0).label(format!("Argument {}", index + 1)))
+                .child(c::input(s, t, &field_key(id, &format!("arg.{index}")), 0.0, "", false).spellcheck(false).font(theme::MONO_SM).grow(1.0).min_w(0.0).label(format!("Argument {}", index + 1)))
                 .child(
                     kit::Button::new(format!("Remove argument {}", index + 1))
                         .variant("ghost-destructive")

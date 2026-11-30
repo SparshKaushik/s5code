@@ -1,5 +1,6 @@
 //! Electron's auto-hidden File, Edit, View, Window and Help menus off macOS.
 
+use rune::spell::Misspelling;
 use rune::{El, Key, KeyEvent, Modifier, TextEdit, Tx, col, el, row, text};
 
 use crate::kit::{self, Menu, MenuEntry, MenuItem, Placement};
@@ -194,22 +195,43 @@ impl Editor {
     }
 }
 
-/// A right-click menu on an editable field: the field it acts on and where it opened.
-#[derive(Clone, Copy)]
+/// A right-click menu on an editable field: the field it acts on, where it opened, and the
+/// misspelled word the right-click landed on and selected.
 pub(super) struct TextMenu {
     editor: Editor,
     at: (f32, f32),
+    misspelling: Option<Misspelling>,
 }
 
 const TEXT_MENU: [Item; 4] = [Item::Cut, Item::Copy, Item::Paste, Item::SelectAll];
 
-/// Electron's `context-menu` on editable text, without spelling suggestions: Cut, Copy, Paste and
-/// Select All for the keyed field, which the right-click focuses as Chromium's does.
+/// Electron's `context-menu` on editable text: spelling suggestions for a misspelled word, then
+/// Cut, Copy, Paste and Select All for the keyed field, which the right-click focuses as
+/// Chromium's does.
 pub(crate) fn text_menu(key: &'static str) -> impl Fn(&mut App, rune::PointerPress, &mut Tx) + 'static {
     move |s, at, tx| {
         let Some(editor) = Editor::from_key(key) else { return };
         tx.focus_first_in(key);
-        s.ui.desktop.text_menu = Some(TextMenu { editor, at: (at.x, at.y) });
+        s.ui.desktop.text_menu = Some(TextMenu { editor, at: (at.x, at.y), misspelling: tx.misspelling().cloned() });
+    }
+}
+
+/// Electron's rows for a misspelled word: its first five suggestions, else a disabled
+/// "No suggestions".
+fn spelling_items(m: &Misspelling) -> Vec<(String, bool)> {
+    if m.suggestions.is_empty() {
+        return vec![("No suggestions".to_owned(), false)];
+    }
+    m.suggestions.iter().take(5).map(|s| (s.clone(), true)).collect()
+}
+
+/// `replaceMisspelling`: the word becomes `with` in one undo step, if the field still holds it.
+fn replace_misspelling(field: &mut TextEdit, m: &Misspelling, with: &str) {
+    if field.text.get(m.range.clone()) == Some(m.word.as_str()) {
+        field.break_history_group();
+        field.set_selection(m.range.start, m.range.end);
+        field.insert(with);
+        field.break_history_group();
     }
 }
 
@@ -225,9 +247,21 @@ fn text_menu_items(field: Option<&TextEdit>) -> [(Item, bool); 4] {
 }
 
 pub(super) fn text_menu_view(s: &App, t: &T, overlays: &mut Vec<El>) {
-    let Some(TextMenu { editor, at }) = s.ui.desktop.text_menu else { return };
+    let Some(TextMenu { editor, at, misspelling }) = &s.ui.desktop.text_menu else { return };
+    let (editor, at) = (*editor, *at);
     let mut menu = Menu::new("text-context-menu").native(true).width(198.).open(true).at(at.0, at.1)
         .on_close(|s: &mut App| s.ui.desktop.text_menu = None);
+    if let Some(m) = misspelling {
+        for (label, enabled) in spelling_items(m) {
+            let (m, with) = (m.clone(), label.clone());
+            menu = menu.item(MenuItem::new(label).preserve_editor_focus().disabled(!enabled)
+                .on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                    s.ui.desktop.text_menu = None;
+                    editor.apply(s, tx, |field, _| replace_misspelling(field, &m, &with));
+                }));
+        }
+        menu = menu.separator();
+    }
     for (item, enabled) in text_menu_items(editor.read(s)) {
         let (label, shortcut) = item.display();
         let shortcut = if cfg!(target_os = "macos") { shortcut.replace("Ctrl+", "⌘") } else { shortcut.to_owned() };
@@ -243,7 +277,25 @@ pub(super) fn text_menu_view(s: &App, t: &T, overlays: &mut Vec<El>) {
 
 pub(super) fn text_menu_scene(s: &mut App) {
     crate::scene_clock(s);
-    s.ui.desktop.text_menu = Some(TextMenu { editor: Editor::Composer, at: (520., 440.) });
+    s.ui.desktop.text_menu = Some(TextMenu { editor: Editor::Composer, at: (520., 440.), misspelling: None });
+}
+
+const SPELLING_SCENE: &str = "Plese fix the flaky login test and teh retry banner";
+
+/// The composer with misspelled words, marked once the system checker has read them.
+pub(super) fn spelling_scene(s: &mut App) {
+    crate::scene_clock(s);
+    chat::composer::set_text(s, SPELLING_SCENE);
+}
+
+/// A right-click on "teh": the word selected, its suggestions above Cut.
+pub(super) fn spelling_menu_scene(s: &mut App) {
+    spelling_scene(s);
+    let start = SPELLING_SCENE.find("teh").unwrap_or(0);
+    let range = start..start + 3;
+    chat::composer::menu_edit(s, |field| field.set_selection(range.start, range.end));
+    let misspelling = Misspelling { word: "teh".into(), suggestions: rune::spell::suggestions("teh"), range };
+    s.ui.desktop.text_menu = Some(TextMenu { editor: Editor::Composer, at: (520., 440.), misspelling: Some(misspelling) });
 }
 
 #[derive(Default)]
@@ -453,6 +505,34 @@ mod tests {
         let secret = TextEdit::new("hunter2").secure();
         assert_eq!(enabled(Some(&secret)), [("Cut", false), ("Copy", false), ("Paste", true), ("Select All", false)], "a password only takes Paste");
         assert_eq!(enabled(None), [("Cut", false), ("Copy", false), ("Paste", true), ("Select All", true)], "a field the right-click is still focusing");
+    }
+
+    #[test]
+    fn a_misspelling_offers_five_suggestions_and_replaces_in_one_undo() {
+        let word = |suggestions: &[&str]| Misspelling { word: "teh".into(), range: 4..7, suggestions: suggestions.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(spelling_items(&word(&[])), [("No suggestions".to_owned(), false)]);
+        let many = word(&["the", "tea", "ten", "tee", "eh", "Te"]);
+        assert_eq!(spelling_items(&many).iter().map(|(l, on)| (l.as_str(), *on)).collect::<Vec<_>>(), [("the", true), ("tea", true), ("ten", true), ("tee", true), ("eh", true)]);
+        let mut field = TextEdit::new("fix teh test");
+        field.set_selection(4, 7);
+        replace_misspelling(&mut field, &many, "the");
+        assert_eq!(field.text, "fix the test");
+        field.undo();
+        assert_eq!(field.text, "fix teh test", "one undo restores the word");
+        let mut moved = TextEdit::new("fix it");
+        replace_misspelling(&mut moved, &many, "the");
+        assert_eq!(moved.text, "fix it", "a field that changed since the right-click is left alone");
+    }
+
+    /// The platform's own checker on the CI machine: Hunspell on Linux, ISpellChecker on Windows.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn the_system_checker_flags_teh_and_suggests_the() {
+        let text = "I saw teh cat yesterday";
+        let flagged: Vec<&str> = rune::spell::misspelled(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(flagged, ["teh"]);
+        let fixes = rune::spell::suggestions("teh");
+        assert!(fixes.iter().any(|s| s == "the"), "{fixes:?}");
     }
 
     #[test]

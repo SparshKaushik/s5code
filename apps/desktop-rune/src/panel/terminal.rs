@@ -1262,7 +1262,7 @@ pub fn viewport(app: &App, t: &T, thread: &str, id: &str) -> El {
     } else {
         Cursor::Text
     };
-    let input = text_input(&session.input, m.font)
+    let input = text_input(&session.input, m.font).spellcheck(false)
         .single_line()
         .key(format!("{el_key}-input"))
         .label("Terminal input")

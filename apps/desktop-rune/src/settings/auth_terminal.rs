@@ -229,7 +229,7 @@ pub fn view(s: &App, t: &T, instance: &str, state: &Value) -> El {
         }
     }
     let (cursor_col, cursor_row) = cur.vt.cursor_point();
-    let input = text_input(&cur.input, font)
+    let input = text_input(&cur.input, font).spellcheck(false)
         .single_line()
         .key("provider-auth-terminal-input")
         .label("Provider sign-in terminal input")

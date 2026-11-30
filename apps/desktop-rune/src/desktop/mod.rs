@@ -336,6 +336,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("desktop-application-menu-bar", menu_bar::scene_bar),
     ("desktop-application-menu-file", menu_bar::scene_file),
     ("desktop-text-menu", menu_bar::text_menu_scene),
+    ("desktop-spelling", menu_bar::spelling_scene),
+    ("desktop-spelling-menu", menu_bar::spelling_menu_scene),
     ("desktop-developer-tools", |s| {
         crate::scene_clock(s);
         s.ui.desktop.element_tree = Some("window [0, 0, 1100 × 780]\n  navigation [0, 0, 264 × 780]\n    tree [0, 52, 264 × 728]\n  main [264, 0, 836 × 780]\n    textbox (focused) [412, 640, 540 × 90]\n".into());
