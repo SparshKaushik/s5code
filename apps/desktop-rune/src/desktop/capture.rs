@@ -331,8 +331,8 @@ struct Live {
     flight_stage: Option<FlightStage>,
     /// The composer's frame in screen points, where a flight lands.
     composer: Option<[f32; 4]>,
-    /// The window's size in points, for the GNOME extension's relative landing frame.
-    window: Option<[f32; 2]>,
+    /// The GNOME extension's landing frame, as fractions of the window's content.
+    landing: Option<[f64; 4]>,
     applied: Option<Plan>,
     registration: Registration,
     generation: u64,
@@ -424,20 +424,26 @@ pub fn flight_frames(source: [f32; 4], target: [f32; 4]) -> ([f32; 4], [f32; 4],
     ([x, y, right - x, bottom - y], local(source), local(target))
 }
 
-/// The composer reports its frame here so a capture knows where to fly.
-pub fn note_composer(_: &mut App, rect: [f32; 4], window: Option<[f32; 2]>) {
+/// The composer reports its frame in screen points here so a capture knows where to fly.
+pub fn note_composer(_: &mut App, rect: [f32; 4]) {
     if supported() {
-        LIVE.with(|live| {
-            let mut live = live.borrow_mut();
-            live.composer = Some(rect);
-            live.window = window;
-        });
+        LIVE.with(|live| live.borrow_mut().composer = Some(rect));
     }
 }
 
-/// The window's size, read where the composer is drawn.
-pub fn window_size(cx: &mut rune::Cx<App>) -> Option<[f32; 2]> {
-    cx.layout_with(super::FRAME, |r| [r[2], r[3]])
+/// The composer's and the window content's frames in window points, for the GNOME extension's
+/// landing: the content leaves out a Linux client frame's shadow margin, as the window manager's
+/// frame does.
+pub fn note_landing(composer: [f32; 4], content: Option<[f32; 4]>) {
+    if supported() {
+        let landing = content.and_then(|[x, y, w, h]| relative_landing([composer[0] - x, composer[1] - y, composer[2], composer[3]], [w, h]));
+        LIVE.with(|live| live.borrow_mut().landing = landing);
+    }
+}
+
+/// The window content's frame in window points, read where the composer is drawn.
+pub fn content_rect(cx: &mut rune::Cx<App>) -> Option<[f32; 4]> {
+    cx.layout_with(super::CONTENT, |r| r)
 }
 
 /// Where the GNOME extension lands its flight: the composer's attachment row as fractions of
@@ -1078,11 +1084,11 @@ pub fn start(s: &mut App) {
     let dir = crate::host::t3_home().join("userdata").join("snap-shots");
     if let Some(Some(backend)) = linux_backend {
         use crate::desktop::capture_linux as linux;
-        let (composer, window) = LIVE.with(|live| (live.borrow().composer, live.borrow().window));
+        let landing = LIVE.with(|live| live.borrow().landing);
         let feedback = linux::Feedback {
             flash: crate::settings::value(s, "snapShotFlash") != false,
             animate: crate::settings::value(s, "snapShotAnimations") != false,
-            relative: composer.zip(window).and_then(|(c, w)| relative_landing(c, w)),
+            relative: landing,
         };
         let text = crate::settings::value(s, "snapShotIncludeAccessibility") != false && backend.knows_window();
         std::thread::spawn(move || {

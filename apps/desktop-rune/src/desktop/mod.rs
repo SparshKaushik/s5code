@@ -56,6 +56,8 @@ const DEFAULT_SIZE: (f32, f32) = (1100.0, 780.0);
 const MAX_FRAME_OFFSET: i32 = 200;
 const MAX_SIZE: f32 = 8192.0;
 const FRAME: &str = "app-frame";
+/// The window's content: all of it, or what a Linux client frame's margin leaves.
+const CONTENT: &str = "window-content";
 #[cfg(target_os = "macos")]
 const SETTINGS_TITLE: &str = "Settings…";
 #[cfg(target_os = "macos")]
@@ -627,7 +629,7 @@ pub fn frame(s: &App, cx: &mut Cx<App>, mut app: El, t: &crate::theme::T) -> El 
     }
     menu_bar::text_menu_view(s, t, &mut overlays);
     let scale = cx.env().scale;
-    let content = el().key("window-content").child(app).children(developer_tools(s, t)).children(overlays);
+    let content = el().key(CONTENT).child(app).children(developer_tools(s, t)).children(overlays);
     let (content, around) = caption::client_frame(content, t, !s.ui.notify.background, window, scale);
     let frame = el().key(FRAME).w_full().h_full().children(around).child(content)
         .on_window_focus(|s: &mut App, focused, tx| {
