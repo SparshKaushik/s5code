@@ -1,6 +1,8 @@
 //! The idle signal (web's `waitForIdle`): a stretch with no input while this window has focus.
-//! Any key, pointer, wheel or gesture restarts it, and so does the window losing focus; input
-//! inside another app never reaches us, so the wait starts over when the window comes back.
+//! A key or pointer press, the wheel or a gesture restarts it (web's `keydown`, `pointerdown`
+//! and `wheel`; moving the pointer doesn't), and so does the window losing focus: input inside
+//! another app never reaches us, so the wait starts over when the window comes back. The
+//! browser panel's page takes its input through Rune, so typing there counts too.
 
 use std::time::Duration;
 
@@ -28,7 +30,7 @@ impl Idle {
     }
 
     pub fn remaining(&mut self, s: &App, quiet: Duration) -> Option<Duration> {
-        self.remaining_at(s.ui.notify.background, rune::last_input(), Instant::now(), quiet)
+        self.remaining_at(s.ui.notify.background, rune::last_activity(), Instant::now(), quiet)
     }
 }
 

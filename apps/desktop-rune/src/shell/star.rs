@@ -176,7 +176,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     false
 }
 
-/// Scenes: the prompt, as asked after the idle wait, or the thanks on the burst's first frame.
+/// Scenes: the prompt, as asked after the idle wait, or the thanks half a second into its burst.
 pub(crate) fn scene(s: &mut App, thanked: bool) {
     let env = s.ui.env.active.clone();
     let id = stack::next_id(s);
