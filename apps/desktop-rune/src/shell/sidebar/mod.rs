@@ -1551,13 +1551,13 @@ fn clamp_width(width: f32, viewport: Option<f32>, brand: f32) -> f32 {
 }
 
 /// The window's width and the header's natural width (`SidebarBrandWidthProbe`).
-fn bounds(cx: &mut Cx<App>) -> (Option<f32>, f32) {
-    (cx.layout_with("shell", |r| r[2]), chrome::brand_width(cx.titlebar_inset()))
+fn bounds(s: &App, cx: &mut Cx<App>) -> (Option<f32>, f32) {
+    (cx.layout_with("shell", |r| r[2]), chrome::brand_width(cx.titlebar_inset(), crate::desktop::caption::leading_inset(s)))
 }
 
 /// The sidebar's content width.
 pub fn width(s: &App, cx: &mut Cx<App>) -> f32 {
-    let (viewport, brand) = bounds(cx);
+    let (viewport, brand) = bounds(s, cx);
     let ui = &s.ui.shell.sidebar;
     let stored = ui.width.get().unwrap_or_else(|| {
         let stored = crate::desktop::prefs().get::<Value>(WIDTH_KEY);
@@ -1828,7 +1828,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
     // AppSidebarLayout drops the traffic-light inset in full screen, where the lights hide.
     let inset = if crate::desktop::is_fullscreen() { 0.0 } else { cx.titlebar_inset() };
     if ui.collapsed {
-        overlays.push(chrome::floating_toggle(t, inset));
+        overlays.push(chrome::floating_toggle(t, inset, crate::desktop::caption::leading_inset(s)));
         // The header's thread menu and its delete confirmation work with the sidebar hidden.
         if ui.menu.is_some() {
             let model = Model::build(s);
@@ -1876,7 +1876,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         .fill(t.sb.sidebar)
         .child(content)
         .child(el().w(1.0).h_full().fill(t.sb.contrast_sidebar_border))
-        .child(rail(w, bounds(cx)))
+        .child(rail(w, bounds(s, cx)))
 }
 
 impl Shelf {
@@ -1984,7 +1984,7 @@ mod tests {
         assert_eq!(clamp_width(300.4, Some(1400.0), 0.0), 300.0);
         assert_eq!(clamp_width(900.0, Some(1200.0), 0.0), 560.0);
         assert_eq!(clamp_width(300.0, Some(700.0), 0.0), MIN_W, "a narrow window still keeps the minimum");
-        assert_eq!(clamp_width(100.0, None, chrome::brand_width(28.0)), 245.0, "the macOS header's brand and history buttons stay whole");
+        assert_eq!(clamp_width(100.0, None, chrome::brand_width(28.0, 0.0)), 245.0, "the macOS header's brand and history buttons stay whole");
     }
 
     #[test]

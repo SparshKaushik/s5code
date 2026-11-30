@@ -27,17 +27,18 @@ pub fn icon_button(t: &T, key: &str, glyph: &'static rune::Icon, size: f32, icon
 
 /// The brand row under the traffic lights: collapse toggle, wordmark, back and forward.
 /// Where the history buttons start: just after the brand (`SidebarBrandMark` and `gap-1`).
-fn nav_left(inset: f32) -> f32 {
-    brand_left(inset) + 36.0 + 61.45
+fn nav_left(inset: f32, lead: f32) -> f32 {
+    brand_left(inset, lead) + 36.0 + 61.45
 }
 
 /// The header's natural width up to the history buttons' end.
-pub(super) fn brand_width(inset: f32) -> f32 {
-    nav_left(inset) + 56.0
+pub(super) fn brand_width(inset: f32, lead: f32) -> f32 {
+    nav_left(inset, lead) + 56.0
 }
 
 pub fn header(s: &App, t: &T, inset: f32, art: Option<El>, pill: Option<&str>) -> El {
-    let left = brand_left(inset);
+    let lead = crate::desktop::caption::leading_inset(s);
+    let left = brand_left(inset, lead);
     // `media-navigation` on the artwork: white controls and wordmark.
     let on_art = art.is_some();
     let white = rune::Color::WHITE;
@@ -87,18 +88,18 @@ pub fn header(s: &App, t: &T, inset: f32, art: Option<El>, pill: Option<&str>) -
                 .child(icon(&brand::T3_WORDMARK, 16.84).color(if on_art { white } else { t.sb.sidebar_foreground }).absolute(3.0, 8.92))
                 .child(text("Code").font(theme::SM_MEDIUM).color(if on_art { white.alpha_mul(0.7) } else { t.sb.muted_foreground }).absolute(23.84, 4.0)),
         )
-        .child(nav("sb-back", &i::ARROW_LEFT, "Go back", "navigation.back", !ui.back.is_empty(), super::go_back).absolute(nav_left(inset), 12.0))
-        .child(nav("sb-forward", &i::ARROW_RIGHT, "Go forward", "navigation.forward", !ui.forward.is_empty(), super::go_forward).absolute(nav_left(inset) + 28.0, 12.0));
+        .child(nav("sb-back", &i::ARROW_LEFT, "Go back", "navigation.back", !ui.back.is_empty(), super::go_back).absolute(nav_left(inset, lead), 12.0))
+        .child(nav("sb-forward", &i::ARROW_RIGHT, "Go forward", "navigation.forward", !ui.forward.is_empty(), super::go_forward).absolute(nav_left(inset, lead) + 28.0, 12.0));
     // The "Version pill" identification mode.
     match pill {
-        Some(label) => header.child(crate::kit::badge(label, "secondary", "sm", t).key("sb-stage-pill").absolute(brand_width(inset) + 4.0, 16.0)),
+        Some(label) => header.child(crate::kit::badge(label, "secondary", "sm", t).key("sb-stage-pill").absolute(brand_width(inset, lead) + 4.0, 16.0)),
         None => header,
     }
 }
 
 /// Shown in place of the header while the sidebar is collapsed.
-pub fn floating_toggle(t: &T, inset: f32) -> El {
-    let left = brand_left(inset);
+pub fn floating_toggle(t: &T, inset: f32, lead: f32) -> El {
+    let left = brand_left(inset, lead);
     icon_button(t, "sb-expand", &brand::PANEL_LEFT, layout::TITLEBAR_CONTROL, 16.0, t.c.muted_foreground, false)
         .absolute(left, 12.0)
         .transition(rune::Transition::none())
@@ -583,8 +584,9 @@ pub enum Tone {
 
 /// The web insets the brand by `--desktop-window-controls-inset` (90px) past the traffic
 /// lights, wider than the native inset, so a window with traffic lights uses that offset.
-fn brand_left(inset: f32) -> f32 {
-    if inset > 0.0 { 91.0 } else { 8.0 }
+/// Caption buttons on the left (`lead`) push it along as `titlebar-area-x` does.
+fn brand_left(inset: f32, lead: f32) -> f32 {
+    lead + if inset > 0.0 { 91.0 } else { 8.0 }
 }
 
 /// `SidebarSectionHeader`: a shelf's label, count and chevron.

@@ -405,7 +405,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .key("topbar")
         .w_full()
         .h(layout::TOPBAR_H)
-        .pl(20.0)
+        .pl(crate::desktop::caption::bar_pl(s, 20.0))
         .pr(crate::desktop::caption::bar_pr(s, 13.0, !crate::panel::owns_title_bar(s, cx)))
         .gap(12.0)
         .center_y()
