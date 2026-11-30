@@ -254,10 +254,16 @@ pub fn bar_pr(s: &App, pad: f32, meets_overlay: bool) -> f32 {
     overlay_width(look.style, look.trailing.len()) / super::content_scale(s) + 12.0
 }
 
-/// A top bar's left padding in app points: its own `pad`, moved past the leading buttons when
-/// the collapsed sidebar leaves its left end at the window's.
+/// A top bar's left padding in app points: its own `pad`, or, when the collapsed sidebar leaves
+/// its left end at the window's, past the traffic lights (or leading buttons) and the floating
+/// sidebar toggle (`--workspace-titlebar-content-left`).
 pub fn bar_pl(s: &App, pad: f32) -> f32 {
-    pad + if s.ui.shell.sidebar.collapsed { leading_inset(s) } else { 0.0 }
+    if !s.ui.shell.sidebar.collapsed {
+        return pad;
+    }
+    let lights = cfg!(target_os = "macos") && !super::is_fullscreen();
+    let toggle = crate::shell::sidebar::chrome::brand_left(if lights { 1.0 } else { 0.0 }, leading_inset(s));
+    (pad + leading_inset(s)).max(toggle + crate::theme::layout::TITLEBAR_CONTROL + 12.0)
 }
 
 /// The leading buttons' width in app points (`titlebar-area-x`), 0 when none lead.

@@ -1376,7 +1376,7 @@ fn top(s: &App, t: &T, d: &Value, loaded: bool, overlays: &mut Vec<El>) -> El {
         }
         actions = actions.children((!super::pr_meta::thread_context(s)).then(|| checkout_menu(s, t, d, compact, overlays))).child(loading);
     }
-    row().key(TOP).w_full().h(layout::TOPBAR_H).shrink().pl(16.0).pr(12.0).gap(8.0).center_y().window_drag().child(crumbs).child(spacer()).child(actions)
+    row().key(TOP).w_full().h(layout::TOPBAR_H).shrink().pl(crate::desktop::caption::bar_pl(s, 16.0)).pr(12.0).gap(8.0).center_y().window_drag().child(crumbs).child(spacer()).child(actions)
 }
 
 /// showPullRequestLinkContextMenu on the crumbs' number.

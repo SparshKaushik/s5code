@@ -496,7 +496,7 @@ fn card(s: &App, model: &Model, th: &Thread, t: &T, rc: &RowCtx) -> El {
     }
     line1 = line1.child(super::favicon::mark(s, t, &th.project_id, model.project(th), false, 16.0));
     if th.pinned {
-        line1 = line1.child(unpin_button(s, t, th, hovered));
+        line1 = line1.child(unpin_button(s, t, th));
     }
     line1 = line1.child(text(model.project(th).to_string()).font(theme::TEXT_XS).color(t.sb.secondary_label).truncate().grow(1.0).shrink());
     if let Some((_, verb)) = rc.dragging {
@@ -583,14 +583,29 @@ fn card(s: &App, model: &Model, th: &Thread, t: &T, rc: &RowCtx) -> El {
     place(card_trigger(el().key(format!("sb-li-{}", th.id)).w_full().py(2.0), &th.id).child(interactive(e, t, th, rc.section, over)), rc)
 }
 
-/// The pin glyph is an "Unpin thread" button, showing PIN_OFF while the row is hovered.
-fn unpin_button(s: &App, t: &T, th: &Thread, hovered: bool) -> El {
-    let glyph = icon(if hovered { &i::PIN_OFF } else { &i::PIN }, 12.0).color(t.sb.muted_foreground.alpha_mul(0.65)).shrink();
+/// The pin glyph is an "Unpin thread" button, showing PIN_OFF only while the glyph itself is hovered.
+fn unpin_button(s: &App, t: &T, th: &Thread) -> El {
     if !super::can_operate(s, &[th]) {
-        return glyph;
+        return icon(&i::PIN, 12.0).color(t.sb.muted_foreground.alpha_mul(0.65)).shrink();
     }
-    let id = th.id.clone();
-    glyph.key(format!("sb-unpin-{}", th.id)).role("button").label("Unpin thread").help("Unpin thread").cursor(Cursor::Pointer).on_press(move |s: &mut App| super::checked(s, &id, super::unpin))
+    let on = s.ui.shell.sidebar.pin_hover.as_deref() == Some(th.id.as_str());
+    let glyph = icon(if on { &i::PIN_OFF } else { &i::PIN }, 12.0).color(if on { t.sb.foreground } else { t.sb.muted_foreground.alpha_mul(0.65) }).shrink();
+    let (id, hid) = (th.id.clone(), th.id.clone());
+    glyph
+        .key(format!("sb-unpin-{}", th.id))
+        .role("button")
+        .label("Unpin thread")
+        .help("Unpin thread")
+        .cursor(Cursor::Pointer)
+        .on_hover_change(move |s: &mut App, inside, _: &mut Tx| {
+            let ui = &mut s.ui.shell.sidebar;
+            if inside {
+                ui.pin_hover = Some(hid.clone());
+            } else if ui.pin_hover.as_deref() == Some(hid.as_str()) {
+                ui.pin_hover = None;
+            }
+        })
+        .on_press(move |s: &mut App| super::checked(s, &id, super::unpin))
 }
 
 /// "Woke" is a button that acknowledges the wake (`handleAcknowledgeWokeClick`); other statuses
@@ -697,7 +712,7 @@ fn slim(s: &App, model: &Model, th: &Thread, t: &T, rc: &RowCtx) -> El {
         r = r.child(trailing_icons(s, t, model, th, false));
     }
     if th.pinned {
-        r = r.child(unpin_button(s, t, th, hovered));
+        r = r.child(unpin_button(s, t, th));
     }
     if !two_line && crate::panel::terminal::running(s, &th.id) > 0 {
         r = r.child(terminal_glyph(t));

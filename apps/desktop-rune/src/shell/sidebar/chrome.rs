@@ -585,7 +585,7 @@ pub enum Tone {
 /// The web insets the brand by `--desktop-window-controls-inset` (90px) past the traffic
 /// lights, wider than the native inset, so a window with traffic lights uses that offset.
 /// Caption buttons on the left (`lead`) push it along as `titlebar-area-x` does.
-fn brand_left(inset: f32, lead: f32) -> f32 {
+pub(crate) fn brand_left(inset: f32, lead: f32) -> f32 {
     lead + if inset > 0.0 { 91.0 } else { 8.0 }
 }
 

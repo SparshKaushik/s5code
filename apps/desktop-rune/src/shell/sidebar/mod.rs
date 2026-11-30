@@ -3,7 +3,7 @@
 //! context menu; the rules live in `logic`, the drawing in `chrome`, `row` and `menu`.
 
 pub(crate) mod brand;
-mod chrome;
+pub(crate) mod chrome;
 mod drafts;
 pub mod everything;
 pub mod release_notes;
@@ -96,6 +96,8 @@ pub struct Ui {
     /// "Show more" pages opened under the Settled shelf (`SETTLED_TAIL_PAGE_SIZE` each).
     pub settled_pages: usize,
     pub hover: Option<String>,
+    /// The thread whose pin glyph the pointer is on: only that glyph turns into "unpin", like web.
+    pub pin_hover: Option<String>,
     /// Rows picked with Cmd/Shift-click for bulk actions.
     pub selected: HashSet<String>,
     pub anchor: Option<String>,
