@@ -16,27 +16,30 @@ pub fn item_active(item: &Value) -> bool {
     matches!(s(item, "status"), "pending" | "running" | "waiting")
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Row<'a> {
-    User(&'a Value),
-    Assistant(&'a Value),
+/// A timeline row over its turn items `V`: borrowed from the projection (`Row`), or as owned
+/// paths into it that the virtual list resolves per row (`listing::Ref`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry<V> {
+    User(V),
+    Assistant(V),
     /// A finished turn's fold ("Worked for 12s") over its work and intermediate replies.
     Work {
         id: String,
         label: String,
-        items: Vec<&'a Value>,
+        items: Vec<V>,
     },
-    /// The turn in flight's single "Working for 3s" header; its work shows unfolded below it.
+    /// The turn in flight's single "Working for 3s" header (`working_label`); its work shows
+    /// unfolded below it.
     Working {
         id: String,
-        label: String,
+        start: Option<i64>,
         compacting: bool,
     },
-    Item(&'a Value),
+    Item(V),
     /// Consecutive tool calls of the turn in flight, behind one summary row.
     Tools {
         id: String,
-        items: Vec<&'a Value>,
+        items: Vec<V>,
     },
     /// The turn in flight is waiting on the model.
     Thinking {
@@ -45,23 +48,45 @@ pub enum Row<'a> {
     /// What an attempt cut off by a steer left behind, folded ("Superseded attempt").
     Attempt {
         id: String,
-        items: Vec<&'a Value>,
+        items: Vec<V>,
     },
     /// Adjacent delegated tasks of one provider turn, behind "N subagents".
     Subagents {
         id: String,
-        items: Vec<&'a Value>,
+        items: Vec<V>,
     },
     Request {
-        request: &'a Value,
-        item: Option<&'a Value>,
+        request: V,
+        item: Option<V>,
     },
     /// A settled reply's status, copy, fork and time, moved below the tool work still showing
     /// after it (MessagesTimeline "assistant-meta").
     Meta {
         id: String,
-        item: &'a Value,
+        item: V,
     },
+}
+
+pub type Row<'a> = Entry<&'a Value>;
+
+impl<V> Entry<V> {
+    /// The same row over other handles to its items.
+    pub fn map<W>(&self, f: &impl Fn(&V) -> W) -> Entry<W> {
+        let all = |items: &[V]| -> Vec<W> { items.iter().map(f).collect() };
+        match self {
+            Entry::User(v) => Entry::User(f(v)),
+            Entry::Assistant(v) => Entry::Assistant(f(v)),
+            Entry::Item(v) => Entry::Item(f(v)),
+            Entry::Work { id, label, items } => Entry::Work { id: id.clone(), label: label.clone(), items: all(items) },
+            Entry::Working { id, start, compacting } => Entry::Working { id: id.clone(), start: *start, compacting: *compacting },
+            Entry::Tools { id, items } => Entry::Tools { id: id.clone(), items: all(items) },
+            Entry::Thinking { id } => Entry::Thinking { id: id.clone() },
+            Entry::Attempt { id, items } => Entry::Attempt { id: id.clone(), items: all(items) },
+            Entry::Subagents { id, items } => Entry::Subagents { id: id.clone(), items: all(items) },
+            Entry::Request { request, item } => Entry::Request { request: f(request), item: item.as_ref().map(f) },
+            Entry::Meta { id, item } => Entry::Meta { id: id.clone(), item: f(item) },
+        }
+    }
 }
 
 pub fn duration(start: i64, end: i64) -> String {
@@ -288,13 +313,13 @@ pub fn fold_attempts(p: &Value) -> HashMap<String, String> {
     superseded(p, &items).0.into_iter().map(|(item, attempt)| (item.to_owned(), attempt.to_owned())).collect()
 }
 
-pub fn derive(p: &Value, now: i64) -> Vec<Row<'_>> {
-    derive_with_meta(p, now).0
+pub fn derive(p: &Value) -> Vec<Row<'_>> {
+    derive_with_meta(p).0
 }
 
 /// The rows, and the replies that show their meta (showAssistantMeta): each turn's last reply
 /// once the turn has settled. Other replies, such as a stopped turn's earlier ones, show none.
-pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
+pub fn derive_with_meta(p: &Value) -> (Vec<Row<'_>>, HashSet<&str>) {
     let mut items = ordered(p);
     if items.is_empty() && !p["visibleTurnItems"].is_array() && !array(p, "messages").is_empty() {
         let messages = array(p, "messages");
@@ -382,7 +407,7 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
         }
         // Notices that open a run (a fork's context) sit above its prompt, not under "Working".
         if live && kind != "user_message" && !escapes_fold(kind) && working.insert(run_id) {
-            rows.push(working_row(runs[run_id], now, compacting.contains(run_id)));
+            rows.push(working_row(runs[run_id], compacting.contains(run_id)));
         }
         if let Some(request) = pending.get(s(item, "requestId")) {
             rows.push(Row::Request { request, item: Some(item) });
@@ -390,7 +415,7 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
         } else if kind == "user_message" {
             rows.push(Row::User(item));
             if live && working.insert(run_id) {
-                rows.push(working_row(runs[run_id], now, compacting.contains(run_id)));
+                rows.push(working_row(runs[run_id], compacting.contains(run_id)));
             }
             // Back-to-back steers split once, after the last of them.
             if steers(item) && current.contains_key(key.as_str()) {
@@ -482,7 +507,7 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
     }
     for run in array(p, "runs") {
         if run_active(run) && !working.contains(s(run, "id")) {
-            rows.push(working_row(run, now, compacting.contains(s(run, "id"))));
+            rows.push(working_row(run, compacting.contains(s(run, "id"))));
         }
     }
     let settled = |reply: &Value| {
@@ -778,17 +803,21 @@ pub fn entry_label(item: &Value, root: Option<&str>) -> String {
     }
 }
 
+/// WorkingTimelineRow's row; its label reads the clock, so the row builds it (`working_label`).
+fn working_row(run: &Value, compacting: bool) -> Row<'static> {
+    let start = ts(run, "startedAt").or_else(|| ts(run, "requestedAt"));
+    Row::Working { id: format!("working:{}", s(run, "id")), start, compacting }
+}
+
 /// WorkingTimelineRow: "Working for 3s", or "Compacting for 3s" while the context compacts;
 /// without a start time, "Working..." and "Compacting…".
-fn working_row(run: &Value, now: i64, compacting: bool) -> Row<'static> {
-    let start = ts(run, "startedAt").or_else(|| ts(run, "requestedAt"));
-    let label = match (compacting, start) {
+pub fn working_label(start: Option<i64>, compacting: bool, now: i64) -> String {
+    match (compacting, start) {
         (true, Some(start)) => format!("Compacting for {}", duration(start, now)),
         (true, None) => "Compacting…".to_owned(),
         (false, Some(start)) => format!("Working for {}", duration(start, now)),
         (false, None) => "Working...".to_owned(),
-    };
-    Row::Working { id: format!("working:{}", s(run, "id")), label, compacting }
+    }
 }
 
 /// `path` as the web shows it (filePathDisplay.ts formatWorkspaceRelativePath): inside the
@@ -849,7 +878,7 @@ mod tests {
             {"id":"tool","type":"command_execution","runId":"r","ordinal":2},
             {"id":"commentary","type":"assistant_message","runId":"r","ordinal":3},
             {"id":"final","type":"assistant_message","runId":"r","ordinal":4}]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p);
         assert_eq!(rows.len(), 3);
         assert!(
             matches!(&rows[1],Row::Work { label,items,.. } if label == "Worked for 22s" && items.len()==2)
@@ -857,7 +886,7 @@ mod tests {
         assert!(matches!(&rows[2],Row::Assistant(v) if s(v,"id")=="final"));
         let mut stopped = p.clone();
         stopped["runs"][0]["status"] = json!("interrupted");
-        assert!(matches!(&derive(&stopped, 0)[1], Row::Work { label, .. } if label == "You stopped after 22s"));
+        assert!(matches!(&derive(&stopped)[1], Row::Work { label, .. } if label == "You stopped after 22s"));
     }
     #[test]
     fn a_page_rendered_after_the_final_reply_stays_out_of_the_fold() {
@@ -870,7 +899,7 @@ mod tests {
             render("early", 2),
             {"id":"final","type":"assistant_message","runId":"r","ordinal":3},
             render("late", 4)]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p);
         assert!(matches!(&rows[1], Row::Work { items, .. } if items.len() == 1 && s(items[0], "id") == "early"));
         assert!(matches!(&rows[2], Row::Assistant(v) if s(v, "id") == "final"));
         assert!(matches!(rows.last(), Some(Row::Item(v)) if s(v, "id") == "late"));
@@ -883,7 +912,7 @@ mod tests {
             {"id":"a","type":"approval_request","requestId":"q","ordinal":2},
             {"id":"e","type":"error","ordinal":3},{"id":"compact","type":"compaction","ordinal":4},
             {"id":"f","type":"fork","title":"Forked from conversation","ordinal":5}]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p);
         assert!(matches!(
             rows.as_slice(),
             [
@@ -899,13 +928,12 @@ mod tests {
     fn visible_projection_is_authoritative_and_position_orders_it() {
         let p = json!({"visibleTurnItems":[{"position":2,"item":{"id":"a","type":"assistant_message"}},{"position":0,"item":{"id":"u","type":"user_message"}}],"turnItems":[{"type":"error"}]});
         assert!(matches!(
-            derive(&p, 0).as_slice(),
+            derive(&p).as_slice(),
             [Row::User(_), Row::Assistant(_)]
         ));
         assert!(
             derive(
-                &json!({"visibleTurnItems":[],"messages":[{"role":"user"}]}),
-                0
+                &json!({"visibleTurnItems":[],"messages":[{"role":"user"}]})
             )
             .is_empty()
         );
@@ -913,17 +941,17 @@ mod tests {
     #[test]
     fn empty_checkpoint_does_not_create_an_extra_fold_and_starting_runs_show_activity() {
         let p = json!({"turnItems":[{"type":"assistant_message","id":"a","ordinal":1},{"type":"checkpoint","id":"c","files":[],"ordinal":2}]});
-        assert!(matches!(derive(&p, 0).as_slice(), [Row::Assistant(_)]));
+        assert!(matches!(derive(&p).as_slice(), [Row::Assistant(_)]));
         let p =
             json!({"runs":[{"id":"r","status":"starting","requestedAt":"1970-01-01T00:00:00Z"}]});
-        assert!(matches!(derive(&p, 2000).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }]
-            if label == "Working for 2s"));
+        assert!(matches!(derive(&p).as_slice(), [Row::Working { start, compacting, .. }, Row::Thinking { .. }]
+            if working_label(*start, *compacting, 2000) == "Working for 2s"));
         let p = json!({"runs":[{"id":"r","status":"starting"}]});
-        assert!(matches!(derive(&p, 2000).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }] if label == "Working..."));
+        assert!(matches!(derive(&p).as_slice(), [Row::Working { start, compacting, .. }, Row::Thinking { .. }] if working_label(*start, *compacting, 2000) == "Working..."));
         // A compacting turn says so instead of thinking.
         let p = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],
             "turnItems":[{"id":"c","type":"compaction","runId":"r","status":"running","ordinal":1}]});
-        assert!(matches!(derive(&p, 3000).as_slice(), [Row::Item(_), Row::Working { label, compacting: true, .. }] if label == "Compacting for 3s"));
+        assert!(matches!(derive(&p).as_slice(), [Row::Item(_), Row::Working { start, compacting: true, .. }] if working_label(*start, true, 3000) == "Compacting for 3s"));
     }
     #[test]
     fn a_live_turn_has_one_working_row_after_its_prompt_and_folds_once_it_ends() {
@@ -935,26 +963,26 @@ mod tests {
             {"id":"t2","type":"file_change","runId":"r","ordinal":4},
             {"id":"a2","type":"assistant_message","runId":"r","ordinal":5}]);
         let live = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],"turnItems":items});
-        let rows = derive(&live, 5000);
+        let rows = derive(&live);
         let ids: Vec<_> = rows
             .iter()
             .map(|r| match r {
                 Row::User(v) | Row::Assistant(v) | Row::Item(v) => s(v, "id").to_owned(),
-                Row::Working { label, .. } => label.clone(),
+                Row::Working { start, compacting, .. } => working_label(*start, *compacting, 5000),
                 Row::Thinking { .. } => "Thinking".to_owned(),
                 _ => "?".to_owned(),
             })
             .collect();
         assert_eq!(ids, ["fc", "u", "Working for 5s", "t1", "a1", "t2", "a2", "Thinking"]);
         let done = json!({"runs":[{"id":"r","status":"completed","startedAt":"1970-01-01T00:00:00Z","completedAt":"1970-01-01T00:00:09Z"}],"turnItems":items});
-        let rows = derive(&done, 60000);
+        let rows = derive(&done);
         assert!(matches!(rows.as_slice(), [Row::Item(_), Row::User(_), Row::Work { id, label, items }, Row::Assistant(a)]
             if id == "work:r" && label == "Worked for 9s" && items.len() == 3 && s(a, "id") == "a2"));
         let stopped = json!({"runs":[{"id":"r","status":"interrupted"}],"turnItems":[
             {"id":"u","type":"user_message","runId":"r","ordinal":1},
             {"id":"t1","type":"command_execution","runId":"r","ordinal":2},
             {"id":"x","type":"run_interrupt_request","runId":"r","ordinal":3}]});
-        assert!(matches!(derive(&stopped, 0).as_slice(), [Row::User(_), Row::Item(_)]));
+        assert!(matches!(derive(&stopped).as_slice(), [Row::User(_), Row::Item(_)]));
     }
     #[test]
     fn live_tool_runs_group_and_thinking_shows_only_while_idle() {
@@ -966,15 +994,15 @@ mod tests {
             {"id":"n","type":"error","runId":"r","ordinal":5},
             {"id":"t4","type":"command_execution","runId":"r","status":"running","ordinal":6}]);
         let p = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],"turnItems":items});
-        assert!(matches!(derive(&p, 9500).as_slice(), [Row::User(_), Row::Working { .. }, Row::Tools { id, items }, Row::Item(e), Row::Item(t)]
+        assert!(matches!(derive(&p).as_slice(), [Row::User(_), Row::Working { .. }, Row::Tools { id, items }, Row::Item(e), Row::Item(t)]
             if id == "tools:t1" && items.len() == 3 && s(e, "id") == "n" && s(t, "id") == "t4"));
         let mut idle = p.clone();
         idle["turnItems"][5]["status"] = json!("completed");
         idle["turnItems"][5]["completedAt"] = json!("1970-01-01T00:00:06Z");
-        assert!(matches!(derive(&idle, 9500).last(), Some(Row::Thinking { .. })));
+        assert!(matches!(derive(&idle).last(), Some(Row::Thinking { .. })));
         let mut asked = idle.clone();
         asked["runtimeRequests"] = json!([{"id":"q","status":"pending"}]);
-        assert!(!derive(&asked, 9500).iter().any(|r| matches!(r, Row::Thinking { .. })));
+        assert!(!derive(&asked).iter().any(|r| matches!(r, Row::Thinking { .. })));
     }
 
     #[test]
@@ -1029,7 +1057,7 @@ mod tests {
             {"id":"other","type":"command_execution","input":"ls","status":"pending","nativeItemRef":native("v"),"ordinal":3},
             {"id":"a","type":"approval_request","requestId":"q","nativeItemRef":native("w"),"status":"waiting","ordinal":4},
             {"id":"later","type":"user_message","inputIntent":"queued_turn","status":"pending","ordinal":5}]});
-        let ids: Vec<_> = derive(&p, 0)
+        let ids: Vec<_> = derive(&p)
             .iter()
             .map(|r| match r {
                 Row::Request { item: Some(i), .. } => s(i, "id").to_owned(),
@@ -1080,7 +1108,7 @@ mod tests {
             {"id":"t2","type":"command_execution","runId":"r","completedAt":at(20),"ordinal":5},
             {"id":"t3","type":"reasoning","runId":"r","completedAt":at(25),"ordinal":6},
             {"id":"a","type":"assistant_message","runId":"r","ordinal":7}]});
-        let shape: Vec<String> = derive(&p, 0)
+        let shape: Vec<String> = derive(&p)
             .iter()
             .map(|r| match r {
                 Row::User(v) | Row::Assistant(v) => s(v, "id").to_owned(),
@@ -1107,7 +1135,7 @@ mod tests {
                 {"id":"s","type":"user_message","runId":"r","inputIntent":"steer","nodeId":"n2","ordinal":4},
                 {"id":"t2","type":"command_execution","runId":"r","nodeId":"n2","status":"running","ordinal":5}]});
         let shape = |p: &Value| -> Vec<String> {
-            derive(p, 0)
+            derive(p)
                 .iter()
                 .map(|r| match r {
                     Row::User(v) | Row::Assistant(v) | Row::Item(v) => s(v, "id").to_owned(),
@@ -1141,7 +1169,7 @@ mod tests {
             {"id":"n","type":"notification","runId":"r","ordinal":5},
             {"id":"x","type":"run_interrupt_result","runId":"r","ordinal":6}]);
         let shape = |p: &Value| -> Vec<String> {
-            derive(p, 0)
+            derive(p)
                 .iter()
                 .map(|r| match r {
                     Row::User(v) | Row::Assistant(v) | Row::Item(v) => s(v, "id").to_owned(),
@@ -1158,8 +1186,8 @@ mod tests {
         assert_eq!(shape(&quiet), ["u", "a", "n", "x"]);
         let mut live = stopped.clone();
         live["runs"][0]["status"] = json!("running");
-        assert!(!derive(&live, 0).iter().any(|r| matches!(r, Row::Meta { .. })));
-        assert!(derive_with_meta(&live, 0).1.is_empty());
+        assert!(!derive(&live).iter().any(|r| matches!(r, Row::Meta { .. })));
+        assert!(derive_with_meta(&live).1.is_empty());
     }
 
     #[test]
@@ -1168,7 +1196,7 @@ mod tests {
         let page = json!({"id":"page","type":"dynamic_tool","runId":"r","status":"completed","toolName":"mcp__t3-code__html_render","ordinal":2,
             "output":{"structuredContent":{"htmlRender":{"attachmentId":"a","title":"Page","height":200}}}});
         let p = json!({"runs":[{"id":"r","status":"running"}],"turnItems":[tool("t1", 1), page, tool("t2", 3)]});
-        assert!(matches!(derive(&p, 0).as_slice(),
+        assert!(matches!(derive(&p).as_slice(),
             [Row::Working { .. }, Row::Item(_), Row::Item(page), Row::Item(_), Row::Thinking { .. }] if s(page, "id") == "page"));
     }
 
@@ -1179,18 +1207,18 @@ mod tests {
             {"id":"u","type":"user_message","runId":"r","ordinal":1}, reply("a", 2),
             {"id":"t","type":"command_execution","runId":"r","ordinal":3}, reply("b", 4),
             {"id":"x","type":"run_interrupt_result","runId":"r","ordinal":5}]});
-        let (rows, meta) = derive_with_meta(&stopped, 0);
+        let (rows, meta) = derive_with_meta(&stopped);
         assert_eq!(rows.iter().filter(|r| matches!(r, Row::Assistant(_))).count(), 2);
         assert_eq!(meta, HashSet::from(["b"]));
         let legacy = json!({"messages":[{"id":"q","role":"user"},{"id":"m1","role":"assistant"},{"id":"m2","role":"assistant"},{"id":"q2","role":"user"}]});
-        assert_eq!(derive_with_meta(&legacy, 0).1, HashSet::from(["m2"]));
+        assert_eq!(derive_with_meta(&legacy).1, HashSet::from(["m2"]));
     }
 
     #[test]
     fn adjacent_subagents_of_one_provider_turn_group() {
         let agent = |id: &str, turn: &str| json!({"id":id,"type":"subagent","runId":"r","providerTurnId":turn,"status":"completed"});
         let p = json!({"turnItems":[agent("x","p1"), agent("y","p1"), agent("z","p1"), agent("w","p2")]});
-        assert!(matches!(derive(&p, 0).as_slice(), [Row::Subagents { id, items }, Row::Item(w)]
+        assert!(matches!(derive(&p).as_slice(), [Row::Subagents { id, items }, Row::Item(w)]
             if id == "x" && items.len() == 3 && s(w, "id") == "w"));
     }
 

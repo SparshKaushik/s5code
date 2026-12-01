@@ -120,7 +120,7 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
             .thread_views
             .get(&thread)
             .into_iter()
-            .flat_map(|v| super::rows::derive(&v.projection, app.now_ms))
+            .flat_map(|v| super::rows::derive(&v.projection))
             .filter_map(|r| {
                 if let super::rows::Row::User(v) = r {
                     Some(v)
@@ -213,6 +213,24 @@ fn file_label(attachment: &Value) -> (String, String) {
 /// Still uploading with its message: it can't be opened or saved yet.
 fn sending(attachment: &Value) -> bool {
     attachment["downloadable"] == false
+}
+
+/// What a prompt's attachments read of the loaded pictures, for its timeline row's memo
+/// version; None when one plays or carries live controls (video, audio, a snapshot), so the
+/// row builds fresh.
+pub(super) fn memo_stamp(app: &App, item: &Value) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let assets = &app.ui.chat.timeline.assets;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for attachment in super::rows::array(item, "attachments") {
+        let id = s(attachment, "id");
+        let kind = media::attachment_kind(s(attachment, "mimeType"), s(attachment, "name"));
+        if matches!(kind, Some(Kind::Video | Kind::Audio)) || snapshot::is_snapshot(&attachment["source"]) {
+            return None;
+        }
+        (id, assets.ready.get(id).map(|l| l.stamp()), assets.failed.contains(id)).hash(&mut h);
+    }
+    Some(h.finish())
 }
 
 pub fn view(app: &App, attachment: &Value, t: &T) -> El {
@@ -456,7 +474,7 @@ pub(crate) fn panel_view(app: &App, id: &str, t: &T, viewer: Option<El>) -> El {
 fn siblings(app: &App, id: &str) -> Vec<String> {
     let crate::Route::Thread(thread) = app.frame_route() else { return Vec::new() };
     let Some(view) = app.state().thread_views.get(thread) else { return Vec::new() };
-    super::rows::derive(&view.projection, app.now_ms)
+    super::rows::derive(&view.projection)
         .into_iter()
         .find_map(|row| {
             let super::rows::Row::User(message) = row else { return None };

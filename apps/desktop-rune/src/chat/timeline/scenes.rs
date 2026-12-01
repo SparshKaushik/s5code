@@ -39,7 +39,7 @@ fn expanded(app: &mut App) {
             .thread_views
             .get(id)
             .map(|v| {
-                rows::derive(&v.projection, app.now_ms)
+                rows::derive(&v.projection)
                     .iter()
                     .filter_map(|r| {
                         if let Row::Work { id, .. } = r {
@@ -1148,7 +1148,7 @@ fn deferred_work(app: &mut App) -> Option<String> {
     showcase(app);
     let Route::Thread(thread) = app.route.clone() else { return None };
     let (fold, anchor) = app.state().thread_views.get(&thread).and_then(|v| {
-        rows::derive(&v.projection, app.now_ms).into_iter().find_map(|r| match r {
+        rows::derive(&v.projection).into_iter().find_map(|r| match r {
             Row::Work { id, items, .. } => items.first().map(|i| (id, crate::data::s(i, "id").to_owned())),
             _ => None,
         })
@@ -1232,7 +1232,7 @@ fn lifecycle_rows(app: &mut App) {
         .state()
         .thread_views
         .get(&id)
-        .map(|v| rows::derive(&v.projection, app.now_ms).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
+        .map(|v| rows::derive(&v.projection).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
         .unwrap_or_default();
     app.ui.chat.timeline.expanded.extend(folds);
 }

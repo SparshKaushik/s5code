@@ -34,6 +34,7 @@ mod lifecycle;
 pub mod now;
 pub mod pending;
 mod minimap;
+mod listing;
 
 use crate::data::s;
 use crate::theme::{self, AlphaMul, T};
@@ -42,6 +43,8 @@ use rows::{Row, array};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, col, el, icon, row, text};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 pub use announcer::view as announcer;
 pub use minimap::view as minimap;
@@ -982,25 +985,9 @@ fn request_view(app: &App, thread_id: &str, request: &Value, item: Option<&Value
     card.child(notes)
 }
 
-thread_local! {
-    /// `is_empty`'s answer at a thread revision; several callers ask on every view run.
-    static EMPTY: std::cell::RefCell<Option<(String, u64, bool)>> = const { std::cell::RefCell::new(None) };
-}
-
 /// A loaded thread with nothing to show yet; the chat column shows the empty prompt instead.
 pub fn is_empty(app: &App, thread_id: &str) -> bool {
-    let Some(v) = app.state().thread_views.get(thread_id).filter(|v| v.synchronized) else { return false };
-    // Fixtures change projections in place, without a revision.
-    let live = matches!(app.src, crate::data::Source::Live(_));
-    let hit = EMPTY.with(|c| c.borrow().as_ref().filter(|(t, r, _)| live && t == thread_id && *r == v.revision).map(|(.., e)| *e));
-    if let Some(empty) = hit {
-        return empty;
-    }
-    let empty = rows::derive(&v.projection, app.now_ms).is_empty();
-    if live {
-        EMPTY.with(|c| *c.borrow_mut() = Some((thread_id.to_owned(), v.revision, empty)));
-    }
-    empty
+    app.state().thread_views.get(thread_id).is_some_and(|v| v.synchronized) && listing::get(app, thread_id).is_some_and(|l| l.len() == 0)
 }
 
 /// The list's follow state and the clearance its floating composer needs (composer, banners):
@@ -1018,377 +1005,584 @@ fn in_side_pane(app: &App, thread_id: &str) -> bool {
     crate::chat::side::open_beside(app) == Some(thread_id)
 }
 
+thread_local! {
+    /// Transcript rows built, memoized rows' rebuilds included; tests read it to prove
+    /// scrolling and unrelated view runs build none.
+    pub(super) static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn counted(row: El) -> El {
+    ROW_BUILDS.with(|n| n.set(n.get() + 1));
+    row
+}
+
+/// The list's rows before and after the transcript.
+#[derive(Clone, Copy, Debug, Hash, PartialEq)]
+enum Extra {
+    History,
+    Parent,
+    WorktreeSetup,
+    Handoff,
+    Now,
+    Queue,
+    Guests,
+    ActionError,
+    /// The zero-height row after the last one, which the anchored turn measures to.
+    End,
+    /// anchoredEndSpace: room after a new turn so its message rests near the top at the end.
+    Space,
+}
+
+impl Extra {
+    fn key(self) -> &'static str {
+        match self {
+            Extra::History => "timeline-row-history",
+            Extra::Parent => "timeline-row-parent",
+            Extra::WorktreeSetup => "timeline-row-worktree-setup",
+            Extra::Handoff => "timeline-row-pending-handoff",
+            Extra::Now => "timeline-row-now",
+            Extra::Queue => "timeline-row-queue",
+            Extra::Guests => "timeline-row-guests",
+            Extra::ActionError => "timeline-row-action-error",
+            Extra::End => pending::END,
+            Extra::Space => "timeline-anchor-space",
+        }
+    }
+}
+
+/// A sent message shown ahead of its echo: its id, row key and steer marker.
+struct Sent {
+    id: String,
+    key: String,
+    steer: Option<&'static str>,
+}
+
+/// One view's list, shared by its key and build callbacks: the rows around the transcript, the
+/// transcript, and what its rows read that only the view knows.
+struct Frame {
+    thread: String,
+    t: T,
+    width: f32,
+    /// What every memoized row reads of the app beyond its own items (`global_stamp`).
+    global: u64,
+    lead: Vec<Extra>,
+    listing: Rc<listing::Listing>,
+    sent: Vec<Sent>,
+    trail: Vec<Extra>,
+    /// The anchored turn's end space.
+    space: f32,
+    /// Find's first match index per transcript and sent row, while the bar has a query.
+    marks: Option<Vec<Option<usize>>>,
+    /// The prompt the workflow opening draws instead of its bubble.
+    opening: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Extra(Extra),
+    Core(usize),
+    Sent(usize),
+}
+
+impl Frame {
+    fn len(&self) -> usize {
+        self.lead.len() + self.listing.len() + self.sent.len() + self.trail.len()
+    }
+
+    fn slot(&self, mut i: usize) -> Option<Slot> {
+        if i < self.lead.len() {
+            return Some(Slot::Extra(self.lead[i]));
+        }
+        i -= self.lead.len();
+        if i < self.listing.len() {
+            return Some(Slot::Core(i));
+        }
+        i -= self.listing.len();
+        if i < self.sent.len() {
+            return Some(Slot::Sent(i));
+        }
+        i -= self.sent.len();
+        self.trail.get(i).copied().map(Slot::Extra)
+    }
+
+    fn key(&self, i: usize) -> &str {
+        match self.slot(i) {
+            Some(Slot::Extra(x)) => x.key(),
+            Some(Slot::Core(c)) => &self.listing.keys[c],
+            Some(Slot::Sent(n)) => &self.sent[n].key,
+            None => "",
+        }
+    }
+
+    /// Changes whenever a row's key does, not with every revision: streamed text keeps it.
+    fn keys_version(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.listing.keys_stamp, &self.lead, &self.trail).hash(&mut h);
+        for sent in &self.sent {
+            sent.key.hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+/// What every memoized row reads of the app beyond its own items: the theme, the lane, the
+/// clock's day, fold and wrap toggles, copy ticks, rewinds and forks in flight, thread titles,
+/// loaded pictures. These change rarely; when one does, the mounted rows build once.
+fn global_stamp(app: &App, thread: &str, t: &T, width: f32) -> u64 {
+    use std::fmt::Write;
+    let ui = &app.ui.chat.timeline;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let _ = write!(listing::HashWrite(&mut h), "{:?}", t.c);
+    (t.dark, t.code.to_bits(), t.px.to_bits(), t.math, width.to_bits()).hash(&mut h);
+    let day = crate::data::Zone::Local.wall(app.now_ms).div_euclid(86_400_000);
+    (actions::hour12(app), day).hash(&mut h);
+    ui.copied.as_ref().filter(|(c, _)| copied(app, c)).map(|(c, _)| c).hash(&mut h);
+    (listing::set_stamp(&ui.expanded), listing::set_stamp(&ui.wrapped), history::failed_stamp(app)).hash(&mut h);
+    actions::memo_state(app, thread).hash(&mut h);
+    (&ui.table_menu, &ui.diagram, app.state().shell_revision).hash(&mut h);
+    h.finish()
+}
+
+/// What a transcript row needs from the rows around it.
+struct Around<'a> {
+    key: &'a str,
+    steer: Option<&'static str>,
+    /// A reply that shows its meta under it.
+    meta: bool,
+    /// The changed-files checkpoint under a reply.
+    change: Option<&'a Value>,
+    /// Its first find match index.
+    mark: Option<usize>,
+}
+
+/// The workflow opening draws this prompt.
+fn opens(f: &Frame, item: &Value) -> bool {
+    let id = if s(item, "messageId").is_empty() { s(item, "id") } else { s(item, "messageId") };
+    f.opening.as_deref() == Some(id)
+}
+
+/// A transcript row's memo version: what it reads beyond `Frame::global`. None builds it fresh
+/// every time: rows with find marks, the opening, open folds, live rows and the kinds that read
+/// much more of the app (requests, cards, tool rows).
+fn row_version(app: &App, f: &Frame, row: &Row, around: &Around, stamp: &dyn Fn(&Value) -> u64) -> Option<u64> {
+    if around.mark.is_some() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    around.key.hash(&mut h);
+    match row {
+        Row::User(item) if !opens(f, item) => {
+            let text = s(item, "text");
+            (stamp(item), around.steer, attachments::memo_stamp(app, item)?, markdown::signals(app, text)).hash(&mut h);
+            f.listing.targets.get(s(item, "id")).hash(&mut h);
+            if !item["modelSwitch"].is_null() {
+                lifecycle::model_switch_label(&item["modelSwitch"], crate::chat::composer::providers(app)).hash(&mut h);
+            }
+            if text.contains('$') {
+                for skill in crate::chat::composer::chips::timeline_skills(app) {
+                    listing::value_stamp(skill).hash(&mut h);
+                }
+            }
+        }
+        Row::Assistant(item) => {
+            (stamp(item), around.meta, around.change.map(listing::value_stamp), markdown::signals(app, s(item, "text"))).hash(&mut h);
+        }
+        Row::Meta { item, .. } => stamp(item).hash(&mut h),
+        Row::Work { id, label, items } if !app.ui.chat.timeline.expanded.contains(id) => (label, history::work_anchors(items)).hash(&mut h),
+        _ => return None,
+    }
+    Some(h.finish())
+}
+
+/// List row `i`: a transcript row, memoized where its version says what it reads, or a row
+/// around the transcript.
+fn build_slot(app: &App, f: &Frame, i: usize) -> El {
+    let p = app.state().thread_views.get(&f.thread).map_or(&listing::NULL, |v| &v.projection);
+    let mark = |at: usize| f.marks.as_ref().and_then(|m| m.get(at).copied().flatten());
+    match f.slot(i) {
+        None => el(),
+        Some(Slot::Extra(x)) => extra_view(app, f, x),
+        Some(Slot::Core(c)) => {
+            let core = &f.listing;
+            let row = core.rows[c].map(&|r: &listing::Ref| r.get(app, p));
+            let change = core.changes[c].as_ref().map(|r| r.get(app, p));
+            let around = Around { key: &core.keys[c], steer: core.steer[c], meta: core.meta[c], change, mark: mark(c) };
+            transcript_row(app, f, p, row, &around, &|item: &Value| core.stamp(c, item))
+        }
+        Some(Slot::Sent(n)) => {
+            let sent = &f.sent[n];
+            let item = pending::sent(app, &sent.id).unwrap_or(&listing::NULL);
+            let around = Around { key: &sent.key, steer: sent.steer, meta: false, change: None, mark: mark(f.listing.len() + n) };
+            transcript_row(app, f, p, Row::User(item), &around, &listing::value_stamp)
+        }
+    }
+}
+
+fn transcript_row(app: &App, f: &Frame, p: &Value, row: Row, around: &Around, stamp: &dyn Fn(&Value) -> u64) -> El {
+    match row_version(app, f, &row, around, stamp) {
+        Some(version) => rune::memo(format!("timeline-memo-{}", around.key), (f.global, version), || counted(build_row(app, f, p, row, around))),
+        None => counted(build_row(app, f, p, row, around)),
+    }
+}
+
+/// A row around the transcript.
+fn extra_view(app: &App, f: &Frame, x: Extra) -> El {
+    let (thread, t) = (f.thread.as_str(), &f.t);
+    match x {
+        Extra::History => col().w_full().children(history::view(app, thread, t)),
+        Extra::Parent => col().w_full().children(parent_divider(app, thread, t)),
+        Extra::WorktreeSetup => col().w_full().py(3.0).children(worktree_setup::view(app, thread, t)),
+        Extra::Handoff => col().w_full().py(3.0).children(pending_handoff_view(app, thread, t)),
+        Extra::Now => col().w_full().pt(3.0).children(now::view(app, thread, t)),
+        Extra::Queue => col().w_full().py(3.0).children(queue::view(app, thread, t, f.width)),
+        Extra::Guests => col().w_full().py(3.0).children(crate::chat::guest::pending(app, thread, t, f.width)),
+        Extra::ActionError => col().w_full().py(3.0).children(actions::error(app, t)),
+        Extra::End => el().w_full(),
+        Extra::Space => el().w_full().h(f.space),
+    }
+}
+
+/// A transcript row: a prompt, a reply, a fold, work, a request.
+fn build_row(app: &App, f: &Frame, p: &Value, r: Row, around: &Around) -> El {
+    let (t, thread_id) = (&f.t, f.thread.as_str());
+    let marks = around.mark.and_then(|base| find::Marks::at(app, base, t.dark));
+    let steer_marker = around.steer;
+    let body = match r {
+        Row::User(item) if opens(f, item) => subagent::opening(app, thread_id).map_or_else(el, |o| subagent::opening_view(app, &o, t)),
+        Row::User(item) => {
+            let skills = crate::chat::composer::chips::timeline_skills(app);
+            let (who, words, task) = lifecycle::presentation(item);
+            let folds = matches!(who, lifecycle::Attribution::Automation | lifecycle::Attribution::Agent);
+            let open_key = format!("user-fold:{}", s(item, "id"));
+            // A find match inside opens a folded prompt, as web's findReveal does.
+            let open = !folds || marks.is_some() || app.ui.chat.timeline.expanded.contains(&open_key);
+            let bubble = if folds {
+                folded_message(app, item, who, words, open, open_key, marks.as_ref(), t)
+            } else {
+                let mut content = col().gap(8.0);
+                // A guest's own words, not the text stored for the agent.
+                let said = if matches!(who, lifecycle::Attribution::Guest) { words } else { s(item, "text") };
+                // A picked element's crop shows in its chip's details, not as an image (TimelineUserMessageRow).
+                for attachment in array(item, "attachments").iter().filter(|a| !s(a, "name").starts_with("preview-annotation-")) {
+                    content = content.child(attachments::view(app, attachment, t));
+                }
+                if !said.is_empty() {
+                    use crate::chat::composer::chips;
+                    // Context links read as their chips (ContextChip inline in the bubble).
+                    let (shown, links) = chips::display(said);
+                    // `$skill` tokens read as skill chips (SkillInlineText).
+                    let (shown, links, skilled) = chips::with_skills(shown, links, &skills);
+                    // Text without chips renders as Markdown, as web's ChatMarkdown does.
+                    let rich = links.is_empty() && skilled.is_empty();
+                    let records = array(&item["context"], "records");
+                    let mut chip_links = chip::links(&links, records);
+                    chip_links.extend(chips::skill_links(&skilled, &skills));
+                    let pills = links.into_iter().map(|c| {
+                        let record = records.iter().find(|r| s(r, "contextId") == c.id);
+                        (c.range, chips::style(&c.kind, record))
+                    });
+                    let pills = pills.chain(skilled.into_iter().map(|c| (c.range, chips::style("skill", None))));
+                    let highlights = if rich { Vec::new() } else { marks.as_ref().map_or_else(Vec::new, |m| m.plain(&shown)) };
+                    let found = if rich { marks.is_some() } else { !highlights.is_empty() };
+                    // A find match inside shows the whole message, as web's findReveal does.
+                    let fold_key = format!("user-full:{}", s(item, "id"));
+                    let foldable = collapses(&shown);
+                    let folded = foldable && !found && !app.ui.chat.timeline.expanded.contains(&fold_key);
+                    let rendered = rich.then(|| markdown::user(app, said, s(item, "id"), t, marks.as_ref()));
+                    // whitespace-pre-wrap wrap-break-word: `text` alone never wraps.
+                    let mut body = text(shown)
+                        .font(theme::TEXT_SM.lh(22.75))
+                        .color(t.c.message_foreground)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .pills(pills)
+                        .text_highlights(highlights);
+                    if !chip_links.is_empty() {
+                        let (pressed, records) = (s(item, "id").to_owned(), records.to_vec());
+                        for link in chip_links {
+                            body = body.link(link);
+                        }
+                        body = body.on_link(move |app: &mut App, id: &str, tx: &mut rune::Tx| {
+                            if chips::skill_link(id).is_some() {
+                                app.ui.chat.timeline.chip = Some((pressed.clone(), id.to_owned()));
+                            } else {
+                                chip::pressed(app, &pressed, id, &records, tx);
+                            }
+                        });
+                    }
+                    let body = rendered.unwrap_or(body);
+                    // max-h-44 with a 1.75rem fade, as CollapsibleUserMessageBody folds.
+                    let body = if folded { col().w_full().max_h(176.0).clip_fade(0.0, 0.0, 0.0, 28.0).child(body) } else { body };
+                    // guestBubbleClassName: a guest's message sits on the guest surface.
+                    let surface = if matches!(who, lifecycle::Attribution::Guest) { theme::guest_surface(&t.c) } else { t.c.message_surface };
+                    let mut bubble = col().key(chip::bubble_key(s(item, "id"))).padding(12.0).radius(16.0).fill(surface).child(body);
+                    if foldable {
+                        let label = if folded { "Show full message" } else { "Show less" };
+                        // A full-width row here would let the text measure at its unwrapped width.
+                        bubble = bubble.child(
+                            crate::kit::button::Button::new(label)
+                                .variant("ghost-muted")
+                                .size("xs")
+                                .on_press(move |app: &mut App| {
+                                    if !app.ui.chat.timeline.expanded.remove(&fold_key) {
+                                        app.ui.chat.timeline.expanded.insert(fold_key.clone());
+                                    }
+                                })
+                                .build(t)
+                                .expanded(!folded)
+                                .self_end()
+                                .mt(6.0),
+                        );
+                    }
+                    content = content.child(bubble);
+                }
+                content
+            };
+            let bubble = bubble.max_w(f.width * 0.8);
+            let status = s(item, "status");
+            let pill = (!matches!(status, "" | "completed" | "pending" | "waiting")).then(|| status_pill(status, t));
+            let switch = lifecycle::model_switch_label(&item["modelSwitch"], crate::chat::composer::providers(app));
+            let sender = s(item, "senderThreadId").to_owned();
+            let opener = match who {
+                lifecycle::Attribution::Automation if task.is_some() => {
+                    let task = task.unwrap_or_default().to_owned();
+                    Some(inline_button("Open automation", false, t).on_press(move |app: &mut App| {
+                        let key = app.ui.env.active.clone();
+                        crate::settings::tasks::open_task(app, &key, &task);
+                    }))
+                }
+                lifecycle::Attribution::Agent if !sender.is_empty() => {
+                    Some(inline_button("Open thread", false, t).on_press(move |app: &mut App| crate::shell::sidebar::open_thread(app, &sender)))
+                }
+                _ => None,
+            };
+            col()
+                    .w_full()
+                    .hover_group()
+                    .gap(4.0)
+                    .pb(8.0)
+                    .children(switch.map(|label| divider(t, None, label, t.c.muted_foreground, None, None)))
+                    .children((who == lifecycle::Attribution::T3Code).then(|| {
+                        row().w_full().justify_end().pr(4.0).child(text("Sent by T3 Code").font(theme::TEXT_2XS).color(t.c.muted_foreground.alpha_mul(0.7)))
+                    }))
+                    .children(lifecycle::guest_name(item).map(|name| row().w_full().justify_end().child(crate::chat::guest::name(name, t))))
+                    .children(steer_marker.map(|help| row().w_full().justify_end().pr(4.0).child(work::steer_marker(help, t))))
+                    .child(row().w_full().justify_end().child(bubble))
+                    .children(pill.map(|pill| row().w_full().justify_end().pr(4.0).child(pill)))
+                    .children(open.then(|| {
+                        row().w_full().justify_end().pr(4.0).child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .children(opener)
+                                .child(actions::user(app, thread_id, item, &f.listing.targets, t))
+                                .group_opacity(0.0, 1.0),
+                        )
+                    }))
+        }
+        Row::Assistant(item) => col()
+                .w_full()
+                .hover_group()
+                .px(4.0)
+                .gap(6.0)
+                // A finished reply with no words says so (TimelineAssistantRows).
+                .child(markdown::reply(
+                    app,
+                    if s(item, "text").is_empty() && item["streaming"] != true { "(empty response)" } else { s(item, "text") },
+                    s(item, "id"),
+                    t,
+                    marks.as_ref(),
+                    item["streaming"] != true,
+                ))
+                .children(around.change.map(|c| changed::card(app, c, t)))
+                .children(around.meta.then(|| row().child(actions::assistant(app, thread_id, item, t).group_opacity(0.0, 1.0)))),
+        // AssistantMetaTimelineRow: always shown, under the work it follows.
+        Row::Meta { item, .. } => col().w_full().px(4.0).pb(8.0).child(row().child(actions::assistant(app, thread_id, item, t))),
+        Row::Working { start, compacting, .. } => {
+            let label = rows::working_label(start, compacting, app.now_ms);
+            let background = worktree_setup::background(app, thread_id);
+            work::working_view(app, label, compacting, background.map(|snapshot| background_setup::chip(app, thread_id, snapshot, t)), t)
+        }
+        Row::Work { id, label, items } => {
+            let expanded = app.ui.chat.timeline.expanded.contains(&id);
+            let toggle_id = id.clone();
+            let head_key = format!("fold-head-{id}");
+            let anchors = history::work_anchors(&items);
+            let load = history::work_load(app, &anchors, expanded);
+            let label = if load == history::WorkLoad::Failed { format!("{label} · Couldn't load work. Click to retry.") } else { label };
+            let mut body = col().w_full().gap(6.0).child(
+                row()
+                    .key(head_key.clone())
+                    .w_full()
+                    .py(4.0)
+                    .px(4.0)
+                    .gap(4.0)
+                    .focusable(true)
+                    .role("button")
+                    .label(&label)
+                    // Expanding at the bottom of a stuck list would push the header up.
+                    .on_press_tx(move |app: &mut App, tx| {
+                        tx.keep_on_screen(head_key.clone());
+                        // An open fold whose work failed retries instead of closing.
+                        let retry = history::clear_failed_work(app, &anchors) && app.ui.chat.timeline.expanded.contains(&toggle_id);
+                        if !retry {
+                            toggle(app, &toggle_id)
+                        }
+                    })
+                    .child(
+                        text(label)
+                            .font(theme::TEXT_SM.lh(22.75))
+                            .color(t.c.muted_foreground),
+                    )
+                    .child(
+                        icon(
+                            if expanded {
+                                &icons::CHEVRON_DOWN
+                            } else {
+                                &icons::CHEVRON_RIGHT
+                            },
+                            14.0,
+                        )
+                        .color(t.c.muted_foreground),
+                    ),
+            );
+            if load == history::WorkLoad::Loading {
+                body = body.child(history::work_skeleton(t));
+            }
+            if expanded {
+                let attempts = f.listing.nested(p);
+                for part in work::nest(&items, &attempts) {
+                    let plain = match part {
+                        work::Part::Attempt(fold, members) => {
+                            body = body.child(work::attempt_view(app, &fold, &members, t));
+                            continue;
+                        }
+                        work::Part::Plain(plain) => plain,
+                    };
+                    for entry in work::group(&plain) {
+                        body = body.child(match entry {
+                            work::Entry::One(item) if s(item, "type") == "assistant_message" => {
+                                col().w_full().px(4.0).child(markdown::reply(app, s(item, "text"), s(item, "id"), t, marks.as_ref(), item["streaming"] != true))
+                            }
+                            work::Entry::One(item) => item_view(app, item, t),
+                            work::Entry::Group(id, items) => work::group_view(app, &id, &items, t),
+                        });
+                    }
+                }
+            }
+            col()
+                .w_full()
+                .pb(8.0)
+                .child(body)
+                .child(el().w_full().h(1.0).fill(t.c.border.alpha_mul(0.6)))
+        }
+        Row::Item(item) => item_view(app, item, t),
+        Row::Tools { id, items } => work::group_view(app, &id, &items, t),
+        Row::Thinking { .. } => work::thinking_view(app, t),
+        Row::Attempt { id, items } => work::attempt_view(app, &id, &items, t),
+        Row::Subagents { id, items } => subagent::group_view(app, &id, &items, t),
+        Row::Request { request, item } => {
+            if s(request, "kind") == "user_input"
+                || item.is_some_and(|i| s(i, "type") == "user_input_request")
+            {
+                row()
+                    .gap(12.0)
+                    .px(4.0)
+                    .py(4.0)
+                    .child(icon(&icons::MESSAGE_CIRCLE, 16.0).color(t.c.muted_foreground))
+                    .child(
+                        text("Input requested")
+                            .font(theme::TEXT_SM)
+                            .color(t.c.muted_foreground),
+                    )
+            } else {
+                request_view(app, thread_id, request, item, false, t)
+            }
+        }
+    };
+    col().key(around.key.to_owned()).w_full().py(3.0).child(body)
+}
+
+
 pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::chat::details::Lane) -> El {
-    let Some(view) = app.state().thread_views.get(thread_id) else {
+    let (Some(view), Some(plan)) = (app.state().thread_views.get(thread_id), listing::get(app, thread_id)) else {
         return el().grow(1.0);
     };
     let (follow, composer_h, banner_h) = pane(app, cx, thread_id);
     app.ui.chat.timeline.reduced_motion.set(cx.is_reduced_motion());
-    let (mut rows, meta) = rows::derive_with_meta(&view.projection, app.now_ms);
-    // Sent messages show at once, until the server's copy takes their place.
-    rows.extend(pending::shown(app, thread_id, &view.projection).into_iter().map(Row::User));
-    let targets = rows::revert_targets(&view.projection, view.has_more_history);
-    let changes = changed::by_reply(&view.projection);
-    let keys = row_keys(&rows);
-    let background = worktree_setup::background(app, thread_id);
     let routed = !in_side_pane(app, thread_id);
+    // Sent messages show at once, until the server's copy takes their place.
+    let mut steer = plan.ends_in_steer;
+    let sent: Vec<Sent> = pending::shown(app, thread_id, &view.projection)
+        .into_iter()
+        .map(|m| {
+            let marker = work::steer(m);
+            let id = s(m, "id").to_owned();
+            let sent = Sent { key: format!("timeline-row-{id}"), id, steer: marker.filter(|_| !steer) };
+            steer = marker.is_some();
+            sent
+        })
+        .collect();
     let anchor_row = pending::anchor(app, thread_id).filter(|_| routed).and_then(|id| {
-        rows.iter().position(|r| matches!(r, Row::User(i) if s(i, "messageId") == id || s(i, "id") == id)).map(|at| keys[at].clone())
+        plan.user_row(id).map(|at| plan.keys[at].clone()).or_else(|| sent.iter().find(|m| m.id == id).map(|m| m.key.clone()))
     });
-    // Replies whose meta row moved below their trailing work.
-    let moved: HashSet<String> = rows.iter().filter_map(|r| if let Row::Meta { item, .. } = r { Some(s(item, "id").to_owned()) } else { None }).collect();
-    // Superseded attempts inside finished turns' folds, found once a fold is open.
-    let mut nested: Option<HashMap<String, String>> = None;
-    let mut marks = find::Marks::for_rows(app, &rows, t.dark).into_iter();
-    let skills = crate::chat::composer::chips::timeline_skills(app);
-    // A run of steers shows the marker once (continuesSteer).
-    let mut prev_steer = false;
-    let opening = subagent::opening(app, thread_id);
-    let mut stack = col()
-        .w(lane.width)
-        .growth(GrowthSpec::default())
-        .virtualize(100.0)
-        // The composer floats over the list's bottom. Scroll extent counts the stack's own
-        // padding but not the viewport's, so the clearance lives here.
-        .pb(composer_h + crate::chat::composer::BOTTOM + 21.0 + banner_h);
-    // The list's children before the first timeline row.
-    let mut lead = 0;
-    if let Some(control) = history::view(app, thread_id, t) {
-        stack = stack.child(col().key("timeline-row-history").w_full().child(control));
-        lead += 1;
+    let shown = |extra: Extra, body: Option<El>| body.is_some().then_some(extra);
+    let lead: Vec<Extra> = [shown(Extra::History, history::view(app, thread_id, t)), shown(Extra::Parent, parent_divider(app, thread_id, t))].into_iter().flatten().collect();
+    let mut trail: Vec<Extra> = [
+        shown(Extra::WorktreeSetup, worktree_setup::view(app, thread_id, t)),
+        shown(Extra::Handoff, pending_handoff_view(app, thread_id, t)),
+        shown(Extra::Now, now::view(app, thread_id, t)),
+        shown(Extra::Queue, queue::view(app, thread_id, t, lane.width)),
+        shown(Extra::Guests, crate::chat::guest::pending(app, thread_id, t, lane.width)),
+        shown(Extra::ActionError, actions::error(app, t)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let list = format!("timeline-{thread_id}");
+    // The composer floats over the list's bottom. Scroll extent counts the stack's own padding
+    // but not the viewport's, so the clearance lives on the stack.
+    let clearance = composer_h + crate::chat::composer::BOTTOM + 21.0 + banner_h;
+    let mut space = 0.0;
+    if let Some(anchor_row) = &anchor_row {
+        trail.push(Extra::End);
+        if let Some(h) = pending::end_space(cx, &list, anchor_row, clearance).filter(|h| *h >= 1.0) {
+            trail.push(Extra::Space);
+            space = h;
+        }
     }
-    if let Some(parent) = parent_divider(app, thread_id, t) {
-        stack = stack.child(col().key("timeline-row-parent").w_full().child(parent));
-        lead += 1;
-    }
-    // The minimap lights the prompts in view and finds the turn being read; MCP apps and HTML
-    // pages whose rows leave the virtual list let their pages go.
+    let p = &view.projection;
+    let transcript = plan.rows.iter().map(|r| r.map(&|r: &listing::Ref| r.get(app, p)));
+    let marks = find::starts(app, transcript.chain(sent.iter().map(|m| Row::User(pending::sent(app, &m.id).unwrap_or(&listing::NULL)))));
+    let frame = Rc::new(Frame {
+        thread: thread_id.to_owned(),
+        t: *t,
+        width: lane.width,
+        global: global_stamp(app, thread_id, t, lane.width),
+        lead,
+        listing: plan.clone(),
+        sent,
+        trail,
+        space,
+        marks,
+        opening: subagent::opening(app, thread_id).map(|o| o.message_id().to_owned()),
+    });
+    let mut stack = col().w(lane.width).growth(GrowthSpec::default()).pb(clearance);
+    // The minimap keeps the prompts in view and the turn being read, and MCP apps and HTML pages
+    // whose rows leave the list let their pages go, without a view run unless one must show.
     if routed {
-        let thread = thread_id.to_owned();
-        let apps: Vec<(usize, String)> = rows
-            .iter()
-            .enumerate()
-            .flat_map(|(index, r)| row_items(r).into_iter().filter(|item| crate::panel::mcp_app::reference(item).is_some()).map(move |item| (index + lead, s(item, "id").to_owned())))
-            .collect();
-        let pages: Vec<(usize, String)> = rows
-            .iter()
-            .enumerate()
-            .flat_map(|(index, r)| row_items(r).into_iter().filter_map(move |item| crate::chat::details::html_render::reference(item).map(|(id, _)| (index + lead, id))))
-            .collect();
+        let (thread, lead) = (thread_id.to_owned(), frame.lead.len());
+        let shift = |rows: &[(usize, String)]| rows.iter().map(|(at, id)| (at + lead, id.clone())).collect::<Vec<_>>();
+        let (apps, pages) = (shift(&plan.apps), shift(&plan.pages));
         stack = stack.on_visible_rows(move |app: &mut App, r: std::ops::Range<usize>| {
             let apps_changed = crate::panel::mcp_app::in_view(app, &apps, r.clone()) | crate::panel::html_frame::in_view(app, &pages, r.clone());
             minimap::seen(app, &thread, r.start.saturating_sub(lead)..r.end.saturating_sub(lead)) | apps_changed
         });
     }
-    for (index, r) in rows.into_iter().enumerate() {
-        let marks = marks.next().flatten();
-        let steer = if let Row::User(item) = &r { work::steer(item) } else { None };
-        let steer_marker = steer.filter(|_| !prev_steer);
-        prev_steer = steer.is_some();
-        let (_, body) = match r {
-            Row::User(item) if opening.as_ref().is_some_and(|o| o.opens(item)) => {
-                (s(item, "id").to_owned(), opening.as_ref().map_or_else(el, |o| subagent::opening_view(app, o, t)))
-            }
-            Row::User(item) => {
-                let (who, words, task) = lifecycle::presentation(item);
-                let folds = matches!(who, lifecycle::Attribution::Automation | lifecycle::Attribution::Agent);
-                let open_key = format!("user-fold:{}", s(item, "id"));
-                // A find match inside opens a folded prompt, as web's findReveal does.
-                let open = !folds || marks.is_some() || app.ui.chat.timeline.expanded.contains(&open_key);
-                let bubble = if folds {
-                    folded_message(app, item, who, words, open, open_key, marks.as_ref(), t)
-                } else {
-                    let mut content = col().gap(8.0);
-                    // A guest's own words, not the text stored for the agent.
-                    let said = if matches!(who, lifecycle::Attribution::Guest) { words } else { s(item, "text") };
-                    // A picked element's crop shows in its chip's details, not as an image (TimelineUserMessageRow).
-                    for attachment in array(item, "attachments").iter().filter(|a| !s(a, "name").starts_with("preview-annotation-")) {
-                        content = content.child(attachments::view(app, attachment, t));
-                    }
-                    if !said.is_empty() {
-                        use crate::chat::composer::chips;
-                        // Context links read as their chips (ContextChip inline in the bubble).
-                        let (shown, links) = chips::display(said);
-                        // `$skill` tokens read as skill chips (SkillInlineText).
-                        let (shown, links, skilled) = chips::with_skills(shown, links, &skills);
-                        // Text without chips renders as Markdown, as web's ChatMarkdown does.
-                        let rich = links.is_empty() && skilled.is_empty();
-                        let records = array(&item["context"], "records");
-                        let mut chip_links = chip::links(&links, records);
-                        chip_links.extend(chips::skill_links(&skilled, &skills));
-                        let pills = links.into_iter().map(|c| {
-                            let record = records.iter().find(|r| s(r, "contextId") == c.id);
-                            (c.range, chips::style(&c.kind, record))
-                        });
-                        let pills = pills.chain(skilled.into_iter().map(|c| (c.range, chips::style("skill", None))));
-                        let highlights = if rich { Vec::new() } else { marks.as_ref().map_or_else(Vec::new, |m| m.plain(&shown)) };
-                        let found = if rich { marks.is_some() } else { !highlights.is_empty() };
-                        // A find match inside shows the whole message, as web's findReveal does.
-                        let fold_key = format!("user-full:{}", s(item, "id"));
-                        let foldable = collapses(&shown);
-                        let folded = foldable && !found && !app.ui.chat.timeline.expanded.contains(&fold_key);
-                        let rendered = rich.then(|| markdown::user(app, said, s(item, "id"), t, marks.as_ref()));
-                        // whitespace-pre-wrap wrap-break-word: `text` alone never wraps.
-                        let mut body = text(shown)
-                            .font(theme::TEXT_SM.lh(22.75))
-                            .color(t.c.message_foreground)
-                            .wrap_anywhere()
-                            .selectable(true)
-                            .pills(pills)
-                            .text_highlights(highlights);
-                        if !chip_links.is_empty() {
-                            let (pressed, records) = (s(item, "id").to_owned(), records.to_vec());
-                            for link in chip_links {
-                                body = body.link(link);
-                            }
-                            body = body.on_link(move |app: &mut App, id: &str, tx: &mut rune::Tx| {
-                                if chips::skill_link(id).is_some() {
-                                    app.ui.chat.timeline.chip = Some((pressed.clone(), id.to_owned()));
-                                } else {
-                                    chip::pressed(app, &pressed, id, &records, tx);
-                                }
-                            });
-                        }
-                        let body = rendered.unwrap_or(body);
-                        // max-h-44 with a 1.75rem fade, as CollapsibleUserMessageBody folds.
-                        let body = if folded { col().w_full().max_h(176.0).clip_fade(0.0, 0.0, 0.0, 28.0).child(body) } else { body };
-                        // guestBubbleClassName: a guest's message sits on the guest surface.
-                        let surface = if matches!(who, lifecycle::Attribution::Guest) { theme::guest_surface(&t.c) } else { t.c.message_surface };
-                        let mut bubble = col().key(chip::bubble_key(s(item, "id"))).padding(12.0).radius(16.0).fill(surface).child(body);
-                        if foldable {
-                            let label = if folded { "Show full message" } else { "Show less" };
-                            // A full-width row here would let the text measure at its unwrapped width.
-                            bubble = bubble.child(
-                                crate::kit::button::Button::new(label)
-                                    .variant("ghost-muted")
-                                    .size("xs")
-                                    .on_press(move |app: &mut App| {
-                                        if !app.ui.chat.timeline.expanded.remove(&fold_key) {
-                                            app.ui.chat.timeline.expanded.insert(fold_key.clone());
-                                        }
-                                    })
-                                    .build(t)
-                                    .expanded(!folded)
-                                    .self_end()
-                                    .mt(6.0),
-                            );
-                        }
-                        content = content.child(bubble);
-                    }
-                    content
-                };
-                let bubble = bubble.max_w(lane.width * 0.8);
-                let status = s(item, "status");
-                let pill = (!matches!(status, "" | "completed" | "pending" | "waiting")).then(|| status_pill(status, t));
-                let switch = lifecycle::model_switch_label(&item["modelSwitch"], crate::chat::composer::providers(app));
-                let sender = s(item, "senderThreadId").to_owned();
-                let opener = match who {
-                    lifecycle::Attribution::Automation if task.is_some() => {
-                        let task = task.unwrap_or_default().to_owned();
-                        Some(inline_button("Open automation", false, t).on_press(move |app: &mut App| {
-                            let key = app.ui.env.active.clone();
-                            crate::settings::tasks::open_task(app, &key, &task);
-                        }))
-                    }
-                    lifecycle::Attribution::Agent if !sender.is_empty() => {
-                        Some(inline_button("Open thread", false, t).on_press(move |app: &mut App| crate::shell::sidebar::open_thread(app, &sender)))
-                    }
-                    _ => None,
-                };
-                (
-                    s(item, "id").to_owned(),
-                    col()
-                        .w_full()
-                        .hover_group()
-                        .gap(4.0)
-                        .pb(8.0)
-                        .children(switch.map(|label| divider(t, None, label, t.c.muted_foreground, None, None)))
-                        .children((who == lifecycle::Attribution::T3Code).then(|| {
-                            row().w_full().justify_end().pr(4.0).child(text("Sent by T3 Code").font(theme::TEXT_2XS).color(t.c.muted_foreground.alpha_mul(0.7)))
-                        }))
-                        .children(lifecycle::guest_name(item).map(|name| row().w_full().justify_end().child(crate::chat::guest::name(name, t))))
-                        .children(steer_marker.map(|help| row().w_full().justify_end().pr(4.0).child(work::steer_marker(help, t))))
-                        .child(row().w_full().justify_end().child(bubble))
-                        .children(pill.map(|pill| row().w_full().justify_end().pr(4.0).child(pill)))
-                        .children(open.then(|| {
-                            row().w_full().justify_end().pr(4.0).child(
-                                row()
-                                    .gap(8.0)
-                                    .center_y()
-                                    .children(opener)
-                                    .child(actions::user(app, thread_id, item, &targets, t))
-                                    .group_opacity(0.0, 1.0),
-                            )
-                        })),
-                )
-            }
-            Row::Assistant(item) => (
-                s(item, "id").to_owned(),
-                col()
-                    .w_full()
-                    .hover_group()
-                    .px(4.0)
-                    .gap(6.0)
-                    // A finished reply with no words says so (TimelineAssistantRows).
-                    .child(markdown::reply(
-                        app,
-                        if s(item, "text").is_empty() && item["streaming"] != true { "(empty response)" } else { s(item, "text") },
-                        s(item, "id"),
-                        t,
-                        marks.as_ref(),
-                        item["streaming"] != true,
-                    ))
-                    .children(changes.get(s(item, "id")).map(|c| changed::card(app, c, t)))
-                    .children((meta.contains(s(item, "id")) && !moved.contains(s(item, "id"))).then(|| row().child(actions::assistant(app, thread_id, item, t).group_opacity(0.0, 1.0)))),
-            ),
-            // AssistantMetaTimelineRow: always shown, under the work it follows.
-            Row::Meta { id, item } => (id, col().w_full().px(4.0).pb(8.0).child(row().child(actions::assistant(app, thread_id, item, t)))),
-            Row::Working { id, label, compacting } => (id, work::working_view(app, label, compacting, background.map(|snapshot| background_setup::chip(app, thread_id, snapshot, t)), t)),
-            Row::Work { id, label, items } => {
-                let expanded = app.ui.chat.timeline.expanded.contains(&id);
-                let toggle_id = id.clone();
-                let head_key = format!("fold-head-{id}");
-                let anchors = history::work_anchors(&items);
-                let load = history::work_load(app, &anchors, expanded);
-                let label = if load == history::WorkLoad::Failed { format!("{label} · Couldn't load work. Click to retry.") } else { label };
-                let mut body = col().w_full().gap(6.0).child(
-                    row()
-                        .key(head_key.clone())
-                        .w_full()
-                        .py(4.0)
-                        .px(4.0)
-                        .gap(4.0)
-                        .focusable(true)
-                        .role("button")
-                        .label(&label)
-                        // Expanding at the bottom of a stuck list would push the header up.
-                        .on_press_tx(move |app: &mut App, tx| {
-                            tx.keep_on_screen(head_key.clone());
-                            // An open fold whose work failed retries instead of closing.
-                            let retry = history::clear_failed_work(app, &anchors) && app.ui.chat.timeline.expanded.contains(&toggle_id);
-                            if !retry {
-                                toggle(app, &toggle_id)
-                            }
-                        })
-                        .child(
-                            text(label)
-                                .font(theme::TEXT_SM.lh(22.75))
-                                .color(t.c.muted_foreground),
-                        )
-                        .child(
-                            icon(
-                                if expanded {
-                                    &icons::CHEVRON_DOWN
-                                } else {
-                                    &icons::CHEVRON_RIGHT
-                                },
-                                14.0,
-                            )
-                            .color(t.c.muted_foreground),
-                        ),
-                );
-                if load == history::WorkLoad::Loading {
-                    body = body.child(history::work_skeleton(t));
-                }
-                if expanded {
-                    let attempts = nested.get_or_insert_with(|| rows::fold_attempts(&view.projection));
-                    for part in work::nest(&items, attempts) {
-                        let plain = match part {
-                            work::Part::Attempt(fold, members) => {
-                                body = body.child(work::attempt_view(app, &fold, &members, t));
-                                continue;
-                            }
-                            work::Part::Plain(plain) => plain,
-                        };
-                        for entry in work::group(&plain) {
-                            body = body.child(match entry {
-                                work::Entry::One(item) if s(item, "type") == "assistant_message" => {
-                                    col().w_full().px(4.0).child(markdown::reply(app, s(item, "text"), s(item, "id"), t, marks.as_ref(), item["streaming"] != true))
-                                }
-                                work::Entry::One(item) => item_view(app, item, t),
-                                work::Entry::Group(id, items) => work::group_view(app, &id, &items, t),
-                            });
-                        }
-                    }
-                }
-                (
-                    id,
-                    col()
-                        .w_full()
-                        .pb(8.0)
-                        .child(body)
-                        .child(el().w_full().h(1.0).fill(t.c.border.alpha_mul(0.6))),
-                )
-            }
-            Row::Item(item) => (s(item, "id").to_owned(), item_view(app, item, t)),
-            Row::Tools { id, items } => {
-                let view = work::group_view(app, &id, &items, t);
-                (id, view)
-            }
-            Row::Thinking { id } => (id, work::thinking_view(app, t)),
-            Row::Attempt { id, items } => {
-                let view = work::attempt_view(app, &id, &items, t);
-                (id, view)
-            }
-            Row::Subagents { id, items } => {
-                let view = subagent::group_view(app, &id, &items, t);
-                (id, view)
-            }
-            Row::Request { request, item } => (
-                s(request, "id").to_owned(),
-                if s(request, "kind") == "user_input"
-                    || item.is_some_and(|i| s(i, "type") == "user_input_request")
-                {
-                    row()
-                        .gap(12.0)
-                        .px(4.0)
-                        .py(4.0)
-                        .child(icon(&icons::MESSAGE_CIRCLE, 16.0).color(t.c.muted_foreground))
-                        .child(
-                            text("Input requested")
-                                .font(theme::TEXT_SM)
-                                .color(t.c.muted_foreground),
-                        )
-                } else {
-                    request_view(app, thread_id, request, item, false, t)
-                },
-            ),
-        };
-        stack = stack.child(
-            col()
-                .key(keys[index].clone())
-                .w_full()
-                .py(3.0)
-                .child(body),
-        );
-    }
-    if let Some(setup) = worktree_setup::view(app, thread_id, t) {
-        stack = stack.child(col().key("timeline-row-worktree-setup").w_full().py(3.0).child(setup));
-    }
-    if let Some(handoff) = pending_handoff_view(app, thread_id, t) {
-        stack = stack.child(col().key("timeline-row-pending-handoff").w_full().py(3.0).child(handoff));
-    }
-    if let Some(present) = now::view(app, thread_id, t) {
-        stack = stack.child(col().key("timeline-row-now").w_full().pt(3.0).child(present));
-    }
-    if let Some(queue) = queue::view(app, thread_id, t, lane.width) {
-        stack = stack.child(col().key("timeline-row-queue").w_full().py(3.0).child(queue));
-    }
-    if let Some(guests) = crate::chat::guest::pending(app, thread_id, t, lane.width) {
-        stack = stack.child(col().key("timeline-row-guests").w_full().py(3.0).child(guests));
-    }
-    if let Some(error) = actions::error(app, t) {
-        stack = stack.child(col().key("timeline-row-action-error").w_full().py(3.0).child(error));
-    }
-    let list = format!("timeline-{thread_id}");
-    // anchoredEndSpace: room after a new turn so its message rests near the top at the end.
-    if let Some(anchor_row) = anchor_row {
-        stack = stack.child(el().key(pending::END).w_full());
-        let clearance = composer_h + crate::chat::composer::BOTTOM + 21.0 + banner_h;
-        if let Some(space) = pending::end_space(cx, &list, &anchor_row, clearance).filter(|h| *h >= 1.0) {
-            stack = stack.child(el().key("timeline-anchor-space").w_full().h(space));
-        }
-    }
+    let (keys, rows) = (frame.clone(), frame.clone());
+    let stack = stack
+        .virtual_rows(frame.len(), 100.0, move |_: &App, i| keys.key(i).to_owned().into(), move |app: &App, i| build_slot(app, &rows, i))
+        .virtual_rows_version(frame.keys_version());
     let report = routed.then(|| pending::reporter(app, thread_id));
     col()
         .key(list)
@@ -1442,6 +1636,81 @@ mod tests {
         assert_eq!(failure_fallback(&command("t", "r", json!({"decision": "accept"}))), "Failed to submit approval decision.");
         assert_eq!(failure_fallback(&command("t", "r", json!({"answers": {}}))), "Failed to submit user input.");
         assert_eq!(failure_fallback(&json!({"type": "thread.user-input.dismiss"})), "Failed to dismiss the question.");
+    }
+
+    /// The list mounts only the rows near the viewport and keeps each by its memo version:
+    /// scrolling within the mounted window and view runs that change nothing a row reads build
+    /// no rows, and scrolling far builds only the rows it brings in.
+    #[test]
+    fn scrolling_a_long_thread_builds_no_rows() {
+        use super::ROW_BUILDS;
+        use rune::{Cx, El, el};
+        use serde_json::json;
+        use std::cell::Cell;
+        const THREAD: &str = "scroll-builds";
+        const PAIRS: usize = 200;
+        thread_local! {
+            static VIEWS: Cell<usize> = const { Cell::new(0) };
+        }
+        fn view(s: &crate::App, cx: &mut Cx<crate::App>) -> El {
+            VIEWS.with(|n| n.set(n.get() + 1));
+            let lane = crate::chat::details::Lane { left: 0.0, width: 600.0, card: false };
+            el().size(600.0, 800.0).child(super::view(s, cx, &crate::theme::theme(true), THREAD, &lane))
+        }
+        let mut app = crate::App::new();
+        let crate::data::Source::Fixture(state) = &mut app.src else { unreachable!("App::new runs on fixtures") };
+        let messages: Vec<_> = (0..PAIRS)
+            .flat_map(|i| {
+                [
+                    json!({"id": format!("u{i}"), "role": "user", "text": format!("Question {i}"), "createdAt": "2026-01-01T00:00:00Z"}),
+                    json!({"id": format!("a{i}"), "role": "assistant", "text": format!("Answer {i}\n\nIn two paragraphs."), "createdAt": "2026-01-01T00:00:01Z"}),
+                ]
+            })
+            .collect();
+        let projection = json!({"thread": {"id": THREAD}, "messages": messages});
+        state.thread_views.insert(THREAD.into(), s5_net::ThreadView { projection, synchronized: true, ..Default::default() });
+        let mut rt = rune::Runtime::new(app, view, (600.0, 800.0), rune::Env::new(true, 1.0));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let top = |rt: &rune::Runtime<crate::App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
+        let last = format!("timeline-row-a{}", PAIRS - 1);
+        let before = top(&rt, &last).expect("the list rests at its end, the last reply mounted");
+        let mounted = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("timeline-row-"))).count();
+        assert!(mounted < PAIRS, "FAILED: only rows near the viewport mount, not all {} ({mounted})", PAIRS * 2);
+
+        ROW_BUILDS.with(|n| n.set(0));
+        VIEWS.with(|n| n.set(0));
+        for _ in 0..4 {
+            rt.wheel(300.0, 400.0, 40.0);
+            rt.frame(1.0 / 60.0);
+        }
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let after = top(&rt, &last).unwrap_or(f32::INFINITY);
+        assert!(after > before + 20.0, "the wheel scrolled the list up: the last reply moved from {before} to {after}");
+        assert_eq!(ROW_BUILDS.with(Cell::get), 0, "FAILED: scrolling within the mounted window builds no rows");
+        // The minimap may ask once, when Next turn first has somewhere to go.
+        assert!(VIEWS.with(Cell::get) <= 1, "FAILED: scrolling runs no view ({} ran)", VIEWS.with(Cell::get));
+
+        ROW_BUILDS.with(|n| n.set(0));
+        rt.update(|s, _| s.now_ms += 1);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(ROW_BUILDS.with(Cell::get), 0, "FAILED: a view run that changes nothing the rows read keeps every mounted row");
+
+        ROW_BUILDS.with(|n| n.set(0));
+        for _ in 0..20 {
+            rt.wheel(300.0, 400.0, 150.0);
+            rt.frame(1.0 / 60.0);
+        }
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let built = ROW_BUILDS.with(Cell::get);
+        assert!(built < PAIRS, "FAILED: scrolling far builds only the rows it brings in, not all {} ({built})", PAIRS * 2);
     }
 
     #[test]

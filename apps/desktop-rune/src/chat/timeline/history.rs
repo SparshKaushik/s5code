@@ -55,7 +55,6 @@ fn poll_pages(app: &mut App, tx: &mut rune::Tx) -> bool {
     if app.ui.chat.timeline.history.pending.is_empty() {
         return false;
     }
-    let now = app.now_ms;
     let Some(net) = app.src.net() else { return false };
     let state = &mut app.ui.chat.timeline.history;
     let mut changed = false;
@@ -66,7 +65,7 @@ fn poll_pages(app: &mut App, tx: &mut rune::Tx) -> bool {
             Ok(page) => {
                 // Rows already shown hold their place on screen as the page lands above them.
                 // Any mounted one anchors the rest; the reader is near the top, by the control.
-                let held = net.state().thread_views.get(thread.as_str()).map(|v| super::row_keys(&super::rows::derive(&v.projection, now))).unwrap_or_default();
+                let held = net.state().thread_views.get(thread.as_str()).map(|v| super::row_keys(&super::rows::derive(&v.projection))).unwrap_or_default();
                 net.state_mut().merge_history(thread, cursor, &page);
                 for key in held.into_iter().take(ANCHORS) {
                     tx.keep_on_screen(key);
@@ -92,6 +91,11 @@ pub enum WorkLoad {
     Idle,
     Loading,
     Failed,
+}
+
+/// Which folds' work failed to load, for the timeline rows' memo versions.
+pub(super) fn failed_stamp(app: &App) -> u64 {
+    super::listing::set_stamp(&app.ui.chat.timeline.history.failed_work)
 }
 
 /// `useDeferredWorkLoading`: an open fold with deferred work loads it; a failure shows until retried.
