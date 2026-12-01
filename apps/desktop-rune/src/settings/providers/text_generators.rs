@@ -346,7 +346,7 @@ fn poll_tests(s: &mut App) -> bool {
 
 // --- Section --------------------------------------------------------------------------------
 
-fn plain_row(t: &T, title: El, description: El, control: Option<El>) -> El {
+fn plain_row(title: El, description: El, control: Option<El>) -> El {
     let copy = col().grow(1.0).min_w(0.0).gap(4.0).child(title).child(description);
     let mut line = row().w_full().px(16.0).py(12.0).gap(32.0).center_y().child(copy);
     if let Some(control) = control {
@@ -370,7 +370,6 @@ pub fn section(s: &App, t: &T) -> Option<El> {
     let list = generators(s);
     if list.is_empty() {
         rows.push(plain_row(
-            t,
             text("No text generators yet").font(theme::SM_MEDIUM).color(t.c.foreground),
             text("Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.")
                 .font(theme::TEXT_XS.lh(18.0))
@@ -428,7 +427,7 @@ pub fn section(s: &App, t: &T) -> Option<El> {
                         .ml(4.0),
                 )
         });
-        rows.push(plain_row(t, title, description, control).key(format!("text-generator-{id}")));
+        rows.push(plain_row(title, description, control).key(format!("text-generator-{id}")));
     }
     let actions = if read_only {
         vec![]

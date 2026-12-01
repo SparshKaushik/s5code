@@ -1394,8 +1394,8 @@ fn block(t: &T, shown: &[&'static str], at: usize, content: El, in_group: bool, 
         .child(icon(&icons::GRIP_VERTICAL, 12.0).color(t.c.muted_foreground.alpha_mul(0.7)))
         .on_key(move |s: &mut App, e: &KeyEvent, _: &mut Tx| {
             let to = match e.key {
-                Key::ArrowUp => before,
-                Key::ArrowDown => after,
+                Key::Up => before,
+                Key::Down => after,
                 _ => return false,
             };
             if let Some(to) = to {
