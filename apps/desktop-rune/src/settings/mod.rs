@@ -2350,6 +2350,9 @@ mod reveal_tests {
         for item in crate::settings::search::items() {
             rt.update(|s, _| {
                 s.ui.settings.project = (item.to == "projects").then(|| crate::data::s(&s.state().projects[0], "id").to_owned());
+                if item.to == "secrets" {
+                    crate::settings::secrets::scene(s, false);
+                }
                 crate::settings::open_setting(s, &item.to, &item.title);
             });
             rt.frame(1. / 60.);
