@@ -220,6 +220,32 @@ fn frame_offset(origin: [i32; 2], restored: [i32; 2]) -> Option<[i32; 2]> {
     offset.iter().all(|d| (0..=MAX_FRAME_OFFSET).contains(d)).then_some(offset)
 }
 
+/// Electron's `windowFitsWithinDisplay` over the connected displays (origin, size and scale, in
+/// desktop pixels): whether the saved window, its points scaled to the display, lies inside one
+/// of them with 1 px of slack. A display unplugged since leaves it nowhere to show.
+fn fits_a_display(position: [i32; 2], size: (f32, f32), displays: &[((i32, i32), (u32, u32), f64)]) -> bool {
+    const TOLERANCE: f64 = 1.0;
+    let (x, y) = (f64::from(position[0]), f64::from(position[1]));
+    displays.iter().any(|&((dx, dy), (dw, dh), scale)| {
+        let (dx, dy, dw, dh) = (f64::from(dx), f64::from(dy), f64::from(dw), f64::from(dh));
+        let (w, h) = (f64::from(size.0) * scale, f64::from(size.1) * scale);
+        x >= dx - TOLERANCE && y >= dy - TOLERANCE && x + w <= dx + dw + TOLERANCE && y + h <= dy + dh + TOLERANCE
+    })
+}
+
+/// `resolveInitialMainWindowBounds`: a window restored off every connected display opens at the
+/// default size, centered, instead.
+fn check_restored_bounds(window: &rune::WindowHandle) {
+    let Some(position) = saved_position(&prefs()) else { return };
+    let displays: Vec<_> = rune::displays().into_iter().map(|d| (d.position, d.size, d.scale)).collect();
+    if displays.is_empty() || fits_a_display(position, initial_size(), &displays) {
+        return;
+    }
+    eprintln!("s5code-rune: saved main window bounds could not be restored; using defaults");
+    window.resize_instant(DEFAULT_SIZE);
+    window.center();
+}
+
 fn restore_size(saved: Option<[f32; 2]>) -> (f32, f32) {
     match saved {
         Some([w, h]) if w.is_finite() && h.is_finite() => (w.clamp(MIN_SIZE.0, MAX_SIZE), h.clamp(MIN_SIZE.1, MAX_SIZE)),
@@ -255,6 +281,9 @@ pub fn configure(app: RuneApp<App>) -> RuneApp<App> {
     url_handler::register();
     #[cfg(windows)]
     url_handler_windows::register();
+    // AppKit's frame autosave keeps a macOS window on screen itself.
+    #[cfg(not(target_os = "macos"))]
+    let app = app.on_window(check_restored_bounds);
     #[cfg(target_os = "macos")]
     let app = mac_menu(app)
         // As Electron on macOS: closing the window keeps the app; the Dock icon reopens it.
@@ -730,6 +759,13 @@ mod tests {
     #[test]
     fn restored_size_keeps_the_minimum_and_ignores_garbage() {
         assert_eq!(restore_size(None), DEFAULT_SIZE);
+        let displays = [((0, 0), (1920, 1080), 1.0), ((1920, 0), (2560, 1440), 2.0)];
+        assert!(fits_a_display([100, 50], (1200.0, 800.0), &displays));
+        assert!(fits_a_display([-1, 0], (1920.0, 1080.0), &displays), "FAILED: 1 px of slack, as Electron");
+        assert!(fits_a_display([1920, 0], (1280.0, 720.0), &displays), "FAILED: points scale to the display's pixels");
+        assert!(!fits_a_display([1920, 0], (1300.0, 720.0), &displays));
+        assert!(!fits_a_display([5000, 200], (1200.0, 800.0), &displays), "FAILED: a display unplugged since");
+        assert!(!fits_a_display([1800, 0], (400.0, 400.0), &displays), "FAILED: straddling two displays isn't inside one");
         assert_eq!(restore_size(Some([1200.0, 800.0])), (1200.0, 800.0));
         assert_eq!(restore_size(Some([300.0, 20000.0])), (MIN_SIZE.0, MAX_SIZE));
         assert_eq!(restore_size(Some([f32::NAN, 800.0])), DEFAULT_SIZE);
