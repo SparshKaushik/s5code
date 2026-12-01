@@ -8,6 +8,11 @@ on:
       - scripts/build-server-binary.ts
       - .github/workflows/rune-desktop-macos.yml
   workflow_dispatch:
+    inputs:
+      frame_profile:
+        description: "Build the app with Rune's per-frame log (RUNE_FRAME_LOG)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,7 +58,7 @@ jobs:
           python3 tools/crate_notices.py target/crate-notices.json
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked ${{ inputs.frame_profile && '--features frame-profile' || '' }}
 
       # VideoToolbox decodes the H.264 test clip on a real Mac.
       - name: Test H.264

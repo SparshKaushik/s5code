@@ -46,6 +46,10 @@ webpki-roots = "0.26"
 
 # Linux SnapShots over the session bus (Screenshot portal, GNOME extension); `service` serves
 # niri's trigger.
+[features]
+# Rune's per-frame log (`RUNE_FRAME_LOG=FILE`), for profiling a real window. CI builds it on request.
+frame-profile = ["rune/frame-profile"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
 # Notification sounds: Rune has no clip player on Linux, so their mp3s decode here.
