@@ -269,9 +269,9 @@ fn project_route(url: &str) -> Option<String> {
     if parsed.scheme() != "s5code" || parsed.host_str() != Some("app") || !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-    let key = parsed.path().strip_prefix("/projects/")?.trim_end_matches('/');
-    let key = crate::chat::timeline::md_links::percent_decode(key);
-    (!key.is_empty() && !key.contains('/')).then_some(key)
+    // One segment; a grouping key like `github.com/acme/api` arrives with its slashes encoded.
+    let raw = parsed.path().strip_prefix("/projects/")?.trim_end_matches('/');
+    (!raw.is_empty() && !raw.contains('/')).then(|| crate::chat::timeline::md_links::percent_decode(raw))
 }
 
 /// A settings link's project: its id, else the project whose sidebar group has that key (web's

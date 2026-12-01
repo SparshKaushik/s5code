@@ -2645,6 +2645,12 @@ mod tests {
         crate::scene_clock(&mut s);
         let id = s.state().threads.iter().find(|t| t["title"] == "Replay showcase").map(|t| data::s(t, "id").to_owned()).expect("fixture thread");
         s.navigate(Route::Thread(id.clone()));
+        let capability = |s: &mut App, on: bool| {
+            if let data::Source::Fixture(state) = &mut s.src {
+                state.config.get_or_insert_with(|| serde_json::json!({}))["environment"]["capabilities"]["threadAutoSettleOptOut"] = serde_json::json!(on);
+            }
+        };
+        capability(&mut s, false);
         let root = items_on(&s, "");
         let snooze = root.iter().find(|v| v.title == "Snooze").expect("FAILED: Snooze is a submenu row");
         assert!(matches!(snooze.action, Action::Page(actions::SNOOZE_PAGE)) && matches!(snooze.trailing, Trailing::Chevron));
@@ -2655,8 +2661,8 @@ mod tests {
         assert!(presets.len() > 1 && presets[0].description.is_some(), "FAILED: presets show their wake time");
         assert!(matches!(presets[0].action, Action::Thread(crate::shell::sidebar::ThreadOp::SnoozeUntil(_), ref t) if *t == id));
 
+        capability(&mut s, true);
         if let data::Source::Fixture(state) = &mut s.src {
-            state.config.get_or_insert_with(|| serde_json::json!({}))["environment"]["capabilities"]["threadAutoSettleOptOut"] = serde_json::json!(true);
             let row = state.threads.iter_mut().find(|t| t["id"] == id.as_str()).unwrap();
             row["autoSettleDisabledAt"] = serde_json::json!("2026-11-01T00:00:00Z");
         }
