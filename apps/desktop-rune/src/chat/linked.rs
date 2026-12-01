@@ -452,7 +452,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, target: &Target) -> El {
     let lane = super::details::lane_max(width, 0.0, true, t.chat_w);
     let mut stack = col().w(lane.width).gap(10.0).py(20.0).virtualize(100.0);
     if let Some(p) = proj {
-        let derived = rows::derive(p);
+        let derived = rows::derive(p, rows::Visibility::of(app));
         let keys = super::timeline::row_keys(&derived);
         if view.is_some_and(|v| v.thread.history_cursor.is_some() && v.thread.synchronized) {
             let (target, anchor) = (target.clone(), keys.first().cloned());

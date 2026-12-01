@@ -406,7 +406,7 @@ pub(super) fn format_cpu_time(seconds: f64) -> String {
 }
 
 /// `formatBytes`.
-pub(super) fn format_bytes(value: f64) -> String {
+pub(crate) fn format_bytes(value: f64) -> String {
     if value.round() < 1024.0 {
         return format!("{} B", value.round() as i64);
     }

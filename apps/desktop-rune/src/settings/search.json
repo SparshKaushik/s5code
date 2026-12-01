@@ -129,6 +129,14 @@
   ]
  },
  {
+  "id": "html-preview-width",
+  "title": "HTML preview width",
+  "to": "appearance",
+  "terms": [
+   "wide full width inline page render chart dashboard artifact centered"
+  ]
+ },
+ {
   "id": "thread-details-items",
   "title": "Thread details",
   "to": "appearance",
@@ -330,6 +338,22 @@
   ]
  },
  {
+  "id": "worktree-fast-checkout",
+  "title": "Fast worktree checkout",
+  "to": "labs",
+  "terms": [
+   "beta fast worktree checkout clone apfs copy-on-write cache macos speed"
+  ]
+ },
+ {
+  "id": "agent-feedback",
+  "title": "Agent feedback",
+  "to": "labs",
+  "terms": [
+   "report bug problem t3 team send feedback agents tools automatic when i ask"
+  ]
+ },
+ {
   "id": "auto-settle-inactive-threads",
   "title": "Auto-settle inactive threads",
   "to": "threads",
@@ -465,6 +489,38 @@
   "to": "chat",
   "terms": [
    "queue steer running turn send default behavior composer"
+  ]
+ },
+ {
+  "id": "side-thread-open-target",
+  "title": "Open subagents and side chats in",
+  "to": "chat",
+  "terms": [
+   "subagent side chat linked thread click right panel side panel main view command ctrl middle click"
+  ]
+ },
+ {
+  "id": "tool-call-visibility",
+  "title": "Tool calls in chat",
+  "to": "chat",
+  "terms": [
+   "hide tool calls commands edits searches work log activity quiet chat zen final answers only"
+  ]
+ },
+ {
+  "id": "screen-reader-announcements",
+  "title": "Screen reader announcements",
+  "to": "chat",
+  "terms": [
+   "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps"
+  ]
+ },
+ {
+  "id": "screen-reader-window-title",
+  "title": "Screen reader window title",
+  "to": "chat",
+  "terms": [
+   "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval"
   ]
  },
  {
@@ -734,6 +790,14 @@
   "to": "providers",
   "terms": [
    "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove"
+  ]
+ },
+ {
+  "id": "text-generators",
+  "title": "Text generators",
+  "to": "providers",
+  "terms": [
+   "model api api key openai openrouter anthropic ollama lm studio custom endpoint base url thread titles commit messages"
   ]
  },
  {
@@ -1047,6 +1111,14 @@
   "to": "connections",
   "terms": [
    "link peer another machine vps agents work there handoff pairing code"
+  ]
+ },
+ {
+  "id": "prompt-suggestions-beta",
+  "title": "Suggest next prompt",
+  "to": "labs",
+  "terms": [
+   "beta tab autocomplete predict next message claude codex ghost text"
   ]
  },
  {

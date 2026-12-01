@@ -48,6 +48,11 @@ pub fn find_plain(hay: &str, query: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// A find with a query is in progress in the open thread.
+pub fn active(app: &App) -> bool {
+    query(app).is_some()
+}
+
 fn query(app: &App) -> Option<&str> {
     let f = &app.ui.chat.timeline.find;
     let q = f.edit.text.trim();
@@ -96,7 +101,7 @@ pub fn targets(app: &App) -> Vec<String> {
     let (Some(q), Route::Thread(id)) = (query(app), app.frame_route()) else { return Vec::new() };
     let Some(view) = app.state().thread_views.get(id) else { return Vec::new() };
     let mut out = Vec::new();
-    let rows = rows::derive(&view.projection);
+    let rows = rows::derive(&view.projection, rows::Visibility::of(app));
     for (row, key) in rows.iter().zip(super::row_keys(&rows)) {
         let n = row_matches(row, q);
         out.extend(std::iter::repeat_n(key, n));
@@ -188,7 +193,7 @@ pub fn offset(app: &App) -> f32 {
 fn reveal(app: &mut App, tx: &mut Tx) {
     let active = app.ui.chat.timeline.find.active;
     let fold = match (query(app), app.frame_route()) {
-        (Some(q), Route::Thread(id)) => app.state().thread_views.get(id).and_then(|v| fold_at(&rows::derive(&v.projection), q, active)),
+        (Some(q), Route::Thread(id)) => app.state().thread_views.get(id).and_then(|v| fold_at(&rows::derive(&v.projection, rows::Visibility::of(app)), q, active)),
         _ => None,
     };
     if let Some(fold) = fold {

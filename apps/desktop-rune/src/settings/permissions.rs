@@ -161,7 +161,10 @@ pub fn required(method: &str) -> Option<&'static str> {
     Some(match method {
         "preview.close" => "preview:operate",
         "preview.stopLocalServer" | "workspace.approveLayoutCommands" => "terminal:operate",
-        "server.runStorageCleanup" | "server.checkOtlpEndpoint" | "server.checkSecretSource" => "settings:write",
+        "server.runStorageCleanup"
+        | "server.checkOtlpEndpoint"
+        | "server.checkSecretSource"
+        | "server.listTextGeneratorModels" => "settings:write",
         "server.reclaimDatabaseSpace" => "environment:maintain",
         "provider.auth.removeMethod" => "providers:manage",
         "sourceControl.signInStart" | "sourceControl.signInWait" | "sourceControl.signInCancel" => "settings:write",
@@ -204,8 +207,10 @@ pub fn required(method: &str) -> Option<&'static str> {
         | "workflows.resume"
         | "workflows.cancel"
         | "orchestration.stopWorkflow"
-        | "orchestration.forceStopThread" => "orchestration:operate",
+        | "orchestration.forceStopThread"
+        | "agentFeedback.answerRequest" => "orchestration:operate",
         "workflows.saveDefinition" | "workflows.deleteDefinition" => "terminal:operate",
+        "provider.mcpSignIn.start" | "provider.mcpSignIn.complete" => "providers:manage",
         "guestShare.create" | "peerLinks.link" | "peerLinks.unlink" | "peerLinks.answerRequest" => "access:write",
         _ => return None,
     })

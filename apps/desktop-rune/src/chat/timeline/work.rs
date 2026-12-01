@@ -26,10 +26,7 @@ pub enum Action {
 
 pub use super::rows::{groupable, item_active as active};
 
-/// `workEntryDisplayIndicatesToolFailure`, from the fields the wire keeps.
-pub fn failed(item: &Value) -> bool {
-    matches!(s(item, "status"), "failed" | "declined") || item["exitCode"].as_i64().is_some_and(|c| c != 0) || item["outputIndicatesFailure"] == true
-}
+pub use super::rows::failed;
 
 /// `toolGroupAction` + `classifyToolActivity`.
 pub fn action(item: &Value) -> Action {
@@ -615,16 +612,23 @@ pub fn working_view(app: &App, label: String, compacting: bool, background: Opti
 }
 
 /// The running turn's "Thinking" row while nothing else shows activity.
-pub fn thinking_view(app: &App, t: &T) -> El {
+/// Zen names it after the newest line the turn has written (`liveAnswerPreview`).
+pub fn thinking_view(app: &App, preview: Option<String>, t: &T) -> El {
+    // Web truncates the line to the row; the shimmer measures whole labels, so cap it here.
+    let label = match preview {
+        Some(line) if line.chars().count() > 120 => format!("{}…", line.chars().take(119).collect::<String>()),
+        Some(line) => line,
+        None => "Thinking".into(),
+    };
     row()
         .w_full()
         .gap(8.0)
         .py(4.0)
         .px(4.0)
         .center_y()
-        .label("Thinking")
+        .label(label.clone())
         .child(icon(&icons::BRAIN, 16.0).color(t.c.muted_foreground))
-        .child(shimmer(app, "Thinking".into(), t.c.muted_foreground, theme::TEXT_SM, t))
+        .child(shimmer(app, label, t.c.muted_foreground, theme::TEXT_SM, t).min_w(0.0))
 }
 
 /// UserMessageIntentMarker's tooltip for a message that steered a running turn.
@@ -643,6 +647,25 @@ pub fn steer_marker(help: &'static str, t: &T) -> El {
         .help(help)
         .child(icon(&icons::REDO_2, 12.0).color(t.c.muted_foreground))
         .child(text("Steer").font(theme::TEXT_XS).color(t.c.muted_foreground))
+}
+
+/// `liveAnswerPreview`: under Zen the thinking row reads the newest line the turn in flight
+/// has written, since its replies and reasoning stay hidden until the answer lands.
+pub fn live_answer_preview(p: &Value) -> Option<String> {
+    for item in rows::ordered(p).into_iter().rev() {
+        match s(item, "type") {
+            "user_message" if !rows::steers(item) => break,
+            "notification" => break,
+            "assistant_message" | "reasoning" => {
+                let line = thought_line(s(item, "text"));
+                if !line.is_empty() {
+                    return Some(line);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]

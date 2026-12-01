@@ -372,7 +372,7 @@ fn advance(app: &mut App, tx: &mut Tx) -> bool {
     let Some(view) = app.state().thread_views.get(&c.thread_id) else { return false };
     let message = items(&view.projection).find(|i| s(i, "messageId") == c.message_id).map(|i| {
         let key = format!("timeline-row-{}", s(i, "id"));
-        let rows = super::row_keys(&super::rows::derive(&view.projection));
+        let rows = super::row_keys(&super::rows::derive(&view.projection, super::rows::Visibility::of(app)));
         Cited { assistant: s(i, "type") == "assistant_message", row: rows.contains(&key).then_some(key), quoted: still_quoted(s(i, "text"), &c.text) }
     });
     let next = step(message, view.has_more_history, loading, failed, pages);

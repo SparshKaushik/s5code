@@ -40,9 +40,9 @@ pub(super) struct Item {
     pub reply: Option<String>,
 }
 
-/// Which projection the cached items came from: the thread, its item counts and paging. Streamed
-/// text changes none of these, and the preview reads reply text when it shows.
-type Stamp = (String, [usize; 3], bool);
+/// Which projection the cached items came from: the thread, its item counts, paging and tool call
+/// visibility. Streamed text changes none of these, and the preview reads reply text when it shows.
+type Stamp = (String, [usize; 3], bool, rows::Visibility);
 
 #[derive(Default)]
 pub struct State {
@@ -98,18 +98,19 @@ fn items(app: &App, thread: &str) -> Option<Rc<[Item]>> {
     let view = app.state().thread_views.get(thread)?;
     let p = &view.projection;
     let counts = ["turnItems", "visibleTurnItems", "messages"].map(|k| rows::array(p, k).len());
+    let visibility = rows::Visibility::of(app);
     let cache = &app.ui.chat.timeline.minimap.cache;
     let hit = cache
         .borrow()
         .as_ref()
-        .filter(|((at, n, more), _)| at == thread && *n == counts && *more == view.has_more_history)
+        .filter(|((at, n, more, shown), _)| at == thread && *n == counts && *more == view.has_more_history && *shown == visibility)
         .map(|(_, items)| items.clone());
     if hit.is_some() {
         return hit;
     }
-    let rows = rows::derive(p);
+    let rows = rows::derive(p, visibility);
     let items: Rc<[Item]> = derive(&rows, &super::row_keys(&rows)).into();
-    *cache.borrow_mut() = Some(((thread.to_owned(), counts, view.has_more_history), items.clone()));
+    *cache.borrow_mut() = Some(((thread.to_owned(), counts, view.has_more_history, visibility), items.clone()));
     Some(items)
 }
 
@@ -154,8 +155,12 @@ fn strip_tags(html: &str) -> String {
 
 /// A reply's opening as plain text (markdownNodeText): a thread autolink reads "a thread".
 fn plain(markdown: &str) -> String {
+    plain_text(markdown.char_indices().nth(PREVIEW_CHARS).map_or(markdown, |(at, _)| &markdown[..at]))
+}
+
+/// `markdownPlainText`: Markdown as the words it shows.
+pub(super) fn plain_text(head: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-    let head = markdown.char_indices().nth(PREVIEW_CHARS).map_or(markdown, |(at, _)| &markdown[..at]);
     let mut out = String::new();
     let mut link: Option<usize> = None;
     for event in Parser::new_ext(head, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {

@@ -64,6 +64,8 @@ fn places(p: &Value) -> HashMap<usize, Ref> {
 
 /// One thread revision's transcript rows and what each row needs from the rows around it.
 pub(super) struct Listing {
+    /// The `toolCallVisibility` the rows were derived under (`rows::Visibility::of`).
+    pub visibility: rows::Visibility,
     pub rows: Vec<Entry<Ref>>,
     pub keys: Vec<String>,
     /// The keys' hash: streamed text leaves it, a row coming or going changes it.
@@ -90,9 +92,9 @@ pub(super) struct Listing {
 }
 
 thread_local! {
-    /// The latest listings, by thread, projection and revision: the routed chat's and a side
-    /// chat's can show at once.
-    static CACHE: RefCell<Vec<((String, usize, u64, bool), Rc<Listing>)>> = const { RefCell::new(Vec::new()) };
+    /// The latest listings, by thread, projection, revision and tool call visibility (which
+    /// find being open changes): the routed chat's and a side chat's can show at once.
+    static CACHE: RefCell<Vec<((String, usize, u64, bool, rows::Visibility), Rc<Listing>)>> = const { RefCell::new(Vec::new()) };
 }
 
 const CACHED: usize = 4;
@@ -101,12 +103,13 @@ const CACHED: usize = 4;
 /// revision, so theirs is derived afresh on every call.
 pub(super) fn get(app: &App, thread: &str) -> Option<Rc<Listing>> {
     let view = app.state().thread_views.get(thread)?;
-    let key = (thread.to_owned(), &view.projection as *const Value as usize, view.revision, view.has_more_history);
+    let visibility = rows::Visibility::of(app);
+    let key = (thread.to_owned(), &view.projection as *const Value as usize, view.revision, view.has_more_history, visibility);
     let live = matches!(app.src, crate::data::Source::Live(_));
     if live && let Some(hit) = CACHE.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
         return Some(hit);
     }
-    let listing = Rc::new(Listing::new(&view.projection, view.has_more_history));
+    let listing = Rc::new(Listing::new(&view.projection, view.has_more_history, visibility));
     if live {
         CACHE.with(|c| {
             let mut c = c.borrow_mut();
@@ -119,8 +122,8 @@ pub(super) fn get(app: &App, thread: &str) -> Option<Rc<Listing>> {
 }
 
 impl Listing {
-    pub fn new(p: &Value, paged: bool) -> Listing {
-        let (derived, meta) = rows::derive_with_meta(p);
+    pub fn new(p: &Value, paged: bool, visibility: rows::Visibility) -> Listing {
+        let (derived, meta) = rows::derive_with_meta(p, visibility);
         let keys = super::row_keys(&derived);
         let places = places(p);
         let place = |v: &&Value| places.get(&(*v as *const Value as usize)).cloned().unwrap_or(Ref::Missing);
@@ -156,6 +159,7 @@ impl Listing {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         keys.hash(&mut h);
         Listing {
+            visibility,
             keys_stamp: h.finish(),
             rows: derived.iter().map(|r| r.map(&place)).collect(),
             stamps: RefCell::new(vec![None; derived.len()]),
@@ -183,7 +187,7 @@ impl Listing {
 
     /// `rows::fold_attempts` for this revision, worked out once.
     pub fn nested(&self, p: &Value) -> Rc<HashMap<String, String>> {
-        self.nested.borrow_mut().get_or_insert_with(|| Rc::new(rows::fold_attempts(p))).clone()
+        self.nested.borrow_mut().get_or_insert_with(|| Rc::new(rows::fold_attempts(p, self.visibility))).clone()
     }
 
     /// Row `index`'s single item's content hash, once per revision.
@@ -267,8 +271,8 @@ mod tests {
             "turnItems": [{"id": "a", "type": "assistant_message", "runId": "r", "ordinal": 3}],
         });
         let app = crate::App::new();
-        let listing = Listing::new(&p, false);
-        let derived = rows::derive(&p);
+        let listing = Listing::new(&p, false, rows::Visibility::ShowAll);
+        let derived = rows::derive(&p, rows::Visibility::ShowAll);
         let resolved: Vec<Row> = listing.rows.iter().map(|r| r.map(&|r: &Ref| r.get(&app, &p))).collect();
         assert_eq!(resolved, derived, "each row names the same items, by place");
         assert_eq!(listing.keys, super::super::row_keys(&derived));
@@ -285,7 +289,7 @@ mod tests {
             {"id": "u", "type": "user_message", "ordinal": 1},
             {"id": "s1", "type": "user_message", "inputIntent": "steer", "ordinal": 2},
             {"id": "s2", "type": "user_message", "inputIntent": "steer", "ordinal": 3}]});
-        let listing = Listing::new(&p, false);
+        let listing = Listing::new(&p, false, rows::Visibility::ShowAll);
         assert_eq!(listing.steer.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, false]);
         assert!(listing.ends_in_steer);
     }

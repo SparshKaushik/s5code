@@ -14,6 +14,8 @@ pub(crate) mod subagent;
 pub mod requests;
 pub(super) mod rows;
 mod scenes;
+mod feedback;
+pub mod mcp_sign_in;
 mod secret;
 pub mod banners;
 mod child_approvals;
@@ -27,6 +29,7 @@ mod math;
 mod katex;
 mod inline;
 mod announcer;
+pub(crate) use announcer::announced_run;
 pub(crate) mod citation;
 pub mod media;
 mod work;
@@ -59,6 +62,10 @@ pub struct Ui {
     /// A side chat pane's own follow state, so its scrolling leaves the chat's alone.
     side_follow: Follow,
     secrets: secret::State,
+    /// The HTML preview span of the lane being drawn (`Lane::html`).
+    html_span: std::cell::Cell<[f32; 2]>,
+    feedback: feedback::State,
+    mcp_sign_in: mcp_sign_in::State,
     links: link::State,
     banners: banners::State,
     worktree: worktree_setup::State,
@@ -481,6 +488,15 @@ fn notice_view(app: &App, item: &Value, t: &T) -> El {
                 .shrink()
                 .min_w(0.0),
         )
+        .children(mcp_sign_in::action(
+            app,
+            item,
+            match app.frame_route() {
+                crate::Route::Thread(id) => id.as_str(),
+                _ => "",
+            },
+            t,
+        ))
         .children(actions::item_stamp(app, item, t));
     col()
         .w_full()
@@ -509,7 +525,8 @@ fn item_view(app: &App, item: &Value, t: &T) -> El {
     let id = s(item, "id").to_owned();
     let expanded = app.ui.chat.timeline.expanded.contains(&id);
     if let Some(page) = crate::chat::details::html_render::row_view(app, item, t) {
-        return page;
+        let [offset, width] = app.ui.chat.timeline.html_span.get();
+        return if width > 0.0 { col().w(width).ml(offset).child(page) } else { page };
     }
     if let Some(frame) = crate::panel::mcp_app::row_view(app, item, t) {
         return frame;
@@ -577,6 +594,13 @@ fn item_view(app: &App, item: &Value, t: &T) -> El {
                     .label(format!("Open {name}"))
                     .on_press(move |app: &mut App| crate::shell::sidebar::open_thread(app, &target))
             }));
+    }
+    if kind == "feedback_request" {
+        let thread = match app.frame_route() {
+            crate::Route::Thread(id) => id.as_str(),
+            _ => "",
+        };
+        return feedback::view(app, item, thread, t);
     }
     if kind == "secret_request" {
         let thread = match app.frame_route() {
@@ -855,7 +879,7 @@ pub(crate) fn rpc_failure(cause: &Value) -> &Value {
 }
 
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
-    let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app)
+    let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app) | feedback::poll(app) | mcp_sign_in::poll(app)
         | link::poll(app) | banners::poll(app) | child_approvals::poll(app) | subagent::poll(app) | worktree_setup::poll(app) | background_setup::poll(app)
         | inspector::poll(app) | md_links::poll(app) | history::poll(app, tx) | citation::poll(app, tx) | crate::chat::server_update::poll(app)
         | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app);
@@ -1109,6 +1133,8 @@ struct Frame {
     thread: String,
     t: T,
     width: f32,
+    /// The lane's HTML preview span (`Lane::html`), which `item_view` reads.
+    html: [f32; 2],
     /// What every memoized row reads of the app beyond its own items (`global_stamp`).
     global: u64,
     lead: Vec<Extra>,
@@ -1173,13 +1199,14 @@ impl Frame {
 
 /// What every memoized row reads of the app beyond its own items: the theme, the lane, the
 /// clock's day, fold and wrap toggles, copy ticks, rewinds and forks in flight, thread titles,
-/// loaded pictures. These change rarely; when one does, the mounted rows build once.
-fn global_stamp(app: &App, thread: &str, t: &T, width: f32) -> u64 {
+/// loaded pictures, tool call visibility. These change rarely; when one does, the mounted rows
+/// build once.
+fn global_stamp(app: &App, thread: &str, t: &T, lane: &crate::chat::details::Lane, visibility: rows::Visibility) -> u64 {
     use std::fmt::Write;
     let ui = &app.ui.chat.timeline;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let _ = write!(listing::HashWrite(&mut h), "{:?}", t.c);
-    (t.dark, t.code.to_bits(), t.px.to_bits(), t.math, width.to_bits()).hash(&mut h);
+    (t.dark, t.code.to_bits(), t.px.to_bits(), t.math, lane.width.to_bits(), lane.html.map(f32::to_bits), visibility).hash(&mut h);
     let day = crate::data::Zone::Local.wall(app.now_ms).div_euclid(86_400_000);
     (actions::hour12(app), day).hash(&mut h);
     ui.copied.as_ref().filter(|(c, _)| copied(app, c)).map(|(c, _)| c).hash(&mut h);
@@ -1243,6 +1270,8 @@ fn row_version(app: &App, f: &Frame, row: &Row, around: &Around, stamp: &dyn Fn(
 /// List row `i`: a transcript row, memoized where its version says what it reads, or a row
 /// around the transcript.
 fn build_slot(app: &App, f: &Frame, i: usize) -> El {
+    // Rows build after every view has run, and the routed chat's and a side chat's lanes differ.
+    app.ui.chat.timeline.html_span.set(f.html);
     let p = app.state().thread_views.get(&f.thread).map_or(&listing::NULL, |v| &v.projection);
     let mark = |at: usize| f.marks.as_ref().and_then(|m| m.get(at).copied().flatten());
     match f.slot(i) {
@@ -1524,7 +1553,10 @@ fn build_row(app: &App, f: &Frame, p: &Value, r: Row, around: &Around) -> El {
         }
         Row::Item(item) => item_view(app, item, t),
         Row::Tools { id, items } => work::group_view(app, &id, &items, t),
-        Row::Thinking { .. } => work::thinking_view(app, t),
+        Row::Thinking { .. } => {
+            let preview = (f.listing.visibility == rows::Visibility::Zen).then(|| work::live_answer_preview(p)).flatten();
+            work::thinking_view(app, preview, t)
+        }
         Row::Attempt { id, items } => work::attempt_view(app, &id, &items, t),
         Row::Subagents { id, items } => subagent::group_view(app, &id, &items, t),
         Row::Request { request, item } => {
@@ -1556,6 +1588,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
     };
     let (follow, composer_h, banner_h) = pane(app, cx, thread_id);
     app.ui.chat.timeline.reduced_motion.set(cx.is_reduced_motion());
+    app.ui.chat.timeline.html_span.set(lane.html);
     let routed = !in_side_pane(app, thread_id);
     // Sent messages show at once, until the server's copy takes their place.
     let mut steer = plan.ends_in_steer;
@@ -1604,7 +1637,8 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
         thread: thread_id.to_owned(),
         t: *t,
         width: lane.width,
-        global: global_stamp(app, thread_id, t, lane.width),
+        html: lane.html,
+        global: global_stamp(app, thread_id, t, lane, plan.visibility),
         lead,
         listing: plan.clone(),
         sent,
@@ -1657,6 +1691,15 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
 /// A pending question's panel, docked on top of the composer.
 pub fn composer_requests(app: &App, t: &T) -> Option<El> {
     question::panel(app, t)
+}
+
+impl rows::Visibility {
+    /// The setting as the open thread applies it: a find in progress reads Zen as Hide all, so
+    /// the replies it matches stay reachable (MessagesTimeline `findActive`).
+    pub fn of(app: &crate::App) -> Self {
+        let chosen = Self::parse(crate::settings::value(app, "toolCallVisibility").as_str().unwrap_or(""));
+        if chosen == Self::Zen && find::active(app) { Self::HideAll } else { chosen }
+    }
 }
 
 #[cfg(test)]

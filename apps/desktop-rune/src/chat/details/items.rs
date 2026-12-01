@@ -20,7 +20,7 @@ const fn item(id: &'static str, label: &'static str, default_visible: bool) -> I
 }
 
 // Ids are stored in client settings, so never rename one.
-pub const ITEMS: [Item; 12] = [
+pub const ITEMS: [Item; 14] = [
     item("environment", "Environment and worktree", true),
     item("openIn", "Open in editor", true),
     item("scripts", "Project scripts", true),
@@ -31,9 +31,91 @@ pub const ITEMS: [Item; 12] = [
     item("automations", "Automations", true),
     item("lineage", "Lineage", true),
     item("sideChats", "Side chats", true),
+    item("tasks", "Agent tasks", false),
     item("usage", "Usage limits", false),
     item("context", "Context window", false),
+    item("machineLoad", "Machine load", false),
 ];
+
+/// A movable block of the card; neighbors of one group share a section (`THREAD_DETAILS_BLOCKS`).
+pub struct Block {
+    pub id: &'static str,
+    pub group: Option<&'static str>,
+    pub label: &'static str,
+}
+
+const fn block(id: &'static str, group: Option<&'static str>, label: &'static str) -> Block {
+    Block { id, group, label }
+}
+
+// Ids are stored in client settings, so never rename one.
+pub const BLOCKS: [Block; 13] = [
+    block("environment", Some("workspace"), "Environment and worktree"),
+    block("openIn", Some("workspace"), "Open in editor"),
+    block("scripts", Some("workspace"), "Project scripts"),
+    block("branch", Some("versionControl"), "Branch and pull request"),
+    block("git", Some("versionControl"), "Git actions"),
+    block("repositories", Some("versionControl"), "Repositories"),
+    block("servers", None, "Servers"),
+    block("automations", None, "Automations"),
+    block("relationships", None, "Lineage and side chats"),
+    block("tasks", None, "Agent tasks"),
+    block("usage", None, "Usage limits"),
+    block("context", None, "Context window"),
+    block("machineLoad", None, "Machine load"),
+];
+
+const ORDER_KEY: &str = "threadDetailsOrder";
+
+pub fn block_of(id: &str) -> Option<&'static Block> {
+    BLOCKS.iter().find(|b| b.id == id)
+}
+
+/// resolveThreadDetailsOrder: the saved order first; a block it never mentions, such as one
+/// added later, keeps its default neighbor.
+pub fn order(settings: &Map<String, Value>) -> Vec<&'static str> {
+    let mut order: Vec<&'static str> = Vec::new();
+    for id in settings.get(ORDER_KEY).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(block) = block_of(id).filter(|b| !order.contains(&b.id)) {
+            order.push(block.id);
+        }
+    }
+    for (index, block) in BLOCKS.iter().enumerate() {
+        if order.contains(&block.id) {
+            continue;
+        }
+        let at = match index.checked_sub(1) {
+            None => 0,
+            Some(previous) => order.iter().position(|id| *id == BLOCKS[previous].id).map_or(0, |p| p + 1),
+        };
+        order.insert(at, block.id);
+    }
+    order
+}
+
+/// isDefaultThreadDetailsOrder.
+pub fn is_default_order(order: &[&str]) -> bool {
+    order.iter().copied().eq(BLOCKS.iter().map(|b| b.id))
+}
+
+/// moveThreadDetailsBlock: `id` takes `target`'s place; an order equal to the default saves as `[]`.
+pub fn moved(order: &[&'static str], id: &str, target: &str) -> Value {
+    let (Some(from), Some(to)) = (order.iter().position(|b| *b == id), order.iter().position(|b| *b == target)) else {
+        return json!(order);
+    };
+    let mut next = order.to_vec();
+    let block = next.remove(from);
+    next.insert(to, block);
+    if is_default_order(&next) { json!([]) } else { json!(next) }
+}
+
+pub fn move_block(s: &mut App, id: &str, target: &str) {
+    if id == target {
+        return;
+    }
+    let next = moved(&order(&s.client_settings.values), id, target);
+    crate::settings::update(s, ORDER_KEY, next);
+}
 
 const ITEMS_KEY: &str = "threadDetailsItems";
 const USAGE_KEY: &str = "threadDetailsUsageEnabled";
@@ -77,6 +159,11 @@ pub fn is_default(settings: &Map<String, Value>) -> bool {
     ITEMS.iter().all(|i| visible(settings, i.id) == i.default_visible)
 }
 
+/// Neither which items show nor their order differs from the default.
+pub fn all_default(settings: &Map<String, Value>) -> bool {
+    is_default(settings) && is_default_order(&order(settings))
+}
+
 fn set(s: &mut App, id: &str, on: bool) {
     let Some(item) = ITEMS.iter().find(|i| i.id == id) else { return };
     let next = with_item(&s.client_settings.values, item, on);
@@ -86,6 +173,7 @@ fn set(s: &mut App, id: &str, on: bool) {
 /// RESET_THREAD_DETAILS_ITEMS: also clears the retired Labs flag, so Usage and Context return to off.
 pub fn reset(s: &mut App) {
     crate::settings::update(s, ITEMS_KEY, json!({}));
+    crate::settings::update(s, ORDER_KEY, json!([]));
     crate::settings::update(s, USAGE_KEY, json!(false));
 }
 
@@ -98,7 +186,7 @@ pub fn entries(s: &App) -> Vec<MenuEntry> {
         out.push(MenuEntry::item(MenuItem::new(item.label).checked(on).on_select(move |s: &mut App| set(s, id, !on))));
     }
     out.push(MenuEntry::Separator);
-    out.push(MenuEntry::item(MenuItem::new("Reset to default").disabled(is_default(settings)).on_select(|s: &mut App| reset(s))));
+    out.push(MenuEntry::item(MenuItem::new("Reset to default").disabled(all_default(settings)).on_select(|s: &mut App| reset(s))));
     out
 }
 
@@ -141,7 +229,7 @@ pub fn scene_empty(s: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ITEMS, is_default, visible, with_item};
+    use super::{BLOCKS, ITEMS, is_default, is_default_order, moved, order, visible, with_item};
     use serde_json::{Map, Value, json};
 
     fn settings(v: Value) -> Map<String, Value> {
@@ -153,6 +241,7 @@ mod tests {
         let empty = settings(json!({}));
         let shown: Vec<&str> = ITEMS.iter().filter(|i| visible(&empty, i.id)).map(|i| i.id).collect();
         assert_eq!(shown.len(), 10);
+        assert!(!visible(&empty, "tasks") && !visible(&empty, "machineLoad"));
         assert!(!visible(&empty, "usage") && !visible(&empty, "context"));
         assert!(is_default(&empty));
         let labs = settings(json!({"threadDetailsUsageEnabled": true}));
@@ -173,5 +262,31 @@ mod tests {
         let labs = settings(json!({"threadDetailsUsageEnabled": true}));
         assert_eq!(with_item(&labs, item("usage"), true), json!({}));
         assert_eq!(with_item(&empty, item("usage"), true), json!({"usage": true}));
+    }
+
+    #[test]
+    fn a_saved_order_keeps_unknown_ids_out_and_new_blocks_beside_their_default_neighbor() {
+        let defaults: Vec<&str> = BLOCKS.iter().map(|b| b.id).collect();
+        assert_eq!(order(&settings(json!({}))), defaults);
+        assert!(is_default_order(&order(&settings(json!({"threadDetailsOrder": []})))));
+        let saved = order(&settings(json!({"threadDetailsOrder": ["servers", "nope", "environment", "servers"]})));
+        assert_eq!(saved.len(), BLOCKS.len());
+        // Blocks the saved order leaves out follow their default neighbor: automations after
+        // servers, openIn after environment.
+        assert_eq!(&saved[..3], ["servers", "automations", "relationships"]);
+        let at = |id: &str| saved.iter().position(|b| *b == id).unwrap();
+        assert_eq!(at("openIn"), at("environment") + 1);
+    }
+
+    #[test]
+    fn moving_a_block_takes_its_targets_place_and_the_default_saves_empty() {
+        let defaults: Vec<&'static str> = BLOCKS.iter().map(|b| b.id).collect();
+        let down = moved(&defaults, "environment", "openIn");
+        assert_eq!(down[0], "openIn");
+        assert_eq!(down[1], "environment");
+        let back: Vec<&'static str> = down.as_array().unwrap().iter().map(|v| BLOCKS.iter().find(|b| b.id == v).unwrap().id).collect();
+        assert_eq!(moved(&back, "environment", "openIn"), json!([]));
+        let up = moved(&defaults, "machineLoad", "servers");
+        assert_eq!(up.as_array().unwrap().iter().position(|v| v == "machineLoad"), Some(6));
     }
 }

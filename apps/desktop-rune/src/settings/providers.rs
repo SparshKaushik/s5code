@@ -19,6 +19,7 @@ mod custom_models;
 pub(crate) mod policy;
 pub(crate) mod codex;
 mod setup;
+pub(crate) mod text_generators;
 pub(crate) mod updates;
 mod usage;
 pub use usage::IDLE_KEY;
@@ -69,6 +70,7 @@ pub struct Ui {
     setup: setup::Ui,
     codex: codex::Ui,
     sessions: acp_sessions::Ui,
+    pub text_generators: text_generators::Ui,
     /// Requests whose replies this page handles itself; kept when another instance is selected.
     pending: Pending,
 }
@@ -2413,16 +2415,17 @@ pub fn view(s: &App, cx: &rune::Cx<App>, t: &T) -> El {
         .gap(32.0)
         .child(section(add, Some(row().mr(-8.0).gap(8.0).center_y().children(updates::action(s, t)).child(refresh.build(t))), body, t))
         .child(usage::section(s, t))
+        .children(text_generators::section(s, t))
         .child(usage::advanced(s, cx, t))
 }
 
 /// Escape closes this page's open dialog, if any.
 pub fn escape(s: &mut App) -> bool {
-    s.ui.settings.providers_ui.confirm.take().is_some() || codex::escape(s) || custom_models::escape(s) || usage::escape(s)
+    s.ui.settings.providers_ui.confirm.take().is_some() || text_generators::escape(s) || codex::escape(s) || custom_models::escape(s) || usage::escape(s)
 }
 
 pub fn poll(s: &mut App) -> bool {
-    usage::poll(s) | updates::poll(s) | poll_pending(s) | setup::poll(s) | codex::poll(s) | acp_sessions::poll(s)
+    usage::poll(s) | updates::poll(s) | poll_pending(s) | setup::poll(s) | codex::poll(s) | acp_sessions::poll(s) | text_generators::poll(s)
 }
 
 /// Subscriptions the selected instance's setup rows read.
@@ -2451,6 +2454,7 @@ pub fn scene_usage(s: &mut App, open: &str) {
 /// The remove and reset confirmations (`confirmProviderInstanceRemoval`).
 pub fn confirm(s: &App, t: &T, layers: &mut Vec<El>) {
     usage::overlays(s, t, layers);
+    text_generators::overlays(s, t, layers);
     codex::picker(s, t, layers);
     project_popover(s, t, layers);
     let Some((id, reset)) = s.ui.settings.providers_ui.confirm.clone() else { return };

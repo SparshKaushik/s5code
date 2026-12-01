@@ -127,7 +127,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     }
     let (w, h) = cx.layout_with("chat-body", |r| (r[2].round(), r[3].round())).unwrap_or((1182.0, 848.0));
     let shown = details::shown(s, w, h);
-    let lane = details::lane_max(w, h, shown != details::Shown::Inline, t.chat_w);
+    let html_max = details::max_width(crate::settings::value(s, "htmlPreviewWidth").as_str());
+    let lane = details::lane_max(w, h, shown != details::Shown::Inline, t.chat_w).with_html(w, html_max);
     // Under the settings modal the frame keeps showing the route settings was opened from.
     let body = match s.frame_route() {
         Route::Thread(id) if !timeline::is_empty(s, id) => timeline::view(s, cx, t, id, &lane),
@@ -159,6 +160,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .children(timeline::actions::overlays(s, t))
         .children(timeline::background_setup::overlays(s, t))
         .children(timeline::plan::overlays(s, t))
+        .children(timeline::mcp_sign_in::overlays(s, t))
         .children(timeline::markdown::overlays(s, t))
         .children(timeline::chip::overlay(s, t))
         .children(timeline::chip::quote_toolbar(s, cx, t))

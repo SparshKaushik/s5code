@@ -67,8 +67,21 @@ fn default_model(p: &Value) -> Option<String> {
 /// The scheduled task editor's model: its environment's providers and its draft, not a setting.
 pub const TASK: &str = "scheduledTaskModel";
 
-fn source<'a>(s: &'a App, key: &str) -> &'a [Value] {
-    if key == TASK { super::tasks::model_providers(s) } else { providers(s) }
+fn source<'a>(s: &'a App, key: &str) -> Vec<&'a Value> {
+    if key == TASK {
+        return super::tasks::model_providers(s).iter().collect();
+    }
+    if !writes_text(key) {
+        return providers(s).iter().collect();
+    }
+    // `useTextGenerationTargets`: enabled text generators join, replacing a same-id instance.
+    let generators = &s.ui.settings.providers_ui.text_generators.targets;
+    providers(s).iter().filter(|p| !super::providers::text_generators::owns(s, data::s(p, "instanceId"))).chain(generators).collect()
+}
+
+/// Keys whose model writes short text, so text generators can serve them.
+fn writes_text(key: &str) -> bool {
+    key == "textGenerationModelSelection" || dedicated(key)
 }
 
 /// The settings holding a key's hidden models and favorites.
@@ -78,10 +91,7 @@ fn settings_of<'a>(s: &'a App, key: &str) -> &'a Value {
 
 /// The providers a key picks from: text generation skips providers that can't generate text.
 fn candidates<'a>(s: &'a App, key: &str) -> Vec<&'a Value> {
-    source(s, key)
-        .iter()
-        .filter(|p| !(key == "textGenerationModelSelection" || dedicated(key)) || p["supportsTextGeneration"] != false)
-        .collect()
+    source(s, key).into_iter().filter(|p| !writes_text(key) || p["supportsTextGeneration"] != false).collect()
 }
 
 /// `resolveSelectableProviderInstanceEntry`: the requested instance when selectable, else the
@@ -134,10 +144,10 @@ pub fn selection(s: &App, key: &str) -> Option<(String, String)> {
 }
 
 fn model_label(s: &App, key: &str, instance: &str, model: &str) -> String {
-    if key != TASK {
+    if key != TASK && !super::providers::text_generators::owns(s, instance) {
         return crate::chat::composer::model_name(s, instance, model);
     }
-    let named = source(s, key).iter().find(|p| p["instanceId"] == instance).and_then(|p| p["models"].as_array()?.iter().find(|m| m["slug"] == model));
+    let named = source(s, key).into_iter().find(|p| p["instanceId"] == instance).and_then(|p| p["models"].as_array()?.iter().find(|m| m["slug"] == model));
     named.map(|m| data::s(m, "name")).filter(|n| !n.is_empty()).unwrap_or(model).to_owned()
 }
 
@@ -467,6 +477,11 @@ pub fn control(s: &App, t: &T, key: &str) -> El {
     trigger(s, t, key)
 }
 
+/// The bare picker trigger, without a dedicated key's switch (the text generator wizard's rows).
+pub fn picker(s: &App, t: &T, key: &str) -> El {
+    trigger(s, t, key)
+}
+
 fn trigger(s: &App, t: &T, key: &str) -> El {
     let entries = candidates(s, key);
     let none = |copy: &str| text(copy.to_owned()).font(theme::TEXT_SM).color(t.c.muted_foreground);
@@ -566,7 +581,7 @@ fn models_for(s: &App, key: &str, rail: &str) -> Vec<(String, String, String)> {
             .collect();
     }
     let hidden = settings_of(s, key)["providerModelPreferences"][rail]["hiddenModels"].clone();
-    let Some(p) = source(s, key).iter().find(|p| p["instanceId"] == rail) else { return Vec::new() };
+    let Some(p) = source(s, key).into_iter().find(|p| p["instanceId"] == rail) else { return Vec::new() };
     p["models"]
         .as_array()
         .into_iter()
@@ -591,7 +606,7 @@ fn rows(s: &App, key: &str, rail: &str) -> Vec<(String, String, String)> {
 
 fn pick(s: &mut App, key: &str, instance: String, model: String) {
     close(s);
-    if !source(s, key).iter().any(|p| p["instanceId"] == instance.as_str() && ready(p)) {
+    if !source(s, key).into_iter().any(|p| p["instanceId"] == instance.as_str() && ready(p)) {
         return;
     }
     if key == TASK {
@@ -725,7 +740,7 @@ pub fn popover(s: &App, t: &T, layers: &mut Vec<El>) {
     let mut body = col().w_full().pl(8.0).pr(1.0).py(6.0).gap(2.0);
     for (n, (instance, slug, name)) in list.iter().enumerate() {
         let driver = source(s, &key)
-            .iter()
+            .into_iter()
             .find(|p| p["instanceId"] == instance.as_str())
             .map(|p| data::s(p, "driver").to_owned())
             .unwrap_or_default();
@@ -767,7 +782,7 @@ pub fn popover(s: &App, t: &T, layers: &mut Vec<El>) {
         .child(header)
         .child(col().w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(body));
     // `ModelPickerProviderNotices`: a provider that isn't ready offers its setup.
-    let setup = source(s, &key).iter().find(|p| p["instanceId"] == rail.as_str() && !ready(p) && !searching);
+    let setup = source(s, &key).into_iter().find(|p| p["instanceId"] == rail.as_str() && !ready(p) && !searching);
     if list.is_empty() {
         if let Some(p) = setup {
             let id = data::s(p, "instanceId").to_owned();

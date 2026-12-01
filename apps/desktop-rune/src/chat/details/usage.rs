@@ -67,7 +67,7 @@ fn row_view(t: &T, key: String, r: Row) -> El {
     line.child(bar).child(row().w(VALUE_W).justify_end().child(value))
 }
 
-fn section(t: &T, key: &str, rows: Vec<Row>, divided: bool) -> Option<El> {
+pub(super) fn section(t: &T, key: &str, rows: Vec<Row>, divided: bool) -> Option<El> {
     if rows.is_empty() {
         return None;
     }

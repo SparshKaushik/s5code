@@ -16,6 +16,11 @@ fn thread(app: &mut App, title: &str) {
 fn showcase(app: &mut App) {
     thread(app, "Replay showcase");
 }
+/// The showcase under a `toolCallVisibility` other than Show all.
+fn showcase_visibility(app: &mut App, visibility: &str) {
+    showcase(app);
+    app.client_settings.values.insert("toolCallVisibility".into(), serde_json::json!(visibility));
+}
 fn todo(app: &mut App) {
     thread(app, "Todo list replay");
 }
@@ -39,7 +44,7 @@ fn expanded(app: &mut App) {
             .thread_views
             .get(id)
             .map(|v| {
-                rows::derive(&v.projection)
+                rows::derive(&v.projection, rows::Visibility::of(app))
                     .iter()
                     .filter_map(|r| {
                         if let Row::Work { id, .. } = r {
@@ -177,6 +182,30 @@ fn secret_request(app: &mut App) {
         }
     }
 }
+fn feedback_request(app: &mut App) {
+    showcase(app);
+    let Route::Thread(id) = app.route.clone() else { return };
+    if let crate::data::Source::Fixture(state) = &mut app.src
+        && let Some(items) = state.thread_views.get_mut(&id).and_then(|v| v.projection["visibleTurnItems"].as_array_mut())
+    {
+        for (n, status) in ["sent", "pending"].into_iter().enumerate() {
+            let item = super::feedback::scene_item(&format!("scene-feedback-{n}"), &id, status);
+            items.push(serde_json::json!({"position": 100 + n, "visibility": "local", "item": item}));
+        }
+    }
+}
+fn mcp_sign_in(app: &mut App, open: bool) {
+    showcase(app);
+    let Route::Thread(id) = app.route.clone() else { return };
+    if let crate::data::Source::Fixture(state) = &mut app.src
+        && let Some(items) = state.thread_views.get_mut(&id).and_then(|v| v.projection["visibleTurnItems"].as_array_mut())
+    {
+        items.push(serde_json::json!({"position": 100, "visibility": "local", "item": super::mcp_sign_in::scene_item("scene-mcp-sign-in", &id)}));
+    }
+    if open {
+        super::mcp_sign_in::scene_open(app, &id);
+    }
+}
 fn long_message_open(app: &mut App) {
     long_message(app);
     app.ui.chat.timeline.expanded.insert("user-full:scene-long".into());
@@ -194,6 +223,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-system-notification", system_notification),
     ("timeline-working", working),
     ("timeline-showcase", showcase),
+    ("timeline-showcase-hide-all", |app| showcase_visibility(app, "hideAll")),
+    ("timeline-showcase-zen", |app| showcase_visibility(app, "zen")),
     ("timeline-todo", todo),
     ("timeline-approval", approval),
     ("timeline-opencode-idempotency", idempotency),
@@ -206,6 +237,9 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-long-message-open", long_message_open),
     ("timeline-approval-warning", pending_warning),
     ("timeline-secret-request", secret_request),
+    ("timeline-feedback-request", feedback_request),
+    ("timeline-mcp-sign-in", |app| mcp_sign_in(app, false)),
+    ("dialog-mcp-sign-in", |app| mcp_sign_in(app, true)),
     ("timeline-link-request", link_request),
     ("timeline-changed-expand-all", changed_expand_all),
     ("timeline-changed-sticky", changed_sticky),
@@ -272,9 +306,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("details-items-menu", crate::chat::details::items::scene),
     ("details-items-empty", crate::chat::details::items::scene_empty),
     ("details-servers", crate::chat::details::servers::scene),
+    ("details-machine-load-tasks", crate::chat::details::machine_load::scene),
     ("details-automations", crate::chat::details::automations::scene),
     ("details-lineage", crate::chat::details::lineage::scene),
     ("dialog-native-child-work", crate::chat::details::child_work::scene),
+    ("composer-prompt-suggestion", crate::chat::composer::suggestion::scene),
     ("composer-banner-feedback", composer_banner_feedback),
     ("composer-banner-fallback", composer_banner_fallback),
     ("composer-banner-runtime-ceiling", composer_banner_runtime_ceiling),
@@ -1148,7 +1184,7 @@ fn deferred_work(app: &mut App) -> Option<String> {
     showcase(app);
     let Route::Thread(thread) = app.route.clone() else { return None };
     let (fold, anchor) = app.state().thread_views.get(&thread).and_then(|v| {
-        rows::derive(&v.projection).into_iter().find_map(|r| match r {
+        rows::derive(&v.projection, rows::Visibility::of(app)).into_iter().find_map(|r| match r {
             Row::Work { id, items, .. } => items.first().map(|i| (id, crate::data::s(i, "id").to_owned())),
             _ => None,
         })
@@ -1232,7 +1268,7 @@ fn lifecycle_rows(app: &mut App) {
         .state()
         .thread_views
         .get(&id)
-        .map(|v| rows::derive(&v.projection).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
+        .map(|v| rows::derive(&v.projection, rows::Visibility::of(app)).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
         .unwrap_or_default();
     app.ui.chat.timeline.expanded.extend(folds);
 }
@@ -1458,7 +1494,7 @@ fn side_pane_stop(app: &mut App) {
 fn side_reopen(app: &mut App) {
     side_pane(app);
     crate::panel::close_side_chat(app, "scene-side", false);
-    crate::chat::side::open_tab(app, "scene-side");
+    crate::chat::side::open_tab(app, "scene-side", false);
 }
 /// The details card's "Side chats": eight of the showcase's side chats in each state, one
 /// running, the first six shown with "Show 2 more".

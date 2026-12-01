@@ -280,6 +280,7 @@ fn poll_all(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= shell::slow_requests::poll(s, tx);
     changed |= shell::notices::poll(s);
     changed |= shell::announcer::poll(s);
+    shell::title::poll(s, tx);
     changed |= shell::star::poll(s, tx);
     changed |= shell::confetti::poll(s, tx);
     changed |= shell::sidebar::everything::poll(s, tx);

@@ -29,6 +29,8 @@ pub mod servers;
 pub(crate) mod lineage;
 pub(crate) mod strip;
 pub(crate) mod usage;
+pub(crate) mod machine_load;
+pub(crate) mod tasks;
 
 #[derive(Default)]
 pub struct Ui {
@@ -94,6 +96,13 @@ pub struct Ui {
     pub automations: automations::State,
     pub child_work: child_work::State,
     pub html_render: html_render::State,
+    pub machine_load: machine_load::State,
+    /// The agent tasks block shows every step, not just the current one.
+    pub tasks_expanded: bool,
+    /// The card block being dragged by its grip, and the pointer's window y.
+    block_drag: Option<(&'static str, f32)>,
+    /// Where the dragged block would land, from the last card layout.
+    block_target: std::cell::Cell<Option<&'static str>>,
 }
 
 const SESSION_STALE_MS: i64 = 5 * 60_000;
@@ -357,6 +366,9 @@ pub struct Lane {
     pub left: f32,
     pub width: f32,
     pub card: bool,
+    /// An HTML preview's span, `[offset from left, width]`: the column's own unless the HTML
+    /// preview width setting lets it grow.
+    pub html: [f32; 2],
 }
 
 pub fn lane(w: f32, h: f32, hidden: bool) -> Lane {
@@ -371,7 +383,21 @@ pub fn lane_max(w: f32, h: f32, hidden: bool, max: f32) -> Lane {
     let right = if card { x - CLEARANCE } else { w - LANE_PADDING };
     let width = centered.min(right - LANE_PADDING).max(0.0);
     let left = ((w - width) / 2.0).min(right - width).max(LANE_PADDING);
-    Lane { left, width, card }
+    Lane { left, width, card, html: [0.0, width] }
+}
+
+impl Lane {
+    /// `layoutChatCanvas`'s HTML preview: up to `max` wide, centered on the column while that
+    /// fits and clear of the details card.
+    pub fn with_html(mut self, w: f32, max: f32) -> Lane {
+        let right = if self.card { w - WIDTH - GAP - CLEARANCE } else { w - LANE_PADDING };
+        let width = max.min(right - LANE_PADDING);
+        if width > self.width {
+            let left = (self.left + (self.width - width) / 2.0).min(right - width).max(LANE_PADDING);
+            self.html = [left - self.left, width];
+        }
+        self
+    }
 }
 
 /// The Chat width setting's `--chat-content-max-width`: 46rem, 72rem, or the whole chat area.
@@ -482,6 +508,7 @@ pub fn watch(s: &mut App) {
     scripts::load_file(s, false);
     servers::watch(s);
     automations::watch(s);
+    machine_load::watch(s);
 }
 
 /// A card row: icon, label, then trailing content. `split` leaves room for a 32-point chevron.
@@ -1113,7 +1140,7 @@ fn on_branch_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn poll(s: &mut App) -> bool {
-    let changed = git::poll(s) | scripts::poll(s) | pr::poll(s) | poll_refs(s) | note_mismatch(s) | poll_session(s) | super::topbar::poll(s) | run_on::poll(s) | cleanup::poll(s) | servers::poll(s) | automations::poll(s) | child_work::poll(s) | html_render::poll(s) | lineage::poll(s);
+    let changed = git::poll(s) | scripts::poll(s) | pr::poll(s) | poll_refs(s) | note_mismatch(s) | poll_session(s) | super::topbar::poll(s) | run_on::poll(s) | cleanup::poll(s) | servers::poll(s) | automations::poll(s) | child_work::poll(s) | html_render::poll(s) | lineage::poll(s) | machine_load::poll(s);
     poll_branch(s) || changed
 }
 
@@ -1303,7 +1330,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, shown: Shown, w: f32) -> Option<El
     s.ui.chat.details.fits.set(lane(w, h, false).card);
     // ThreadDetailsCard: the card never runs past the chat area; its content scrolls instead.
     let offset = if shown == Shown::Inline { super::timeline::find::offset(s) } else { 0.0 };
-    let card = card(s, t, (h - 2.0 * GAP - offset).max(0.0))?;
+    let card = card(s, cx, t, (h - 2.0 * GAP - offset).max(0.0))?;
     match shown {
         Shown::None => None,
         Shown::Inline => Some(card.absolute(w - WIDTH - GAP, GAP + super::timeline::find::offset(s))),
@@ -1357,7 +1384,68 @@ fn branch_label(s: &App, v: &Value) -> String {
     }
 }
 
-fn card(s: &App, t: &T, cap: f32) -> Option<El> {
+/// One movable block (ThreadDetailsBlocks): its content with a grip in the left gutter that
+/// drags it, or moves it with the arrow keys, and the line where a dragged block would land.
+#[allow(clippy::too_many_arguments)]
+fn block(t: &T, shown: &[&'static str], at: usize, content: El, in_group: bool, drag: Option<(&'static str, f32)>, target: Option<&'static str>) -> El {
+    let id = shown[at];
+    let label = items::block_of(id).map_or(id, |b| b.label);
+    let (before, after) = (at.checked_sub(1).map(|i| shown[i]), shown.get(at + 1).copied());
+    let dragging = drag.is_some_and(|(d, _)| d == id);
+    let grip = el()
+        .key(format!("details-block-grip-{id}"))
+        .absolute(if in_group { -8.0 } else { 0.0 }, if in_group { 0.0 } else { 8.0 })
+        .w(10.0)
+        .h(32.0)
+        .center()
+        .radius(theme::radius::SM)
+        .role("button")
+        .label(format!("Move {label}"))
+        .focusable(true)
+        .cursor(Cursor::Grab)
+        .group_opacity(if dragging { 1.0 } else { 0.0 }, 1.0)
+        .child(icon(&icons::GRIP_VERTICAL, 12.0).color(t.c.muted_foreground.alpha_mul(0.7)))
+        .on_key(move |s: &mut App, e: &KeyEvent, _: &mut Tx| {
+            let to = match e.key {
+                Key::Up => before,
+                Key::Down => after,
+                _ => return false,
+            };
+            if let Some(to) = to {
+                items::move_block(s, id, to);
+            }
+            true
+        })
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, _: &mut Tx| {
+            let y = d.window_point()[1];
+            match d.phase {
+                rune::Phase::Down => s.ui.chat.details.block_drag = Some((id, y)),
+                rune::Phase::Move => s.ui.chat.details.block_drag = Some((id, y)),
+                rune::Phase::Up => {
+                    s.ui.chat.details.block_drag = None;
+                    if let Some(to) = s.ui.chat.details.block_target.take().filter(|_| !d.cancelled()) {
+                        items::move_block(s, id, to);
+                    }
+                }
+            }
+        });
+    let mut out = col().key(format!("details-block-{id}")).w_full().hover_group().child(content).child(grip);
+    if dragging {
+        out = out.opacity(0.4);
+    }
+    if let (Some((dragged, _)), Some(over)) = (drag, target)
+        && over == id
+        && dragged != id
+    {
+        // A block moved down lands after its target, and one moved up lands before it.
+        let down = shown.iter().position(|b| *b == dragged) < Some(at);
+        let line = el().h(2.0).radius(theme::radius::FULL).fill(t.c.primary);
+        out = out.child(if down { line.pin(Some(8.0), None, Some(8.0), Some(-1.0)) } else { line.pin(Some(8.0), Some(-1.0), Some(8.0), None) });
+    }
+    out
+}
+
+fn card(s: &App, cx: &mut Cx<App>, t: &T, cap: f32) -> Option<El> {
     let muted = t.c.muted_foreground;
     let fg = t.c.foreground.alpha_mul(0.8);
     let env = run_on::auto_label(s).map_or_else(|| env_label(s), str::to_string);
@@ -1407,37 +1495,38 @@ fn card(s: &App, t: &T, cap: f32) -> Option<El> {
         !editor_denied(s),
     );
     let on = |id: &str| items::visible(&s.client_settings.values, id);
-    let general: Vec<El> = [(on("environment"), Some(run_context)), (on("openIn"), Some(editor)), (on("scripts"), None)]
-        .into_iter()
-        .filter(|(shown, _)| *shown)
-        .map(|(_, item)| item.unwrap_or_else(|| scripts::view(s, t)))
-        .collect();
-    let mut divided = !general.is_empty();
-    let mut body = col().w_full();
-    if divided {
-        body = body.child(col().w_full().padding(8.0).pb(10.0).children(general));
+    // The grouped blocks' rows; each group's neighbors share one section.
+    let mut rows: HashMap<&str, Vec<El>> = HashMap::new();
+    if on("environment") {
+        rows.insert("environment", vec![run_context]);
     }
-
+    if on("openIn") {
+        rows.insert("openIn", vec![editor]);
+    }
+    if on("scripts") {
+        rows.insert("scripts", vec![scripts::view(s, t)]);
+    }
     // A failed status stream still shows the section, with Commit disabled and +0 -0.
     let failed = (vcs(s).is_none() && git::status_error(s).is_some()).then(|| json!({"isRepo": true}));
     if let Some(v) = vcs(s).map(|v| &v["local"]).or(failed.as_ref())
         .filter(|v| v["isRepo"] == true && crate::workspaces::repositories::project_is_worktree(s) != Some(false))
     {
-        let mut rows: Vec<El> = vec![];
         if on("branch") {
             let branch = branch_label(s, v);
-            rows.push(
+            let mut branch_rows = vec![
                 branch_row(t, &branch, fg, muted)
                     .help(with_shortcut(s, &branch, "composer.branch"))
                     .expanded(s.ui.chat.details.menu == Some(Menu::Branch))
                     .on_press(|s: &mut App| toggle_menu(s, Menu::Branch)),
-            );
-            rows.extend(pr::rows(s, t));
+            ];
+            branch_rows.extend(pr::rows(s, t));
+            rows.insert("branch", branch_rows);
         }
         // The Changes row hides with the quiet git row; on a draft it opens the project's changes.
         if let Some(git) = git::view(s, t, v, draft).filter(|_| on("gitActions") || on("changes")) {
+            let mut git_rows = Vec::new();
             if on("gitActions") {
-                rows.push(git);
+                git_rows.push(git);
             }
             if on("changes") {
                 let (add, del) = git::changes_totals(v);
@@ -1450,61 +1539,78 @@ fn card(s: &App, t: &T, cap: f32) -> Option<El> {
                             .child(text(format!("+{}", thousands(add))).font(stat).color(if add > 0 { t.c.diff_addition_foreground } else { muted }))
                             .child(text(format!("-{}", thousands(del))).font(stat).color(if del > 0 { t.c.diff_deletion_foreground } else { muted })),
                     );
-                rows.push(changes.on_press(|s: &mut App| crate::panel::open_changes(s)));
+                git_rows.push(changes.on_press(|s: &mut App| crate::panel::open_changes(s)));
             }
+            rows.insert("git", git_rows);
         }
-        if !rows.is_empty() {
-            let mut section = col().w_full().px(8.0).pt(9.0).pb(10.0);
-            if divided {
-                section = section.child(el().absolute(0.0, 0.0).w_full().h(1.0).fill(t.c.border.alpha_mul(0.65)));
+    }
+    let thread_id = thread.map(|row| data::s(row, "id"));
+    // A standalone block, drawn as its own section with a rule above it when one shows before.
+    let standalone = |id: &str| -> Option<El> {
+        let divided = false;
+        match id {
+            "servers" => thread_id.filter(|_| on("servers")).and_then(|id| servers::view(s, t, id, divided)),
+            "automations" => thread_id.filter(|_| on("automations")).and_then(|id| automations::view(s, t, id, divided)),
+            "relationships" => {
+                let id = thread_id?;
+                let lineage = on("lineage").then(|| lineage::view(s, t, id, divided)).flatten();
+                let side = on("sideChats").then(|| super::side::details_list(s, t, id, divided || lineage.is_some())).flatten();
+                (lineage.is_some() || side.is_some()).then(|| col().w_full().children(lineage).children(side))
             }
-            body = body.child(section.children(rows));
-            divided = true;
+            "tasks" => thread_id
+                .filter(|_| on("tasks"))
+                .and_then(|id| s.state().thread_views.get(id))
+                .and_then(|view| tasks::view(s, t, &view.projection, divided)),
+            // ThreadDetailsUsage and ThreadDetailsContext, off unless chosen.
+            "usage" => on("usage").then(|| usage::limits(s, t, divided)).flatten(),
+            "context" => on("context").then(|| usage::context(s, t, divided)).flatten(),
+            "machineLoad" => on("machineLoad").then(|| machine_load::view(s, t, divided)).flatten(),
+            "repositories" => on("gitActions").then(|| crate::workspaces::repositories::details(s, t, divided)).flatten(),
+            _ => None,
         }
-    }
-    if on("gitActions")
-        && let Some(repositories) = crate::workspaces::repositories::details(s, t, divided)
-    {
-        body = body.child(repositories);
-        divided = true;
-    }
-    if let Some(id) = thread.map(|row| data::s(row, "id")) {
-        if on("servers")
-            && let Some(panel) = servers::view(s, t, id, divided)
-        {
-            body = body.child(panel);
+    };
+    // Each block that has content, in the saved order. Standalone sections are built without
+    // their top rule, which `block` adds when a unit shows above them.
+    // The Repositories rows draw their own section, so that block stands alone.
+    let group_of = |id: &str| items::block_of(id).and_then(|b| b.group).filter(|_| id != "repositories");
+    let parts: Vec<(&'static str, El)> = items::order(&s.client_settings.values)
+        .into_iter()
+        .filter_map(|id| match group_of(id) {
+            Some(_) => rows.remove(id).map(|r| (id, col().w_full().children(r))),
+            None => standalone(id).map(|section| (id, section)),
+        })
+        .collect();
+    let shown: Vec<&'static str> = parts.iter().map(|(id, _)| *id).collect();
+    let drag = s.ui.chat.details.block_drag;
+    // closestCenter: the shown block whose middle is nearest the pointer, as last laid out.
+    let target = drag.and_then(|(_, y)| {
+        shown
+            .iter()
+            .filter_map(|id| cx.window_layout(&format!("details-block-{id}")).map(|r| (*id, (r[1] + r[3] / 2.0 - y).abs())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    });
+    s.ui.chat.details.block_target.set(target);
+    let rule = || el().absolute(0.0, 0.0).w_full().h(1.0).fill(t.c.border.alpha_mul(0.65));
+    let mut body = col().w_full();
+    let mut divided = false;
+    let mut parts = parts.into_iter().enumerate().peekable();
+    while let Some((at, (id, content))) = parts.next() {
+        let Some(group) = group_of(id) else {
+            let unit = if divided { col().w_full().child(rule()).child(content) } else { content };
+            body = body.child(block(t, &shown, at, unit, false, drag, target));
             divided = true;
+            continue;
+        };
+        let mut section = if group == "workspace" { col().w_full().padding(8.0).pb(10.0) } else { col().w_full().px(8.0).pt(9.0).pb(10.0) };
+        if divided {
+            section = section.child(rule());
         }
-        if on("automations")
-            && let Some(panel) = automations::view(s, t, id, divided)
-        {
-            body = body.child(panel);
-            divided = true;
+        section = section.child(block(t, &shown, at, content, true, drag, target));
+        while let Some((at, (_, content))) = parts.next_if(|(_, (next, _))| group_of(next) == Some(group)) {
+            section = section.child(block(t, &shown, at, content, true, drag, target));
         }
-        if on("lineage")
-            && let Some(panel) = lineage::view(s, t, id, divided)
-        {
-            body = body.child(panel);
-            divided = true;
-        }
-        if on("sideChats")
-            && let Some(panel) = super::side::details_list(s, t, id, divided)
-        {
-            body = body.child(panel);
-            divided = true;
-        }
-    }
-    // ThreadDetailsUsage and ThreadDetailsContext, off unless chosen.
-    if on("usage")
-        && let Some(panel) = usage::limits(s, t, divided)
-    {
-        body = body.child(panel);
-        divided = true;
-    }
-    if on("context")
-        && let Some(panel) = usage::context(s, t, divided)
-    {
-        body = body.child(panel);
+        body = body.child(section);
         divided = true;
     }
     // Shown only when no section has content, so an emptied card can be refilled.
@@ -2240,5 +2346,15 @@ mod tests {
         let l = lane_max(1600.0, 848.0, false, max_width(Some("full")));
         assert_eq!((l.left, l.width), (48.0, 1228.0));
         assert_eq!(max_width(Some("comfortable")), max_width(None));
+    }
+
+    #[test]
+    fn html_previews_grow_past_the_column_but_stay_clear_of_the_card() {
+        let l = lane(1600.0, 848.0, true).with_html(1600.0, max_width(Some("chat")));
+        assert_eq!(l.html, [0.0, l.width], "FAILED: Match chat keeps the column");
+        let l = lane(1600.0, 848.0, true).with_html(1600.0, max_width(Some("wide")));
+        assert_eq!((l.left + l.html[0], l.html[1]), (224.0, 1152.0));
+        let l = lane(1600.0, 848.0, false).with_html(1600.0, max_width(Some("full")));
+        assert_eq!((l.left + l.html[0], l.html[1]), (48.0, 1228.0));
     }
 }

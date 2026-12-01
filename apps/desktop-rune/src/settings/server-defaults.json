@@ -48,6 +48,11 @@
   "easDeviceHosts": [],
   "simlockDeviceHosts": [],
   "simlockDeviceHostsEnabled": false,
+  "promptSuggestionsEnabled": false,
+  "fastWorktreeCheckout": false,
+  "agentFeedback": {
+    "mode": "off"
+  },
   "sidebarAutoSettleAfterDays": 3,
   "compactIdleThreads": false,
   "snoozeLimitedThreads": false,
