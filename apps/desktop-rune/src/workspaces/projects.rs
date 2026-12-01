@@ -9,13 +9,13 @@ use crate::{
 };
 use rune::{El, TextEdit, col, row, text};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 const TRACKED_FOLDERS_MAX: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Ui {
-    writes: HashMap<u64, (Read, &'static str)>,
+    writes: Vec<(u64, Read, &'static str)>,
     add: Option<Add>,
 }
 
@@ -76,14 +76,14 @@ fn project_row<'a>(s: &'a App, checkout: &Checkout) -> Option<&'a Value> {
 fn busy(s: &App, read: &Read) -> bool {
     s.ui.workspaces
         .pending
-        .values()
-        .any(|pending| pending == read)
+        .iter()
+        .any(|(_, pending)| pending == read)
         || s.ui
             .workspaces
             .projects
             .writes
-            .values()
-            .any(|(pending, _)| pending == read)
+            .iter()
+            .any(|(_, pending, _)| pending == read)
 }
 
 fn write(s: &mut App, read: Read, method: &str, input: Value, title: &'static str) -> bool {
@@ -95,7 +95,7 @@ fn write(s: &mut App, read: Read, method: &str, input: Value, title: &'static st
         return false;
     }
     if let Some(id) = request(s, c, method, input) {
-        s.ui.workspaces.projects.writes.insert(id, (read, title));
+        s.ui.workspaces.projects.writes.push((id, read, title));
         return true;
     }
     false
@@ -106,16 +106,11 @@ pub(super) fn poll(s: &mut App) -> bool {
         s.ui.workspaces.projects.add = None;
     }
     let mut changed = false;
-    for id in
-        s.ui.workspaces
-            .projects
-            .writes
-            .keys()
-            .copied()
-            .collect::<Vec<_>>()
-    {
-        let Some(reply) = take(s, id) else { continue };
-        let (read, title) = s.ui.workspaces.projects.writes.remove(&id).unwrap();
+    for (id, read, title) in std::mem::take(&mut s.ui.workspaces.projects.writes) {
+        let Some(reply) = take(s, read.checkout(), id) else {
+            s.ui.workspaces.projects.writes.push((id, read, title));
+            continue;
+        };
         if let Err(error) = reply {
             palette::toast_error_brief(s, title, Some(&error_message(&error, "Try again.")));
         } else if s

@@ -114,12 +114,12 @@ fn blocked(s: &mut App, intent: &Intent, message: &str) {
 const NO_PERMISSION: &str = "This connection cannot approve the project's worktree commands. Approve them from a client that can use the terminal.";
 
 pub(super) fn poll(s: &mut App) -> bool {
-    let (id, reading) = match s.ui.workspaces.approval.stage.as_ref() {
-        Some(Stage::Reading(id, _)) => (*id, true),
-        Some(Stage::Saving(id, _)) => (*id, false),
+    let (id, reading, checkout) = match s.ui.workspaces.approval.stage.as_ref() {
+        Some(Stage::Reading(id, intent)) => (*id, true, intent.checkout.clone()),
+        Some(Stage::Saving(id, intent)) => (*id, false, intent.checkout.clone()),
         _ => return false,
     };
-    let Some(reply) = take(s, id) else {
+    let Some(reply) = take(s, &checkout, id) else {
         return false;
     };
     let Some(Stage::Reading(_, intent) | Stage::Saving(_, intent)) =

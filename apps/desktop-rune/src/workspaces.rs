@@ -67,7 +67,7 @@ impl Read {
 #[derive(Default)]
 pub struct Ui {
     reads: HashMap<Read, Result<Value, Value>>,
-    pending: HashMap<u64, Read>,
+    pending: Vec<(u64, Read)>,
     projects: projects::Ui,
     repositories: repositories::Ui,
     approval: approval::Ui,
@@ -105,8 +105,9 @@ fn error_message(error: &Value, fallback: &str) -> String {
         .unwrap_or_else(|| crate::shell::palette::error_message(error, fallback))
 }
 
-fn take(s: &mut App, id: u64) -> Option<Result<Value, Value>> {
-    s.src.net()?.take_reply(id)
+/// Request ids are per connection, so a reply is taken from the checkout's own environment.
+fn take(s: &mut App, c: &Checkout, id: u64) -> Option<Result<Value, Value>> {
+    env::net_of(s, &c.environment)?.take_reply(id)
 }
 
 fn request(s: &mut App, c: &Checkout, method: &str, payload: Value) -> Option<u64> {
@@ -122,8 +123,8 @@ fn start(s: &mut App, read: &Read) {
     if s.ui
         .workspaces
         .pending
-        .values()
-        .any(|pending| pending == read)
+        .iter()
+        .any(|(_, pending)| pending == read)
     {
         return;
     }
@@ -133,7 +134,7 @@ fn start(s: &mut App, read: &Read) {
     }
     let (method, payload) = read.rpc();
     if let Some(id) = request(s, c, method, payload) {
-        s.ui.workspaces.pending.insert(id, read.clone());
+        s.ui.workspaces.pending.push((id, read.clone()));
     }
 }
 
@@ -154,13 +155,14 @@ pub fn poll(s: &mut App) -> bool {
     let before = ui.reads.len();
     ui.reads.retain(|key, _| wanted.contains(key));
     changed |= before != ui.reads.len();
-    for id in s.ui.workspaces.pending.keys().copied().collect::<Vec<_>>() {
-        if let Some(reply) = take(s, id) {
-            let read = s.ui.workspaces.pending.remove(&id).unwrap();
-            if wanted.contains(&read) {
+    for (id, read) in std::mem::take(&mut s.ui.workspaces.pending) {
+        match take(s, read.checkout(), id) {
+            Some(reply) if wanted.contains(&read) => {
                 s.ui.workspaces.reads.insert(read, reply);
                 changed = true;
             }
+            Some(_) => {}
+            None => s.ui.workspaces.pending.push((id, read)),
         }
     }
     for read in wanted {

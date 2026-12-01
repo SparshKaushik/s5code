@@ -316,10 +316,11 @@ pub(super) fn poll(s: &mut App) -> bool {
     {
         s.ui.workspaces.repositories.picker = None;
     }
-    let Some((id, ..)) = s.ui.workspaces.repositories.adding.as_ref() else {
+    let Some((id, thread, _)) = s.ui.workspaces.repositories.adding.as_ref() else {
         return false;
     };
-    let Some(reply) = take(s, *id) else {
+    let (id, checkout) = (*id, thread.checkout.clone());
+    let Some(reply) = take(s, &checkout, id) else {
         return false;
     };
     let (_, thread, name) = s.ui.workspaces.repositories.adding.take().unwrap();
