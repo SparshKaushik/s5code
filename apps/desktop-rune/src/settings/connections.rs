@@ -1755,7 +1755,7 @@ fn link(s: &mut App) {
         let request = net.request("peerLinks.pairLink", json!({"environmentId":machine.id,"access":access}));
         s.ui.settings.connections.link_mint = Some(LinkMint { via, source, request, target: Some(machine.id.clone()) });
     } else {
-        let code = ui.link_code.text.trim().to_owned();
+        let code = s.ui.settings.connections.link_code.text.trim().to_owned();
         send_link(s, &code);
     }
 }
