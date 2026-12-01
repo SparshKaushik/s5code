@@ -982,9 +982,25 @@ fn request_view(app: &App, thread_id: &str, request: &Value, item: Option<&Value
     card.child(notes)
 }
 
+thread_local! {
+    /// `is_empty`'s answer at a thread revision; several callers ask on every view run.
+    static EMPTY: std::cell::RefCell<Option<(String, u64, bool)>> = const { std::cell::RefCell::new(None) };
+}
+
 /// A loaded thread with nothing to show yet; the chat column shows the empty prompt instead.
 pub fn is_empty(app: &App, thread_id: &str) -> bool {
-    app.state().thread_views.get(thread_id).is_some_and(|v| v.synchronized && rows::derive(&v.projection, app.now_ms).is_empty())
+    let Some(v) = app.state().thread_views.get(thread_id).filter(|v| v.synchronized) else { return false };
+    // Fixtures change projections in place, without a revision.
+    let live = matches!(app.src, crate::data::Source::Live(_));
+    let hit = EMPTY.with(|c| c.borrow().as_ref().filter(|(t, r, _)| live && t == thread_id && *r == v.revision).map(|(.., e)| *e));
+    if let Some(empty) = hit {
+        return empty;
+    }
+    let empty = rows::derive(&v.projection, app.now_ms).is_empty();
+    if live {
+        EMPTY.with(|c| *c.borrow_mut() = Some((thread_id.to_owned(), v.revision, empty)));
+    }
+    empty
 }
 
 /// The list's follow state and the clearance its floating composer needs (composer, banners):

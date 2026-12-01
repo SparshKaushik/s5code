@@ -52,6 +52,9 @@ pub struct Assets {
     /// The thread whose pictures are decoded; another thread's are dropped.
     thread: Option<String>,
     pub media: media::State,
+    /// The thread's sent attachments at a revision, so polling (every frame, scrolling included)
+    /// rescans the transcript only when it changed.
+    listed: Option<(String, u64, Vec<Value>)>,
 }
 
 impl Assets {
@@ -107,31 +110,42 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     let crate::Route::Thread(thread) = app.frame_route() else {
         return media_changed;
     };
-    let attachments: Vec<Value> = app
-        .state()
-        .thread_views
-        .get(thread)
-        .into_iter()
-        .flat_map(|v| super::rows::derive(&v.projection, app.now_ms))
-        .filter_map(|r| {
-            if let super::rows::Row::User(v) = r {
-                Some(v)
-            } else {
-                None
-            }
-        })
-        .flat_map(|v| super::rows::array(v, "attachments").iter().cloned())
-        .collect();
+    let thread = thread.clone();
+    let revision = app.state().thread_views.get(&thread).map(|v| v.revision);
+    let live = matches!(app.src, crate::data::Source::Live(_));
+    let cached = live && app.ui.chat.timeline.assets.listed.as_ref().is_some_and(|(t, r, _)| *t == thread && Some(*r) == revision);
+    if !cached {
+        let attachments: Vec<Value> = app
+            .state()
+            .thread_views
+            .get(&thread)
+            .into_iter()
+            .flat_map(|v| super::rows::derive(&v.projection, app.now_ms))
+            .filter_map(|r| {
+                if let super::rows::Row::User(v) = r {
+                    Some(v)
+                } else {
+                    None
+                }
+            })
+            .flat_map(|v| super::rows::array(v, "attachments").iter().cloned())
+            .collect();
+        app.ui.chat.timeline.assets.listed = Some((thread, revision.unwrap_or(0), attachments));
+    }
+    let attachments = app.ui.chat.timeline.assets.listed.as_mut().map(|(_, _, a)| std::mem::take(a)).unwrap_or_default();
     // A playing clip's time and progress move; the poll's one-second wake redraws them.
     let playing = app.ui.chat.timeline.assets.ready.values().any(|l| l.player().is_some_and(|p| p.is_audio() && p.is_playing()));
     let media_changed = media_changed | playing;
     let waker = app.ui.panel.waker.clone();
     let Some(net) = app.src.net() else {
+        if let Some((_, _, a)) = app.ui.chat.timeline.assets.listed.as_mut() {
+            *a = attachments;
+        }
         return media_changed;
     };
     let assets = &mut app.ui.chat.timeline.assets;
     let mut changed = media_changed;
-    for a in attachments {
+    for a in &attachments {
         let id = s(&a, "id");
         if id.is_empty() || assets.ready.contains_key(id) || assets.failed.contains(id) {
             continue;
@@ -152,6 +166,9 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
             let kind = media::attachment_kind(s(&a, "mimeType"), s(&a, "name"));
             assets.ready.insert(id.to_owned(), Loaded::new(url, s(&a, "name").to_owned(), kind, THUMBNAIL_DECODE, waker.clone()));
         }
+    }
+    if let Some((_, _, a)) = assets.listed.as_mut() {
+        *a = attachments;
     }
     changed
 }

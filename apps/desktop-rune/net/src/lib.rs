@@ -27,6 +27,8 @@ pub struct ThreadView {
     pub projection: Value,
     pub synchronized: bool,
     pub sequence: u64,
+    /// Bumped on every change to `projection`, so views can cache what they derive from it.
+    pub revision: u64,
     /// A bounded snapshot's opaque cursor for the page before its window.
     pub history_cursor: Option<String>,
     pub has_more_history: bool,
@@ -733,6 +735,7 @@ impl State {
             return;
         }
         projection::merge_older(&mut view.projection, projection::rows(page, "items"));
+        view.revision += 1;
         view.history_cursor = page["nextCursor"].as_str().map(str::to_owned);
         view.has_more_history = page["hasMoreHistory"] == true;
     }
@@ -757,6 +760,7 @@ impl State {
         }
         let Some(view) = self.thread_views.get_mut(thread_id) else { return Ok(false) };
         projection::merge_work(&mut view.projection, anchor, projection::rows(page, "items"), next);
+        view.revision += 1;
         Ok(next.is_some())
     }
     fn fold(&mut self, route: Route, item: Value) {
@@ -888,6 +892,7 @@ impl State {
                             projection::merge_older(&mut fresh, &kept);
                         }
                         view.projection = fresh;
+                        view.revision += 1;
                     }
                     "synchronized" => view.synchronized = true,
                     "event" => {
@@ -895,6 +900,7 @@ impl State {
                         if seq > view.sequence {
                             projection::apply(&mut view.projection, &item["event"]);
                             view.sequence = seq;
+                            view.revision += 1;
                         }
                     }
                     _ => {}
