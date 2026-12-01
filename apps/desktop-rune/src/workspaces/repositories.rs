@@ -459,7 +459,7 @@ pub fn details(s: &App, t: &T, divided: bool) -> Option<El> {
             .size("xs")
             .icon(&icons::PLUS)
             .disabled(adding.is_some())
-            .on_press(move |s| {
+            .on_press(move |s: &mut App| {
                 s.ui.workspaces.repositories.picker = (!picking).then(|| expected.clone());
                 if !picking {
                     refresh(s, &expected.folder_read());
