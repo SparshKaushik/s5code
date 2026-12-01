@@ -2690,8 +2690,8 @@ pub fn overlays_for(s: &App, cx: &mut Cx<App>, t: &T, side: &str) -> Vec<El> {
 }
 
 /// Composer chords pressed inside side chat `side`'s pane (useChatShortcuts' embedded composer).
-pub fn side_shortcut(s: &mut App, side: &str, e: &KeyEvent) -> bool {
-    acting(s, Some(side.to_owned()), |s| shortcut(s, e))
+pub fn side_shortcut(s: &mut App, side: &str, e: &KeyEvent, repeat: bool) -> bool {
+    acting(s, Some(side.to_owned()), |s| dictation::on_key(s, e, repeat) || shortcut(s, e))
 }
 
 fn overlay_layers(s: &App, cx: &mut Cx<App>, t: &T) -> Vec<El> {

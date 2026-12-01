@@ -23,6 +23,7 @@ pub const INFERENCE_TIMEOUT: u64 = 30 * 60;
 #[derive(Default)]
 pub struct Ui {
     env: Option<String>,
+    connected: bool,
     pending: Vec<(String, u64, Query)>,
     models: Value,
     cloud_keys: Value,
@@ -102,16 +103,28 @@ fn scan(s: &mut App) {
 pub fn poll(s: &mut App) -> bool {
     let open = matches!(&s.route, Route::Settings(page) if page == "voice");
     let changed_scope = open && s.ui.settings.voice.env.as_ref() != Some(&permissions::target(s));
+    let connected = open && env::connected(s, &permissions::target(s));
+    let refresh_connected = connected && !s.ui.settings.voice.connected;
+    s.ui.settings.voice.connected = connected;
     if changed_scope {
         let target = permissions::target(s);
         let voice = &mut s.ui.settings.voice;
         let pending = std::mem::take(&mut voice.pending);
         *voice = Ui {
             env: Some(target),
+            connected,
             pending,
             ..Ui::default()
         };
+        let active_model = super::value(s, "speechModelId");
+        s.ui.settings
+            .form
+            .insert("form.voiceModel".into(), active_model);
         scan(s);
+        if connected {
+            refresh(s);
+        }
+    } else if refresh_connected {
         refresh(s);
     } else if !open {
         s.ui.settings.voice.env = None;
@@ -186,7 +199,7 @@ fn failure(cause: &Value) -> String {
 }
 
 pub fn update_model_setting(s: &mut App, key: &str, value: Value) {
-    if !permissions::can(s, "settings:write") || s.ui.settings.project.is_some() {
+    if permissions::row_lock(s, key).is_some() || s.ui.settings.project.is_some() {
         return;
     }
     let (path, field) = if key == "speechAcceleration" {
@@ -198,7 +211,7 @@ pub fn update_model_setting(s: &mut App, key: &str, value: Value) {
 }
 
 fn model_action(s: &mut App, action: &str, model: &str, query: Query) {
-    if !permissions::can(s, "settings:write") || s.ui.settings.project.is_some() {
+    if permissions::row_lock(s, "speechModelId").is_some() || s.ui.settings.project.is_some() {
         return;
     }
     s.ui.settings.voice.error = None;
@@ -294,7 +307,9 @@ fn microphone_options(s: &App) -> Vec<(Value, String)> {
 
 fn key_controls(s: &App, t: &T) -> El {
     let mut body = col().w_full().gap(8.0).pt(8.0).pb(8.0);
-    if !permissions::can(s, "settings:write") || s.ui.settings.project.is_some() {
+    if permissions::row_lock(s, "cloudSpeechCredentials").is_some()
+        || s.ui.settings.project.is_some()
+    {
         return body;
     }
     for (provider, label) in PROVIDERS {
@@ -350,7 +365,9 @@ fn key_controls(s: &App, t: &T) -> El {
 }
 
 fn set_key(s: &mut App, provider: &str, remove: bool) {
-    if !permissions::can(s, "settings:write") || s.ui.settings.project.is_some() {
+    if permissions::row_lock(s, "cloudSpeechCredentials").is_some()
+        || s.ui.settings.project.is_some()
+    {
         return;
     }
     let credential = if remove {
@@ -445,7 +462,7 @@ pub fn control(s: &App, t: &T, kind: &str, key: &str) -> (El, Option<El>) {
                     );
             } else if let Some(model) = chosen
                 && let Some(id) = model["id"].as_str()
-                && permissions::can(s, "settings:write")
+                && permissions::row_lock(s, "speechModelId").is_none()
                 && s.ui.settings.project.is_none()
             {
                 let id = id.to_owned();

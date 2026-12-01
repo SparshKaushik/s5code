@@ -85,6 +85,12 @@
       "title": "Advanced",
       "rows": [
         {
+          "key": "speechStreaming",
+          "title": "Streaming transcription",
+          "description": "Transcribe while recording when the environment’s speech model supports streaming.",
+          "kind": "switch"
+        },
+        {
           "key": "speechAcceleration",
           "title": "Hardware acceleration",
           "description": "Choose how this environment runs its speech model.",

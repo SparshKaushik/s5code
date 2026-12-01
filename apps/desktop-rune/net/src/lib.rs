@@ -72,6 +72,8 @@ mod projection;
 pub use pairing::{fetch_descriptor, resolve_pairing};
 pub use url;
 mod transport;
+mod voice;
+pub use voice::VoiceStream;
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -403,6 +405,12 @@ impl Net {
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> u64 {
         self.http_operation("POST", path, query, seconds, HttpPayload::Pcm(bytes), Some(cancelled))
+    }
+
+    pub fn voice_cleanup(
+        &mut self, payload: Value, cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> u64 {
+        self.http_operation("POST", "/api/voice/post-process", &[], 30 * 60, HttpPayload::Json(payload), Some(cancelled))
     }
 
     fn http_operation(

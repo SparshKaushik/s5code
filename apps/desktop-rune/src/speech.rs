@@ -12,9 +12,14 @@ pub const MIC: rune::Icon = rune::Icon {
     body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></g>"#,
 };
 
+pub enum Recording {
+    Request(Arc<[u8]>),
+    Apple(Arc<[f32]>),
+}
+
 pub enum Event {
     Started,
-    Finished(Result<Vec<f32>, String>),
+    Finished(Result<Recording, String>),
 }
 
 pub struct Capture {
@@ -23,7 +28,12 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(order: Value, wake: Option<rune::Waker>) -> Self {
+    pub fn start(
+        order: Value,
+        options: Option<Value>,
+        stream: Option<s5_net::VoiceStream>,
+        wake: Option<rune::Waker>,
+    ) -> Self {
         let (stop, commands) = mpsc::channel();
         let (report, events) = mpsc::channel();
         std::thread::spawn(move || {
@@ -33,7 +43,13 @@ impl Capture {
                     wake();
                 }
             };
-            let result = record(&order, &commands, || report(Event::Started));
+            let result =
+                record(&order, &commands, stream, || report(Event::Started)).and_then(|samples| {
+                    match options {
+                        Some(options) => payload(&samples, &options).map(Recording::Request),
+                        None => Ok(Recording::Apple(samples.into())),
+                    }
+                });
             report(Event::Finished(result));
         });
         Self { stop, events }
@@ -77,8 +93,26 @@ pub fn microphones() -> Vec<Value> {
 fn record(
     order: &Value,
     stop: &mpsc::Receiver<()>,
+    streaming: Option<s5_net::VoiceStream>,
     started: impl FnOnce(),
 ) -> Result<Vec<f32>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (answer, permission) = mpsc::channel();
+        rune::Recorder::request_permission(move |result| {
+            let _ = answer.send(result);
+        });
+        loop {
+            if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                return Err("No audio was recorded.".into());
+            }
+            match permission.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(rune::MicPermission::Granted) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                _ => return Err("Allow microphone access for S5 Code in System Settings.".into()),
+            }
+        }
+    }
     let host = cpal::default_host();
     let devices = input_devices(&host);
     let device = order
@@ -140,13 +174,25 @@ fn record(
     }
     stream.play().map_err(|e| e.to_string())?;
     started();
-    while let Err(mpsc::RecvTimeoutError::Timeout) =
-        stop.recv_timeout(std::time::Duration::from_millis(100))
-    {
+    let mut sent = 0;
+    let drain = |samples: &[f32], sent: &mut usize| {
+        if let Some(stream) = &streaming {
+            stream.feed(&samples[*sent..]);
+            *sent = samples.len();
+        }
+    };
+    loop {
+        let stopping = match stop.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(()) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Dictation cancelled.".into()),
+        };
         if let Ok(error) = errors.try_recv() {
             return Err(error);
         }
-        if buffer.lock().unwrap().samples.len() == MAX_SAMPLES {
+        let buffer = buffer.lock().unwrap();
+        drain(&buffer.samples, &mut sent);
+        if stopping || buffer.samples.len() == MAX_SAMPLES {
             break;
         }
     }
@@ -155,6 +201,10 @@ fn record(
         return Err(error);
     }
     let samples = std::mem::take(&mut buffer.lock().unwrap().samples);
+    drain(&samples, &mut sent);
+    if let Some(stream) = streaming {
+        stream.finish();
+    }
     if samples.is_empty() {
         Err("No audio was recorded.".into())
     } else {

@@ -29,6 +29,7 @@ struct Session {
     key: String,
     draft_env: String,
     side: Option<String>,
+    route: Route,
     destination: Value,
     cleanup: Option<String>,
     options: Value,
@@ -37,17 +38,15 @@ struct Session {
     send: Option<(bool, bool)>,
     cancelled: Arc<AtomicBool>,
     phase: Phase,
-    audio: Option<Audio>,
-}
-
-enum Audio {
-    Pcm(Arc<[u8]>),
-    Apple(Vec<f32>),
+    streaming: Option<(String, u64)>,
+    audio: Option<speech::Recording>,
 }
 
 enum Phase {
+    Prepare(String, u64),
     Capture(speech::Capture, bool),
     Inference(String, u64),
+    Streaming(String, u64),
     Apple(mpsc::Receiver<Result<String, String>>),
     Cleanup(String, u64, String),
     Error(String),
@@ -61,7 +60,7 @@ struct Press {
 }
 
 fn can_start(s: &App) -> bool {
-    matches!(super::route(s), Route::Home { .. } | Route::Thread(_))
+    matches!(s.route, Route::Home { .. } | Route::Thread(_))
         && !super::project_required(s)
         && !asking(s)
         && editing_run(s).is_none()
@@ -163,12 +162,30 @@ fn start(s: &mut App) -> bool {
         options["speechCorrectionWord"] = cue.clone();
         cleanup_options["speechCorrectionWord"] = cue;
     }
-    let order = settings::value(s, "voiceMicrophones");
-    let capture = speech::Capture::start(order, s.ui.panel.waker.clone());
+    let phase = if destination["kind"] == "device" {
+        capture(s, &destination, &options, None)
+    } else {
+        let Some(key) = destination["environmentId"]
+            .as_str()
+            .and_then(|id| voice::env_key(s, id))
+        else {
+            return false;
+        };
+        let Some(net) = env::net_of(s, &key) else {
+            return false;
+        };
+        let path = if destination["kind"] == "cloud" {
+            "/api/voice/cloud/keys"
+        } else {
+            "/api/voice/status"
+        };
+        Phase::Prepare(key, net.http_request("GET", path, Value::Null))
+    };
     s.ui.chat.composer.dictation.session = Some(Session {
         key: active_key(s),
         draft_env: env_key(s),
         side: drawing(s),
+        route: super::route(s),
         destination,
         cleanup,
         options,
@@ -176,10 +193,25 @@ fn start(s: &mut App) -> bool {
         stopped: false,
         send: None,
         cancelled: Arc::new(AtomicBool::new(false)),
-        phase: Phase::Capture(capture, false),
+        phase,
+        streaming: None,
         audio: None,
     });
     true
+}
+
+fn capture(
+    s: &App,
+    destination: &Value,
+    options: &Value,
+    stream: Option<s5_net::VoiceStream>,
+) -> Phase {
+    let order = settings::value(s, "voiceMicrophones");
+    let options = (destination["kind"] != "device").then(|| options.clone());
+    Phase::Capture(
+        speech::Capture::start(order, options, stream, s.ui.panel.waker.clone()),
+        false,
+    )
 }
 
 fn stop(session: &mut Session) {
@@ -194,10 +226,12 @@ pub fn cancel(s: &mut App) {
     dictation.press = None;
     if let Some(session) = dictation.session.take() {
         session.cancelled.store(true, Ordering::Release);
+        dictation.abandoned.extend(session.streaming);
         match session.phase {
-            Phase::Inference(key, id) | Phase::Cleanup(key, id, _) => {
-                dictation.abandoned.push((key, id))
-            }
+            Phase::Prepare(key, id)
+            | Phase::Inference(key, id)
+            | Phase::Streaming(key, id)
+            | Phase::Cleanup(key, id, _) => dictation.abandoned.push((key, id)),
             _ => {}
         }
     }
@@ -230,7 +264,7 @@ fn transcribe(s: &mut App, session: &mut Session) -> Result<(), String> {
         return Err("The transcription destination is no longer available.".into());
     }
     match session.audio.as_ref().ok_or("No audio was recorded.")? {
-        Audio::Apple(samples) => {
+        speech::Recording::Apple(samples) => {
             let samples = samples.clone();
             let language = session.options["speechLanguage"]
                 .as_str()
@@ -247,7 +281,7 @@ fn transcribe(s: &mut App, session: &mut Session) -> Result<(), String> {
             });
             session.phase = Phase::Apple(rx);
         }
-        Audio::Pcm(bytes) => {
+        speech::Recording::Request(bytes) => {
             let env = session.destination["environmentId"]
                 .as_str()
                 .and_then(|id| voice::env_key(s, id))
@@ -332,12 +366,9 @@ fn cleanup(s: &mut App, session: &mut Session, transcript: &str) -> bool {
     let Some(net) = env::net_of(s, key) else {
         return false;
     };
-    let id = net.voice_request(
-        "POST",
-        "/api/voice/post-process",
-        &[],
-        voice::INFERENCE_TIMEOUT,
+    let id = net.voice_cleanup(
         json!({"transcript":transcript,"draft":context,"options":session.cleanup_options}),
+        session.cancelled.clone(),
     );
     session.phase = Phase::Cleanup(key.clone(), id, transcript.to_owned());
     true
@@ -356,6 +387,60 @@ fn cleanup_context(edit: &TextEdit) -> Value {
     let before = &edit.text[left..start];
     let offset = before.encode_utf16().count();
     json!({"text":format!("{before}{middle}{right}"),"selection":{"start":offset,"end":offset + middle.encode_utf16().count()}})
+}
+
+fn skip_cleanup(s: &mut App) {
+    let dictation = &mut s.ui.chat.composer.dictation;
+    let Some(mut session) = dictation.session.take() else {
+        return;
+    };
+    match std::mem::replace(&mut session.phase, Phase::Error(String::new())) {
+        Phase::Cleanup(key, id, raw) => {
+            session.cancelled.store(true, Ordering::Release);
+            dictation.abandoned.push((key, id));
+            finish(s, session, &raw);
+        }
+        phase => {
+            session.phase = phase;
+            dictation.session = Some(session);
+        }
+    }
+}
+
+fn open_stream(s: &mut App, session: &mut Session, status: &Value) -> Option<s5_net::VoiceStream> {
+    let streaming = if status["supportsStreaming"] == true {
+        s.client_settings.flag("speechStreaming")
+    } else {
+        status["supportsBufferedStreaming"] == true
+    };
+    if session.destination["kind"] != "environment" || !streaming {
+        return None;
+    }
+    let key = voice::env_key(s, session.destination["environmentId"].as_str()?)?;
+    let (id, stream) =
+        env::net_of(s, &key)?.voice_stream(session.options.clone(), session.cancelled.clone());
+    session.streaming = Some((key, id));
+    Some(stream)
+}
+
+fn ready(destination: &Value, status: &Value) -> Result<(), String> {
+    if let Some(provider) = destination["provider"].as_str() {
+        return if status[provider] == true {
+            Ok(())
+        } else {
+            Err("Add the provider’s API key in Settings → Voice.".into())
+        };
+    }
+    if status["supported"] != true {
+        return Err(status["reason"]
+            .as_str()
+            .unwrap_or("Speech is unavailable on this environment.")
+            .into());
+    }
+    if status["state"] == "missing-model" {
+        return Err("Install a transcription model in Settings → Voice.".into());
+    }
+    Ok(())
 }
 
 fn response(reply: s5_net::Reply) -> Result<String, String> {
@@ -385,8 +470,39 @@ pub fn poll(s: &mut App) -> bool {
         cancel(s);
         return true;
     }
+    if let Phase::Cleanup(key, _, _) = &session.phase
+        && Some(key.as_str()) != voice::cleanup_environment(s).as_deref()
+    {
+        s.ui.chat.composer.dictation.session = Some(session);
+        skip_cleanup(s);
+        return true;
+    }
     let mut changed = false;
     let result = match &mut session.phase {
+        Phase::Prepare(key, id) => {
+            let reply = voice::take_reply(s, key, *id).or_else(|| {
+                (!env::connected(s, key))
+                    .then(|| Err(json!({"message":"The transcription environment disconnected."})))
+            });
+            reply.and_then(|reply| {
+                changed = true;
+                let result = match reply {
+                    Err(cause) => Err(crate::shell::palette::error_message(
+                        &cause,
+                        "Could not open voice input.",
+                    )),
+                    Ok(value) => ready(&session.destination, &value).map(|()| value),
+                };
+                match result {
+                    Ok(status) => {
+                        let stream = open_stream(s, &mut session, &status);
+                        session.phase = capture(s, &session.destination, &session.options, stream);
+                        None
+                    }
+                    Err(error) => Some(Err(error)),
+                }
+            })
+        }
         Phase::Capture(capture, recording) => {
             let mut samples = None;
             while let Ok(event) = capture.events.try_recv() {
@@ -402,14 +518,22 @@ pub fn poll(s: &mut App) -> bool {
                 }
             }
             samples.and_then(|result| {
-                let result = result.and_then(|samples| {
-                    session.audio = Some(if session.destination["kind"] == "device" {
-                        Audio::Apple(samples)
+                let result = result.and_then(|recording| {
+                    session.audio = Some(recording);
+                    if let Some((key, id)) = session.streaming.take() {
+                        session.phase = Phase::Streaming(key, id);
+                        Ok(())
                     } else {
-                        Audio::Pcm(speech::payload(&samples, &session.options)?)
-                    });
-                    transcribe(s, &mut session)
+                        transcribe(s, &mut session)
+                    }
                 });
+                if result.is_err() {
+                    s.ui.chat
+                        .composer
+                        .dictation
+                        .abandoned
+                        .extend(session.streaming.take());
+                }
                 result.err().map(Err)
             })
         }
@@ -418,6 +542,20 @@ pub fn poll(s: &mut App) -> bool {
                 .is_none()
                 .then(|| Err("The transcription environment disconnected.".into()))
         }),
+        Phase::Streaming(key, id) => {
+            let reply = voice::take_reply(s, key, *id).map(response).or_else(|| {
+                env::source(s, key)
+                    .is_none()
+                    .then(|| Err("The transcription environment disconnected.".into()))
+            });
+            reply.and_then(|result| {
+                changed = true;
+                match result {
+                    Ok(text) if !text.trim().is_empty() => Some(Ok(text)),
+                    _ => transcribe(s, &mut session).err().map(Err),
+                }
+            })
+        }
         Phase::Apple(rx) => rx.try_recv().ok(),
         Phase::Cleanup(key, id, raw) => {
             let result = voice::take_reply(s, key, *id).map(response).or_else(|| {
@@ -471,7 +609,7 @@ fn toggle(s: &mut App) -> bool {
         return start(s);
     };
     match session.phase {
-        Phase::Capture(_, _) => stop(&mut session),
+        Phase::Prepare(..) | Phase::Capture(..) => stop(&mut session),
         Phase::Error(_) if matches_target(s, &session) && session.audio.is_some() => {
             if let Err(error) = transcribe(s, &mut session) {
                 session.phase = Phase::Error(error);
@@ -498,7 +636,14 @@ pub fn on_key(s: &mut App, e: &KeyEvent, repeat: bool) -> bool {
     if repeat || s.ui.chat.composer.dictation.press.is_some() {
         return true;
     }
-    let was_idle = s.ui.chat.composer.dictation.session.is_none();
+    let was_idle = s
+        .ui
+        .chat
+        .composer
+        .dictation
+        .session
+        .as_ref()
+        .is_none_or(|session| matches!(session.phase, Phase::Error(_)) && session.audio.is_none());
     if !toggle(s) {
         return false;
     }
@@ -629,10 +774,11 @@ fn recording_button(s: &App, t: &T) -> El {
 
 fn status(session: &Session) -> &str {
     match &session.phase {
+        Phase::Prepare(..) => "Preparing voice input…",
         Phase::Capture(_, _) if session.stopped => "Stopping recording…",
         Phase::Capture(_, false) => "Opening microphone…",
         Phase::Capture(_, true) => "Recording",
-        Phase::Inference(..) | Phase::Apple(_) => "Transcribing…",
+        Phase::Inference(..) | Phase::Streaming(..) | Phase::Apple(_) => "Transcribing…",
         Phase::Cleanup(..) => "Cleaning up transcript…",
         Phase::Error(error) => error,
     }
@@ -647,7 +793,7 @@ pub fn indicator(s: &App, t: &T) -> Option<El> {
         .session
         .as_ref()
         .filter(|session| matches_target(s, session))?;
-    Some(indicator_row(t, status(session)))
+    Some(session_indicator(t, session))
 }
 
 fn indicator_row(t: &T, label: &str) -> El {
@@ -668,12 +814,40 @@ fn indicator_row(t: &T, label: &str) -> El {
         .child(crate::settings::controls::button("Cancel", t).on_press(cancel))
 }
 
+fn session_indicator(t: &T, session: &Session) -> El {
+    let line = indicator_row(t, status(session));
+    if matches!(session.phase, Phase::Cleanup(..)) {
+        return line
+            .child(crate::settings::controls::button("Skip cleanup", t).on_press(skip_cleanup));
+    }
+    line
+}
+
 pub fn global(s: &App, t: &T) -> Option<El> {
     let session = s.ui.chat.composer.dictation.session.as_ref()?;
-    let visible = matches!(s.frame_route(), Route::Thread(_) | Route::Home { .. })
+    let visible = matches!(s.route, Route::Thread(_) | Route::Home { .. })
         && (session.side.is_none() || crate::chat::side::open_beside(s) == session.side.as_deref())
         && super::within(s, session.side.clone(), || matches_target(s, session));
-    (!visible).then(|| {
+    if visible {
+        return None;
+    }
+    let route = session.route.clone();
+    let draft_env = session.draft_env.clone();
+    let mut actions = row().px(16.0).pt(8.0).center_y().gap(8.0).child(
+        crate::settings::controls::button("Return to draft", t).on_press(move |s: &mut App| {
+            s.navigate_in(route.clone(), Some(&draft_env));
+        }),
+    );
+    if matches!(session.phase, Phase::Capture(_, true)) && !session.stopped {
+        actions = actions.child(
+            crate::settings::controls::button("Stop dictation", t).on_press(|s: &mut App| {
+                if let Some(session) = &mut s.ui.chat.composer.dictation.session {
+                    stop(session);
+                }
+            }),
+        );
+    }
+    Some(
         col()
             .w(330.0)
             .pin(None, Some(16.0), None, Some(16.0))
@@ -681,8 +855,9 @@ pub fn global(s: &App, t: &T) -> Option<El> {
             .radius(12.0)
             .border(1.0, t.c.border)
             .fill(t.c.background)
-            .child(indicator_row(t, status(session)))
-    })
+            .child(session_indicator(t, session))
+            .child(actions),
+    )
 }
 
 pub fn scene(s: &mut App) {
@@ -702,6 +877,51 @@ mod tests {
         assert!(!ends_on_release(&json!("toggle"), elapsed(500)));
         assert!(released_key(&Key::Command('d'), &Key::Text("D".into())));
         assert!(!released_key(&Key::Command('d'), &Key::Text("e".into())));
+    }
+
+    #[test]
+    fn rejects_unready_destinations_before_opening_the_microphone() {
+        let environment = json!({"kind":"environment"});
+        assert!(
+            ready(
+                &environment,
+                &json!({"supported":true,"state":"missing-model"})
+            )
+            .is_err()
+        );
+        assert!(ready(&environment, &json!({"supported":true,"state":"ready"})).is_ok());
+        let cloud = json!({"kind":"cloud","provider":"openai"});
+        assert!(ready(&cloud, &json!({"openai":false,"xai":true})).is_err());
+        assert!(ready(&cloud, &json!({"openai":true})).is_ok());
+    }
+
+    #[test]
+    fn transcript_returns_to_the_original_draft_after_navigation() {
+        let mut app = App::new();
+        app.route = Route::Thread("other-thread".into());
+        super::super::set_text(&mut app, "Other prompt");
+        let target = Session {
+            key: "original-thread".into(),
+            draft_env: env_key(&app),
+            side: None,
+            route: Route::Thread("original-thread".into()),
+            destination: Value::Null,
+            cleanup: None,
+            options: Value::Null,
+            cleanup_options: Value::Null,
+            stopped: true,
+            send: Some((false, false)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            phase: Phase::Error(String::new()),
+            streaming: None,
+            audio: None,
+        };
+        finish(&mut app, target, "Draft transcript");
+        assert_eq!(
+            app.ui.chat.composer.drafts["original-thread"].edit.text,
+            "Draft transcript"
+        );
+        assert_eq!(super::super::draft(&app).unwrap().edit.text, "Other prompt");
     }
 
     #[test]
