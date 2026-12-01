@@ -1075,12 +1075,17 @@ mod tests {
     }
 
     fn settings(page: &str) -> AppRoute {
-        AppRoute::Settings { page: page.into(), project: None, machine: None, instance: None, anchor: None }
+        scoped(page, None, None, None, None)
+    }
+
+    fn scoped(page: &str, project: Option<&str>, machine: Option<&str>, instance: Option<&str>, anchor: Option<&str>) -> AppRoute {
+        let own = |v: Option<&str>| v.map(str::to_owned);
+        AppRoute::Settings { page: page.into(), project: own(project), machine: own(machine), instance: own(instance), anchor: own(anchor) }
     }
 
     #[test]
     fn sign_in_return_links_resume_in_settings() {
-        let providers = AppRoute::Settings { instance: Some("work".into()), ..settings("providers") };
+        let providers = scoped("providers", None, None, Some("work"), None);
         assert_eq!(resume_route("s5code://app/settings/providers?instanceId=work"), Some(providers));
         assert_eq!(resume_route("s5code://app/settings"), Some(settings("general")));
         assert_eq!(resume_route("s5code://app/welcome#agents:env-1"), Some(AppRoute::Home));
@@ -1093,11 +1098,11 @@ mod tests {
     #[test]
     fn settings_links_keep_their_scope_and_anchor_and_projects_links_scope_settings() {
         let scoped = resume_route("s5code://app/settings/worktrees?project=p1&machine=box&secret=1#storage-worktrees");
-        let expected = AppRoute::Settings { project: Some("p1".into()), machine: Some("box".into()), anchor: Some("Worktree cleanup".into()), ..settings("worktrees") };
+        let expected = scoped("worktrees", Some("p1"), Some("box"), None, Some("Worktree cleanup"));
         assert_eq!(scoped, Some(expected));
-        assert_eq!(resume_route("s5code://app/settings/general#storage-worktrees"), Some(settings("general")), "FAILED: an anchor on another page is dropped");
+        assert_eq!(resume_route("s5code://app/settings/general#storage-worktrees"), Some(settings("general")), "an anchor on another page is dropped");
         assert_eq!(resume_route("s5code://app/settings/general#nope"), Some(settings("general")));
-        let project = AppRoute::Settings { project: Some("github.com/acme/api".into()), ..settings("projects") };
+        let project = scoped("projects", Some("github.com/acme/api"), None, None, None);
         assert_eq!(resume_route("s5code://app/projects/github.com%2Facme%2Fapi"), Some(project));
         for other in ["s5code://app/projects/", "s5code://app/projects/a/b", "s5code://other/projects/a", "https://app.t3.codes/projects/a"] {
             assert_eq!(resume_route(other), None, "{other}");
