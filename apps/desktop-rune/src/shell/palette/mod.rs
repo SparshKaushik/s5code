@@ -75,6 +75,8 @@ enum Action {
     Triage,
     NewWithoutProject,
     Find,
+    /// "Find on page in browser": the panel's browser opens its find bar.
+    FindInBrowser,
     CopyThread,
     CopyPromptLink(String),
     ShareWithGuest(String),
@@ -1668,6 +1670,7 @@ fn execute(s: &mut App, action: Action, tx: &mut Tx) {
         Action::Triage => actions::triage(s),
         Action::NewWithoutProject => actions::new_without_project(s),
         Action::Find => actions::find(s),
+        Action::FindInBrowser => crate::panel::preview::open_find(s),
         Action::ContentSearch => crate::search::open(s),
         Action::CheckForUpdates => crate::desktop::check_for_updates(s),
         Action::CopyThread => {

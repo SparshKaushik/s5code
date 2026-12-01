@@ -114,6 +114,12 @@ pub fn thread_items(s: &App) -> Vec<Item> {
         v.fields = keywords(&["find", "search", "messages", "plans"]);
         out.push(v);
     }
+    if current.is_some() && crate::panel::preview::browser_shown(s) {
+        let mut v = item("Find on page in browser", "Actions", &icons::TEXT_SEARCH, "", Action::FindInBrowser);
+        v.shortcut = shortcut_label(s, "preview.find");
+        v.fields = keywords(&["find", "search", "browser", "preview", "page"]);
+        out.push(v);
+    }
     out.extend(prompt_link_items(s));
     let Some(thread) = current else { return out };
     let pr = current_pull_request(thread);
