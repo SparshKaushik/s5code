@@ -2673,7 +2673,7 @@ mod tests {
         assert!(matches!(choices[1].trailing, Trailing::Picked), "FAILED: an opted-out thread checks Never");
         assert!(matches!(choices[0].action, Action::Thread(crate::shell::sidebar::ThreadOp::SetAutoSettle(true), _)));
 
-        set_query(&mut s, "never");
+        // Submenu parents as the unfiltered root lists them, as the web builds nested search.
         assert!(suggestions(&s, &items_on(&s, ""), "never").iter().any(|v| v.title == "Auto-settle behavior: Never"), "FAILED: root search lists submenu rows");
     }
 
