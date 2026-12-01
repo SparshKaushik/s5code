@@ -656,9 +656,9 @@ mod tests {
     #[test]
     fn a_closed_side_chat_opens_again_from_its_parent_with_the_caret() {
         let (mut s, parent) = with_side_chats();
-        assert!(!open_tab(&mut s, &parent), "not a side chat");
-        assert!(!open_tab(&mut s, "side-2"), "another thread's side chat navigates as usual");
-        assert!(open_tab(&mut s, "side-1"));
+        assert!(!open_tab(&mut s, &parent, false), "not a side chat");
+        assert!(!open_tab(&mut s, "side-2", false), "another thread's side chat navigates as usual");
+        assert!(open_tab(&mut s, "side-1", false));
         assert_eq!(open_beside(&s), Some("side-1"));
         assert!(s.ui.chat.composer.drafts["side-1"].edit.focused);
         assert!(!s.ui.chat.composer.drafts[&parent].edit.focused, "one composer holds the caret");
