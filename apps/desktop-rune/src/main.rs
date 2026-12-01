@@ -126,10 +126,11 @@ impl App {
         if route.is_modal() && !self.route.is_modal() {
             self.ui.settings.return_route = Some(self.route.clone());
         }
-        if matches!(route, Route::Home { .. } | Route::Thread(_)) {
+        if matches!(route, Route::Home { .. } | Route::Thread(_) | Route::LinkedThread(_)) {
             self.ui.pages.main_route = Some(route.clone());
         }
         if changed {
+            chat::linked::route_changed(self);
             panel::flush_file(self);
         }
         if let Some(key) = environment {

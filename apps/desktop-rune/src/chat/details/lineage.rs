@@ -803,15 +803,14 @@ fn more(t: &T, key: &'static str, current: &str, hidden: usize) -> Option<El> {
     )
 }
 
-/// The rows a client connected to `environment` opens there: its key, when connected.
 fn remote_key(s: &App, environment: &str) -> Option<String> {
-    let key = if crate::env::local_id(s).as_deref() == Some(environment) { crate::env::LOCAL.to_owned() } else { environment.to_owned() };
+    let key = crate::chat::linked::key(s, environment);
     crate::env::connected(s, &key).then_some(key)
 }
 
-fn open_remote(s: &mut App, key: &str, thread: &str) {
-    crate::env::adopt(s, thread, key);
-    crate::shell::sidebar::open_thread(s, thread);
+fn can_open_remote(s: &App, environment: &str, thread: &str) -> bool {
+    !environment.is_empty() && !thread.is_empty()
+        && (remote_key(s, environment).is_some() || crate::chat::linked::can_read_through(s, crate::chat::linked::via(s)))
 }
 
 /// RemoteSubagentRow: a task delegated to a linked environment, opening there when connected.
@@ -820,8 +819,10 @@ fn remote_row(s: &App, t: &T, agent: &Value) -> El {
     let status = data::s(agent, "status");
     let label = data::s(remote, "label");
     let title = agents::title(Some(data::s(agent, "title")).filter(|t| !t.is_empty()).unwrap_or("Subagent"));
-    let key = remote_key(s, data::s(remote, "environmentId"));
-    let hint = if key.is_some() { format!("Open on {label}") } else { format!("Runs on {label}. Connect to it to open the thread there.") };
+    let environment = data::s(remote, "environmentId");
+    let thread = data::s(remote, "threadId");
+    let can_open = can_open_remote(s, environment, thread);
+    let hint = if can_open { format!("Open on {label}") } else { format!("Runs on {label}. Connect to it to open the thread there.") };
     let driver = crate::chat::composer::provider(s, data::s(agent, "providerInstanceId")).map(|p| data::s(p, "driver"));
     let mut line = control(t, format!("lineage-remote-{}", data::s(agent, "id")), title.clone())
         .w_full()
@@ -829,12 +830,11 @@ fn remote_row(s: &App, t: &T, agent: &Value) -> El {
         .child(mark(t, driver, &icons::BOT, Some(status)))
         .child(title_text(t, &title))
         .child(small(t, format!("on {label} · {}", side::status_label(status)), status == "failed"));
-    match key {
-        Some(key) => {
-            let thread = data::s(remote, "threadId").to_owned();
-            line = line.cursor(Cursor::Pointer).on_press(move |s: &mut App| open_remote(s, &key, &thread));
-        }
-        None => line = line.opacity(0.64),
+    if can_open {
+        let (environment, thread, label) = (environment.to_owned(), thread.to_owned(), label.to_owned());
+        line = line.cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::chat::linked::open_reported(s, &environment, &thread, &label));
+    } else {
+        line = line.opacity(0.64);
     }
     line
 }
@@ -849,19 +849,22 @@ fn delegated_row(s: &App, t: &T, shell: &Value) -> Option<El> {
     // The title it had at delegation, until this client sees the parent itself.
     let seen = s.state().threads.iter().find(|t| data::s(t, "id") == parent).map(|t| data::s(t, "title")).filter(|t| !t.is_empty());
     let title = seen.or_else(|| from.get("title").and_then(Value::as_str)).unwrap_or("Parent agent").to_owned();
-    let hint = match &key {
-        Some(_) => "Open parent agent".to_owned(),
-        None => format!("Delegated from {}. Connect to it to open the parent thread.", label.as_deref().unwrap_or("a linked environment")),
+    let can_open = can_open_remote(s, environment, &parent);
+    let hint = if can_open { "Open parent agent".to_owned() } else {
+        format!("Delegated from {}. Connect to it to open the parent thread.", label.as_deref().unwrap_or("a linked environment"))
     };
     let mut line = control(t, "lineage-delegated-from".into(), title.clone())
         .w_full()
         .help(format!("{title}\n{hint}"))
         .child(mark(t, None, &icons::CORNER_LEFT_UP, None))
         .child(title_text(t, &title))
-        .children(label.map(|l| small(t, format!("on {l}"), false)));
-    match key {
-        Some(key) => line = line.cursor(Cursor::Pointer).on_press(move |s: &mut App| open_remote(s, &key, &parent)),
-        None => line = line.opacity(0.64),
+        .children(label.as_ref().map(|l| small(t, format!("on {l}"), false)));
+    if can_open {
+        let environment = environment.to_owned();
+        let label = label.unwrap_or_default();
+        line = line.cursor(Cursor::Pointer).on_press(move |s: &mut App| crate::chat::linked::open_reported(s, &environment, &parent, &label));
+    } else {
+        line = line.opacity(0.64);
     }
     Some(line)
 }

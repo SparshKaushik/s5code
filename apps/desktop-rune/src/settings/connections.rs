@@ -89,6 +89,7 @@ pub struct Ui {
     link_machine_open: bool,
     /// The pairing code being minted on a machine, and machines where minting failed.
     link_mint: Option<LinkMint>,
+    discarded_mints: Vec<(String, u64)>,
     link_hosts: std::collections::BTreeMap<String, LinkHost>,
     through_failed: Vec<String>,
     mint_failed: Vec<String>,
@@ -162,7 +163,12 @@ pub fn poll(s: &mut App) -> bool {
     };
     let mut changed = false;
     if page != s.ui.settings.connections.page {
-        s.ui.settings.connections = Ui { page: page.clone(), ..Ui::default() };
+        let ui = &mut s.ui.settings.connections;
+        let mut discarded_mints = std::mem::take(&mut ui.discarded_mints);
+        if let Some(mint) = ui.link_mint.take() {
+            discarded_mints.push((mint.via, mint.request));
+        }
+        *ui = Ui { page: page.clone(), discarded_mints, ..Ui::default() };
         if page.as_deref() == Some("connections") {
             s.ui.settings.connections.local_disabled = desktop_settings().get::<bool>(LOCAL_KEY) == Some(false);
         }
@@ -1595,7 +1601,7 @@ fn link_urls(link: &Value) -> Vec<String> {
 
 /// Web `linkThroughRoutes`: another connected environment holds a healthy full-access link.
 fn through_links(s: &App) -> impl Iterator<Item = (&str, &Value)> {
-    s.ui.settings.connections.link_hosts.iter().flat_map(|(via, host)| {
+    s.ui.settings.connections.link_hosts.iter().flat_map(move |(via, host)| {
         let links = match host {
             LinkHost::Ready(result) if linked_host(s, via) => result["links"].as_array(),
             _ => None,
@@ -1643,6 +1649,11 @@ fn close_link(s: &mut App) {
 /// A pairing code minted on another machine, which is then linked with.
 fn poll_machines(s: &mut App) -> bool {
     let mut changed = false;
+    let mut discarded = std::mem::take(&mut s.ui.settings.connections.discarded_mints);
+    discarded.retain(|(via, id)| {
+        take(s, Some(*id)).or_else(|| env::net_of(s, via).and_then(|net| net.take_reply(*id))).is_none() && env::source(s, via).is_some()
+    });
+    s.ui.settings.connections.discarded_mints = discarded;
     if s.ui.settings.connections.linking {
         for key in env::keys(s) {
             if linked_host(s, &key) && !s.ui.settings.connections.link_hosts.contains_key(&key)
@@ -1657,7 +1668,7 @@ fn poll_machines(s: &mut App) -> bool {
         if let LinkHost::Loading(id) = host { Some((key.clone(), *id)) } else { None }
     }).collect();
     for (key, id) in pending {
-        if let Some(result) = take(s, Some(id)) {
+        if let Some(result) = take(s, Some(id)).or_else(|| env::net_of(s, &key).and_then(|net| net.take_reply(id))) {
             if s.ui.settings.connections.linking {
                 s.ui.settings.connections.link_hosts.insert(key, LinkHost::Ready(result.unwrap_or(Value::Null)));
             } else {

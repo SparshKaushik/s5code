@@ -415,15 +415,11 @@ fn parent_divider(app: &App, thread_id: &str, t: &T) -> Option<El> {
         .unwrap_or_default();
     let title = title_of(parent).unwrap_or_else(|| s(from, "title").to_owned());
     let detail = if place.is_empty() { title } else { format!("{title} on {place}") };
-    // Only an environment this client is connected to can open the parent.
-    let action = crate::env::connected(app, &key).then(|| {
-        let (parent, key) = (parent.to_owned(), key.clone());
+    let action = (crate::env::connected(app, &key) || crate::chat::linked::can_read_through(app, crate::chat::linked::via(app))).then(|| {
+        let (parent, env) = (parent.to_owned(), env.to_owned());
         (
             "Open parent thread".to_owned(),
-            Box::new(move |app: &mut App| {
-                crate::env::adopt(app, &parent, &key);
-                crate::shell::sidebar::open_thread(app, &parent);
-            }) as Box<dyn Fn(&mut App)>,
+            Box::new(move |app: &mut App| crate::chat::linked::open_reported(app, &env, &parent, &place)) as Box<dyn Fn(&mut App)>,
         )
     });
     Some(divider(t, Some(&icons::BOT), "Subagent of".into(), muted, Some(divider_detail(detail, muted, false)), action))

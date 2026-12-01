@@ -84,8 +84,7 @@ pub fn open(app: &mut App, via: &str, environment: &str, thread: &str) {
     };
     if let Some(owner) = direct(app, &target) {
         open_direct(app, &owner, thread);
-    } else if offers(app, via)
-        && permissions::can_on(app, via, "orchestration:read")
+    } else if can_read_through(app, via)
         && let Some(net) = env::net_of(app, via)
     {
         let id = net.request("peerLinks.names", json!({}));
@@ -96,6 +95,27 @@ pub fn open(app: &mut App, via: &str, environment: &str, thread: &str) {
     } else {
         open_saved(app, &target);
     }
+}
+
+/// A delegated thread includes its own peer target, even before a names query answers.
+pub fn open_reported(app: &mut App, environment: &str, thread: &str, label: &str) {
+    let via = via(app).to_owned();
+    let target = Target {
+        via,
+        environment: environment.to_owned(),
+        thread: thread.to_owned(),
+    };
+    if let Some(owner) = direct(app, &target) {
+        open_direct(app, &owner, thread);
+    } else if can_read_through(app, &target.via) {
+        read(app, target, (!label.is_empty()).then(|| label.to_owned()));
+    } else {
+        open_saved(app, &target);
+    }
+}
+
+pub fn can_read_through(app: &App, via: &str) -> bool {
+    offers(app, via) && permissions::can_on(app, via, "orchestration:read")
 }
 
 fn open_saved(app: &mut App, target: &Target) {
@@ -155,9 +175,9 @@ fn view_of<'a>(app: &'a App, target: &Target) -> Option<&'a s5_net::LinkedThread
     env::source(app, &target.via)?.net_ref()?.linked_thread(*id)
 }
 
-/// Replaces the frame's peer route when the owner comes online, preserving any route modal.
+/// Replaces the read-only route without adding it to navigation history.
 fn upgrade(app: &mut App) -> bool {
-    let Route::LinkedThread(target) = app.frame_route() else {
+    let Route::LinkedThread(target) = &app.route else {
         return false;
     };
     let Some(owner) = direct(app, target) else {
@@ -165,15 +185,7 @@ fn upgrade(app: &mut App) -> bool {
     };
     let thread = target.thread.clone();
     env::adopt(app, &thread, &owner);
-    let route = Route::Thread(thread.clone());
-    if matches!(app.route, Route::LinkedThread(_)) {
-        app.navigate_in(route, Some(&owner));
-    } else {
-        app.ui.settings.return_route = Some(route);
-        if let Some(net) = env::net_of(app, &owner) {
-            net.watch_thread(&thread);
-        }
-    }
+    app.navigate_in(Route::Thread(thread), Some(&owner));
     true
 }
 
@@ -194,6 +206,12 @@ fn stop(app: &mut App) {
     ui.pairing = false;
     ui.history_failed = false;
     ui.expanded.clear();
+}
+
+pub fn route_changed(app: &mut App) {
+    if let Some((_, _, id)) = app.ui.chat.linked.names.take() {
+        app.ui.chat.linked.abandoned.push(id);
+    }
 }
 
 pub fn poll(app: &mut App) -> bool {
@@ -329,7 +347,8 @@ fn connect(app: &mut App, target: &Target) {
     if app.ui.chat.linked.pair.is_some() || env::pairing(app) {
         return;
     }
-    if permissions::can_on(app, &target.via, "access:write")
+    if can_read_through(app, &target.via)
+        && permissions::can_on(app, &target.via, "access:write")
         && let Some(net) = env::net_of(app, &target.via)
     {
         app.ui.chat.linked.pair = Some(net.request(
@@ -346,6 +365,9 @@ fn poll_pair(app: &mut App, target: &Target) -> bool {
         && let Some(reply) = take(app, &target.via, id)
     {
         app.ui.chat.linked.pair = None;
+        if app.route != Route::LinkedThread(target.clone()) {
+            return true;
+        }
         if let Ok(result) = reply
             && result["environmentId"] == target.environment
         {
@@ -390,14 +412,18 @@ fn message(text_value: impl Into<String>, t: &T) -> El {
 
 pub fn view(app: &App, cx: &mut Cx<App>, t: &T, target: &Target) -> El {
     let view = view_of(app, target);
-    let name = app
-        .ui
-        .chat
-        .linked
-        .label
-        .as_ref()
-        .filter(|(named, _)| named == target)
-        .map_or("a linked environment", |(_, label)| label.as_str());
+    let saved_name = env::label(app, &key(app, &target.environment));
+    let name = if saved_name.is_empty() {
+        app.ui
+            .chat
+            .linked
+            .label
+            .as_ref()
+            .filter(|(named, _)| named == target)
+            .map_or("a linked environment", |(_, name)| name.as_str())
+    } else {
+        &saved_name
+    };
     let title = view
         .and_then(|v| v.thread.projection["thread"]["title"].as_str())
         .unwrap_or("Linked thread");
@@ -578,7 +604,7 @@ fn timeline_row(
                         .child(markdown::user(
                             app,
                             data::s(item, "text"),
-                            data::s(item, "id"),
+                            &markdown_key(target, item),
                             t,
                             None,
                         )),
@@ -592,7 +618,7 @@ fn timeline_row(
             } else {
                 said
             };
-            return Some(markdown::view(app, words, data::s(item, "id"), t));
+            return Some(markdown::view(app, words, &markdown_key(target, item), t));
         }
         Row::Item(item) => return Some(item_view(app, target, item, projection, t)),
         Row::Working { label, .. } => return Some(message(label, t)),
@@ -644,7 +670,7 @@ fn timeline_row(
 fn item_view(app: &App, target: &Target, item: &Value, projection: &Value, t: &T) -> El {
     let id = data::s(item, "id");
     if data::s(item, "type") == "assistant_message" {
-        return markdown::view(app, data::s(item, "text"), id, t);
+        return markdown::view(app, data::s(item, "text"), &markdown_key(target, item), t);
     }
     let projected = rows::array(projection, "visibleTurnItems")
         .iter()
@@ -692,6 +718,15 @@ fn item_view(app: &App, target: &Target, item: &Value, projection: &Value, t: &T
             .pl(12.0)
             .child(message(body, t).selectable(true))
     }))
+}
+
+fn markdown_key(target: &Target, item: &Value) -> String {
+    format!(
+        "peer:{}:{}:{}",
+        target.environment,
+        target.thread,
+        data::s(item, "id")
+    )
 }
 
 fn item_text(item: &Value) -> String {
@@ -743,6 +778,49 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[("linked-thread", |app| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scoped_link_uses_names_then_releases_its_peer_subscription_on_back() {
+        let mut app = App::new();
+        let (mut net, sent) = s5_net::Net::in_memory_sent("http://via.test");
+        net.state_mut().config = Some(json!({
+            "environment": {"environmentId":"via", "capabilities":{"peerLinks":true}},
+            "settings": {"linkedEnvironmentsEnabled":true}
+        }));
+        app.src = data::Source::Live(net);
+        permissions::set_session(
+            &mut app,
+            env::LOCAL,
+            json!({
+                "authenticated":true, "permissions":["orchestration:read"]
+            }),
+        );
+        let initial = app.route.clone();
+        open(&mut app, env::LOCAL, "peer", "thread");
+        let net = app.src.net().unwrap();
+        let (id, method, _) = sent.requests().into_iter().last().unwrap();
+        assert_eq!(method, "peerLinks.names");
+        net.put_reply(
+            id,
+            Ok(json!({"links":[{"environmentId":"peer","label":"Studio"}]})),
+        );
+        assert!(poll(&mut app));
+        assert_eq!(
+            app.route,
+            Route::LinkedThread(Target {
+                via: env::LOCAL.into(),
+                environment: "peer".into(),
+                thread: "thread".into()
+            })
+        );
+        let (_, watch) = app.ui.chat.linked.live.as_ref().unwrap();
+        let watch = *watch;
+        assert!(app.src.net_ref().unwrap().linked_thread(watch).is_some());
+        crate::shell::sidebar::go_back(&mut app);
+        assert!(poll(&mut app));
+        assert_eq!(app.route, initial);
+        assert!(app.src.net_ref().unwrap().linked_thread(watch).is_none());
+    }
 
     #[test]
     fn a_linked_route_upgrades_to_the_owner_even_without_a_shell_row() {

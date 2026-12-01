@@ -839,6 +839,31 @@ impl LinkedThreadView {
     }
 }
 
+#[cfg(test)]
+mod linked_thread_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_from_a_previous_peer_snapshot_cannot_replace_current_history() {
+        let mut view = LinkedThreadView::default();
+        let snapshot = |sequence| json!({
+            "kind":"snapshot", "snapshotSequence":sequence, "historyCursor":"cursor",
+            "hasMoreHistory":true, "projection":{"thread":{"id":"thread"},"visibleTurnItems":[]}
+        });
+        view.fold(snapshot(5));
+        let previous = view.window;
+        view.fold(snapshot(8));
+        let page = |sequence, next: &str| json!({
+            "snapshotSequence":sequence,"items":[],"hasMoreHistory":true,"nextCursor":next
+        });
+        assert_eq!(view.merge_history(previous, "cursor", &page(5, "older")), None);
+        assert_eq!(view.merge_history(view.window, "cursor", &page(5, "older")), Some(false));
+        assert_eq!(view.merge_history(view.window, "cursor", &page(8, "cursor")), Some(false));
+        assert_eq!(view.merge_history(view.window, "cursor", &page(8, "older")), Some(true));
+        assert_eq!(view.thread.history_cursor.as_deref(), Some("older"));
+    }
+}
+
 impl State {
     /// Prepends an `OrchestrationV2ThreadHistoryPage` fetched with `cursor`. A page for a cursor the
     /// view has moved past (a newer snapshot or page) is dropped.

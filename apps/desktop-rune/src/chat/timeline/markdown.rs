@@ -422,7 +422,7 @@ fn render(cx: &Cx, source: &str, scope: &str) -> El {
                 let body = open.then(|| render(cx, &body, &format!("{scope}d{nested}.")));
                 disclosure(&summary, key, open, body, t)
             }
-            Part::Template(template) => template_card(&template, t),
+            Part::Template(template) => template_card(&template, !matches!(app.frame_route(), crate::Route::LinkedThread(_)), t),
         };
         out = out.child(block);
     }
@@ -663,7 +663,7 @@ fn disclosure(summary: &str, key: String, open: bool, body: Option<El>, t: &T) -
 }
 
 /// CodexArtifactTemplateCard: the template's kind icon, name and kind, and "Use template".
-fn template_card(template: &Template, t: &T) -> El {
+fn template_card(template: &Template, usable: bool, t: &T) -> El {
     let badge = el()
         .pin(None, None, Some(-4.0), Some(-4.0))
         .size(16.0, 16.0)
@@ -707,7 +707,7 @@ fn template_card(template: &Template, t: &T) -> El {
                         .child(text(template.kind_label()).font(theme::TEXT_XS).color(t.c.muted_foreground)),
                 ),
         )
-        .child(crate::kit::Button::new("Use template").variant("outline").size("sm").build(t).on_press(move |app: &mut App| use_template(app, &chosen)))
+        .children(usable.then(|| crate::kit::Button::new("Use template").variant("outline").size("sm").build(t).on_press(move |app: &mut App| use_template(app, &chosen))))
 }
 
 /// `insertArtifactTemplate`: the template's prompt at the end of the draft, unless it already
