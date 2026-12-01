@@ -1395,6 +1395,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     .absolute(0.0, 0.0)
 }
 
+pub(crate) use connections::add_linked_environment;
+
 pub fn close(s: &mut App) {
     s.ui.settings.results.remove("/api/auth/pairing-token");
     s.ui.settings.auth_fields.clear();
@@ -1455,6 +1457,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-connections-link", |s| {
         scene(s, "connections");
         connections::scene(s, "link");
+    }),
+    ("settings-connections-link-through", |s| {
+        scene(s, "connections");
+        connections::scene(s, "link-through");
     }),
     ("settings-devices-simlock", |s| {
         scene(s, "devices");

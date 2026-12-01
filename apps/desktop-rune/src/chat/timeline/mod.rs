@@ -12,7 +12,7 @@ pub mod question;
 pub mod queue;
 pub(crate) mod subagent;
 pub mod requests;
-mod rows;
+pub(super) mod rows;
 mod scenes;
 mod secret;
 pub mod banners;

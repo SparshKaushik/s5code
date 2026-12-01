@@ -32,6 +32,15 @@ pub struct ThreadView {
     pub has_more_history: bool,
 }
 
+/// A thread read through a peer link, kept apart from the owner's direct projection.
+#[derive(Default)]
+pub struct LinkedThreadView {
+    pub thread: ThreadView,
+    pub error: Option<Value>,
+    pub window: u64,
+    snapshot_sequence: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct State {
     pub conn: Conn,
@@ -93,6 +102,7 @@ pub struct Net {
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Threads followed only through [`Net::keep_thread`]; any [`Net::watch_thread`] adopts one.
     kept_only: HashSet<String>,
+    linked_threads: HashMap<u64, (Route, LinkedThreadView)>,
     /// Requests awaiting their reply: method and when it was sent (unix ms).
     awaiting: HashMap<u64, (String, i64)>,
 }
@@ -165,6 +175,7 @@ impl Net {
             incoming_tx,
             wake,
             kept_only: HashSet::new(),
+            linked_threads: HashMap::new(),
             awaiting: HashMap::new(),
         }
     }
@@ -186,6 +197,7 @@ impl Net {
             incoming_tx,
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
+            linked_threads: HashMap::new(),
             awaiting: HashMap::new(),
         }
     }
@@ -209,6 +221,7 @@ impl Net {
             incoming_tx,
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
+            linked_threads: HashMap::new(),
             awaiting: HashMap::new(),
         }
     }
@@ -235,6 +248,10 @@ impl Net {
                 Incoming::Connection(conn) => {
                     if conn != Conn::Open {
                         self.state.shell_ready = false;
+                        for (_, view) in self.linked_threads.values_mut() {
+                            view.thread.synchronized = false;
+                            view.window += 1;
+                        }
                         for v in self.state.thread_views.values_mut() {
                             v.synchronized = false;
                         }
@@ -264,6 +281,10 @@ impl Net {
                             fold_access(snapshot, item);
                         } else {
                             self.resources.insert(route, item);
+                        }
+                    } else if let Route::LinkedThread { watch, .. } = route {
+                        if let Some((_, view)) = self.linked_threads.get_mut(&watch) {
+                            view.fold(item);
                         }
                     } else {
                         self.state.fold(route, item);
@@ -300,6 +321,24 @@ impl Net {
         to.replies.extend(self.replies.drain());
         for (id, values) in self.chunks.drain() {
             to.chunks.entry(id).or_default().extend(values);
+        }
+    }
+    pub fn watch_linked_thread(&mut self, environment: &str, thread: &str) -> u64 {
+        let watch = next_id();
+        let route = Route::LinkedThread { watch, environment: environment.to_owned(), thread: thread.to_owned() };
+        self.linked_threads.insert(watch, (route.clone(), LinkedThreadView::default()));
+        let _ = self.tx.send(Command::Watch(route));
+        watch
+    }
+    pub fn linked_thread(&self, watch: u64) -> Option<&LinkedThreadView> {
+        self.linked_threads.get(&watch).map(|(_, view)| view)
+    }
+    pub fn merge_linked_history(&mut self, watch: u64, window: u64, cursor: &str, page: &Value) -> Option<bool> {
+        self.linked_threads.get_mut(&watch)?.1.merge_history(window, cursor, page)
+    }
+    pub fn unwatch_linked_thread(&mut self, watch: u64) {
+        if let Some((route, _)) = self.linked_threads.remove(&watch) {
+            let _ = self.tx.send(Command::Unwatch(route));
         }
     }
     pub fn watch_thread(&mut self, thread_id: &str) {
@@ -724,6 +763,82 @@ fn fold_access(state: &mut Value, event: Value) {
     state["revision"] = event["revision"].clone();
 }
 
+impl ThreadView {
+    fn fold(&mut self, item: Value) {
+        match item["kind"].as_str().unwrap_or("") {
+            "snapshot" => {
+                let mut fresh = item["projection"].clone();
+                let kept = projection::kept_before(&self.projection, &fresh);
+                self.sequence = item["snapshotSequence"].as_u64().unwrap_or(0);
+                self.synchronized = false;
+                if kept.is_empty() {
+                    self.history_cursor = item["historyCursor"].as_str().map(str::to_owned);
+                    self.has_more_history = item["hasMoreHistory"] == true;
+                } else {
+                    // A reconnect keeps the turns already shown; paging resumes before them.
+                    projection::merge_older(&mut fresh, &kept);
+                }
+                self.projection = fresh;
+            }
+            "synchronized" => self.synchronized = true,
+            "event" => {
+                let seq = item["sequence"].as_u64().unwrap_or(0);
+                if seq > self.sequence {
+                    projection::apply(&mut self.projection, &item["event"]);
+                    self.sequence = seq;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl LinkedThreadView {
+    fn fold(&mut self, item: Value) {
+        match item["kind"].as_str() {
+            Some("error") => {
+                self.error = Some(item["error"].clone());
+                self.thread.synchronized = false;
+                self.window += 1;
+            }
+            Some("snapshot") => {
+                self.window += 1;
+                self.snapshot_sequence = item["snapshotSequence"].as_u64().unwrap_or_default();
+                self.thread.fold(item);
+                // The peer stream does not opt in to the completion marker.
+                self.thread.synchronized = true;
+                self.error = None;
+            }
+            _ if self.thread.synchronized => self.thread.fold(item),
+            _ => {}
+        }
+    }
+
+    fn merge_history(&mut self, window: u64, cursor: &str, page: &Value) -> Option<bool> {
+        let thread = &mut self.thread;
+        if self.window != window || thread.history_cursor.as_deref() != Some(cursor) {
+            return None;
+        }
+        let next = page["nextCursor"].as_str().filter(|_| page["hasMoreHistory"] == true);
+        if page["snapshotSequence"].as_u64().is_none_or(|seq| seq < self.snapshot_sequence)
+            || (page["hasMoreHistory"] == true && (next.is_none() || next == Some(cursor)))
+        {
+            return Some(false);
+        }
+        projection::merge_older(&mut thread.projection, projection::rows(page, "items"));
+        for agent in projection::rows(page, "subagents") {
+            if !projection::rows(&thread.projection, "subagents").iter().any(|v| v["id"] == agent["id"]) {
+                if let Some(agents) = thread.projection["subagents"].as_array_mut() {
+                    agents.push(agent.clone());
+                }
+            }
+        }
+        thread.history_cursor = next.map(str::to_owned);
+        thread.has_more_history = next.is_some();
+        Some(true)
+    }
+}
+
 impl State {
     /// Prepends an `OrchestrationV2ThreadHistoryPage` fetched with `cursor`. A page for a cursor the
     /// view has moved past (a newer snapshot or page) is dropped.
@@ -761,7 +876,7 @@ impl State {
     }
     fn fold(&mut self, route: Route, item: Value) {
         match route {
-            Route::Resource(..) => {}
+            Route::Resource(..) | Route::LinkedThread { .. } => {}
             Route::Config => {
                 if item["type"] == "snapshot" {
                     // Snapshots never carry published themes or usage-limit sources: keep them
@@ -874,31 +989,7 @@ impl State {
                 let Some(view) = self.thread_views.get_mut(&id) else {
                     return;
                 };
-                match item["kind"].as_str().unwrap_or("") {
-                    "snapshot" => {
-                        let mut fresh = item["projection"].clone();
-                        let kept = projection::kept_before(&view.projection, &fresh);
-                        view.sequence = item["snapshotSequence"].as_u64().unwrap_or(0);
-                        view.synchronized = false;
-                        if kept.is_empty() {
-                            view.history_cursor = item["historyCursor"].as_str().map(str::to_owned);
-                            view.has_more_history = item["hasMoreHistory"] == true;
-                        } else {
-                            // A reconnect keeps the turns already shown; paging resumes before them.
-                            projection::merge_older(&mut fresh, &kept);
-                        }
-                        view.projection = fresh;
-                    }
-                    "synchronized" => view.synchronized = true,
-                    "event" => {
-                        let seq = item["sequence"].as_u64().unwrap_or(0);
-                        if seq > view.sequence {
-                            projection::apply(&mut view.projection, &item["event"]);
-                            view.sequence = seq;
-                        }
-                    }
-                    _ => {}
-                }
+                view.fold(item);
             }
             Route::Vcs(cwd) => {
                 let value = self
