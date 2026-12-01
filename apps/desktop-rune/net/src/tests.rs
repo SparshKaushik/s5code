@@ -339,6 +339,7 @@ fn offline() -> (Net, mpsc::Sender<Incoming>, mpsc::Receiver<Command>) {
         wake: Arc::new(|| {}),
         kept_only: HashSet::new(),
         awaiting: HashMap::new(),
+        older_settled_requests: HashMap::new(),
     };
     (net, incoming, commands)
 }
