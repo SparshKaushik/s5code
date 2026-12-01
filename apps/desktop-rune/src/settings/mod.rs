@@ -48,7 +48,7 @@ mod snooze;
 pub(crate) mod source_control;
 pub(crate) mod storage;
 pub(crate) mod browser_profiles;
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod resource_telemetry;
 mod licenses;
 mod secrets;
@@ -58,6 +58,7 @@ pub(crate) mod themes;
 mod vivid;
 pub use themes::apply as apply_theme;
 pub use snooze::sidebar_menu as snooze_menu;
+pub use snooze::presets as snooze_presets;
 
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, Appearance, Route, icons};

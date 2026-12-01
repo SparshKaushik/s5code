@@ -1,5 +1,9 @@
 //! The Browser surface, web's inline `PreviewView`: each tab's chrome row over its page, the
 //! empty state, or the unreachable page. `browser` owns Chrome; this owns what the panel shows.
+mod find;
+
+pub use find::open as open_find;
+
 use std::{collections::HashMap, time::Duration};
 
 use rune::{Color, El, Key, KeyEvent, Phase, Pixels, ScrollSpec, Span, TextEdit, Tx, col, el, icon, rich, row, text, text_input};
@@ -189,6 +193,8 @@ pub struct Ui {
     chrome_scale: Option<f32>,
     /// Other environments whose preview sessions this panel follows, as streams.
     remote_watched: Vec<String>,
+    /// The find bar, on the tab it searches.
+    find: Option<find::Find>,
 }
 
 /// The files a server page's multi-file input will get. The native dialog picks one file at a
@@ -1087,6 +1093,11 @@ fn friendly(description: &str) -> &str {
     }
 }
 
+/// `activeThreadPreviewOpen`: the panel shows a browser tab.
+pub fn browser_shown(app: &App) -> bool {
+    panel_tab(app).is_some()
+}
+
 fn panel_tab(app: &App) -> Option<TabId> {
     match app.ui.panel.active {
         Some(super::Surface::Browser(tab)) if app.ui.shell.panel_open => Some(tab),
@@ -1146,6 +1157,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let now = data::now_ms();
     if !app.ui.panel.browser.tabs.is_empty() {
         super::history::ensure_loaded(app);
+    }
+    // Web drops the bar once its tab is no longer the one shown.
+    if app.ui.panel.browser.find.as_ref().is_some_and(|f| Some(f.tab) != panel_tab(app)) {
+        find::dismiss(app);
     }
     let ui = &mut app.ui.panel.browser;
     if ui.shown != want {
@@ -1229,6 +1244,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             super::history::set_title(app, &url, &title);
         }
     }
+    // A new page has none of the find's highlights.
+    if let Some(f) = app.ui.panel.browser.find.as_mut().filter(|f| left.contains(&f.tab)) {
+        f.result = None;
+    }
     // A new page has none of the annotation's marks.
     if app.ui.panel.browser.annotation.as_ref().is_some_and(|a| left.contains(&a.tab) && a.capturing.is_none()) {
         app.ui.panel.browser.annotation = None;
@@ -1244,6 +1263,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             browser::Event::Erased(_, None) => {}
+            browser::Event::Found { tab, active, matches } => find::found(app, tab, active, matches),
             browser::Event::Marked(tab, image) => annotated(app, tab, image),
             browser::Event::Screenshot(Ok(path)) => screenshot_saved(app, path),
             browser::Event::Screenshot(Err(e)) => crate::shell::palette::toast(app, "Unable to capture screenshot", Some(&e)),
@@ -1938,7 +1958,8 @@ fn profile_badge(app: &App, t: &T, tab: TabId) -> Option<El> {
 }
 
 /// A headless scene's tab on a painted page, without Chrome or a server: `annotation`, `rails`,
-/// `stream-dialog`, `host-setup`, `more` (a Work-profile server tab's More menu), `chooser`, the
+/// `stream-dialog`, `host-setup`, `more` (a Work-profile server tab's More menu), `find` (the find
+/// bar with three matches), `chooser`, the
 /// permission prompts, a server page that failed or downloaded, or a page here that failed on a
 /// remote environment's thread (`local-unreachable`).
 pub fn scene(app: &mut App, kind: &str) -> TabId {
@@ -1976,6 +1997,7 @@ pub fn scene(app: &mut App, kind: &str) -> TabId {
             ui.annotation = Some(Annotation { tab, tool: Tool::Region, targets: vec![Target::Element(button), Target::Region], anchor: Some([100., 160., 260., 120.]), drag: None, capturing: None });
             ui.comment = TextEdit::new("Match the sign-in button to the brand blue");
         }
+        "find" => ui.find = Some(find::Find { tab, edit: TextEdit::new("sign"), result: Some((1, 3)) }),
         "rails" => {
             status.device = Some((390, 844));
             fresh.device.preset = Some(2);
@@ -2616,6 +2638,8 @@ pub fn on_key(app: &mut App, e: &KeyEvent, _tx: &mut Tx) -> bool {
         zoom(app, tab, -1);
     } else if super::shortcut(app, e, "preview.resetZoom") {
         zoom(app, tab, 0);
+    } else if super::shortcut(app, e, "preview.find") {
+        find::open(app);
     } else {
         return false;
     }
@@ -3105,6 +3129,7 @@ pub fn view(app: &App, t: &T, tab: TabId, scale: f32) -> El {
             })
             .child(content)
             .children(zoom_pill)
+            .children(find::bar(app, t, tab))
             .children(ui.dialog.as_ref().filter(|d| d.tab == tab).map(|d| js_dialog(t, d, &status.url)))
             .children(ui.chooser.as_ref().filter(|c| c.tab == tab).map(|c| chooser_sheet(t, c)))
             .children(ui.prompt.as_ref().filter(|p| p.tab == tab).map(|p| permission_prompt(t, p))),
@@ -4295,11 +4320,23 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
         .on_close(|s: &mut App| {
             s.ui.panel.browser.menu = false;
             s.ui.panel.browser.appearance = false;
-        })
-        .item(kit::MenuItem::new("Hard reload").disabled(blank).on_select(move |s: &mut App| {
-            close(s);
-            send(s, Cmd::Reload { tab, hard: true });
-        }));
+        });
+    // `PreviewMoreMenu`'s first row, where `canFindInPage` holds.
+    if find::available(app, tab) {
+        let label = crate::shell::palette::shortcut_label(app, "preview.find");
+        let mut item = kit::MenuItem::new("Find on page").on_select(|s: &mut App| {
+            s.ui.panel.browser.menu = false;
+            find::open(s);
+        });
+        if !label.is_empty() {
+            item = item.shortcut(label);
+        }
+        menu = menu.item(item);
+    }
+    menu = menu.item(kit::MenuItem::new("Hard reload").disabled(blank).on_select(move |s: &mut App| {
+        close(s);
+        send(s, Cmd::Reload { tab, hard: true });
+    }));
     if ui.tabs.get(&tab).is_some_and(|state| state.stream.is_none()) {
         menu = menu.item(kit::MenuItem::new("Open DevTools").disabled(blank).on_select(move |s: &mut App| {
             close(s);

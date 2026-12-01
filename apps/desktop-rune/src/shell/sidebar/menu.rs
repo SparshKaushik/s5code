@@ -212,7 +212,7 @@ fn entries(s: &App, model: &Model, th: &Thread, sub: Option<Sub>) -> Vec<MenuEnt
         Some(Sub::Snooze) => return snooze_entries(s, std::slice::from_ref(&th.id), model.now),
         Some(Sub::AutoSettle) => {
             let enabled = shell.is_none_or(|t| t["autoSettleDisabledAt"].is_null());
-            return [("Enabled", true), ("Disabled", false)]
+            return [("Follow settings", true), ("Never", false)]
                 .into_iter()
                 .map(|(label, on)| {
                     let id = th.id.clone();

@@ -327,6 +327,9 @@ pub fn hover_card(s: &App, model: &Model, t: &T, overlays: &mut Vec<El>) {
             rows = rows.child(warn(&i::CIRCLE_ALERT, "You're currently checked out on another branch.", t.sb.warning_foreground));
         }
     }
+    if let Some(note) = super::pressure::thread_note(s, super::env_key(s, th), &th.id) {
+        rows = rows.child(warn(&i::TRIANGLE_ALERT, &note, t.sb.warning_foreground));
+    }
     let config = super::config_of(s, th);
     let providers = config.and_then(|c| c["providers"].as_array()).map(Vec::as_slice).unwrap_or(&[]);
     // `modelInstanceId`: the running instance, else the one the thread selected.
@@ -713,6 +716,9 @@ fn slim(s: &App, model: &Model, th: &Thread, t: &T, rc: &RowCtx) -> El {
     }
     if th.pinned {
         r = r.child(unpin_button(s, t, th));
+    }
+    if let Some(badge) = super::pressure::thread_icon(s, t, super::env_key(s, th), &th.id) {
+        r = r.child(badge);
     }
     if !two_line && crate::panel::terminal::running(s, &th.id) > 0 {
         r = r.child(terminal_glyph(t));

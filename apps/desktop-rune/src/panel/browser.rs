@@ -84,6 +84,11 @@ pub enum Cmd {
     Edit(&'static str),
     /// Silences the tab's media, across its navigations, as Electron's `setAudioMuted`.
     Mute(TabId, bool),
+    /// Electron's `findInPage`: a new search for `text`, or the next or previous match of the
+    /// current one, answered as `Event::Found`.
+    Find { tab: TabId, text: String, forward: bool, new_session: bool },
+    /// `stopFindInPage`: drops the matches' highlights.
+    StopFind(TabId),
     /// An annotation's marks drawn into the page (`MARKS_JS`), so they scroll with it and show in
     /// its screenshot: one call on `window.__s5Marks`, such as `region(10, 20, 30, 40)`.
     Mark(TabId, String),
@@ -253,7 +258,7 @@ struct Snap {
 /// Which tab a command acts on, when it names one.
 fn cmd_tab(cmd: &Cmd) -> Option<TabId> {
     match cmd {
-        Cmd::Open(tab, _) | Cmd::Adopt(tab, ..) | Cmd::Close(tab) | Cmd::Navigate(tab, _) | Cmd::Back(tab) | Cmd::Forward(tab) | Cmd::Reload { tab, .. } | Cmd::Stop(tab) | Cmd::Zoom(tab, _) | Cmd::Device(tab, _) | Cmd::Pick(tab, _) | Cmd::DevTools(tab) | Cmd::ColorScheme(tab, _) | Cmd::Screenshot(tab, _) | Cmd::Record { tab, .. } | Cmd::Dialog { tab, .. } | Cmd::Mute(tab, _) | Cmd::Mark(tab, _) | Cmd::Erase(tab, ..) | Cmd::CaptureMarks(tab) | Cmd::Enclosed(tab, _) | Cmd::ClipboardAnswer(tab, ..) => Some(*tab),
+        Cmd::Open(tab, _) | Cmd::Adopt(tab, ..) | Cmd::Close(tab) | Cmd::Navigate(tab, _) | Cmd::Back(tab) | Cmd::Forward(tab) | Cmd::Reload { tab, .. } | Cmd::Stop(tab) | Cmd::Zoom(tab, _) | Cmd::Device(tab, _) | Cmd::Pick(tab, _) | Cmd::DevTools(tab) | Cmd::ColorScheme(tab, _) | Cmd::Screenshot(tab, _) | Cmd::Record { tab, .. } | Cmd::Dialog { tab, .. } | Cmd::Mute(tab, _) | Cmd::Mark(tab, _) | Cmd::Erase(tab, ..) | Cmd::CaptureMarks(tab) | Cmd::Enclosed(tab, _) | Cmd::ClipboardAnswer(tab, ..) | Cmd::Find { tab, .. } | Cmd::StopFind(tab) => Some(*tab),
         _ => None,
     }
 }
@@ -338,6 +343,8 @@ pub enum Event {
     Enclosed(TabId, [f32; 4], Vec<Value>),
     /// The annotation's screenshot, cropped to its marks.
     Marked(TabId, Option<Vec<u8>>),
+    /// A find's result, as Electron's `found-in-page`: the 1-based active match and the count.
+    Found { tab: TabId, active: u32, matches: u32 },
 }
 
 #[derive(Default)]
@@ -705,6 +712,7 @@ fn launch_in(profile: &std::path::Path, scale: f32) -> Result<(Child, String), S
 
 enum Reply {
     Erased(TabId),
+    Found(TabId),
     Enclosed(TabId, [f32; 4]),
     PdfViewer(String),
     MarksBounds(TabId),
@@ -1327,6 +1335,13 @@ impl Worker {
             Cmd::Enclosed(tab, r) => {
                 let expression = format!("({ENCLOSED_JS})({}, {}, {}, {}, {PICK_JS})", r[0], r[1], r[2], r[3]);
                 self.call(tab, "Runtime.evaluate", json!({ "expression": expression, "returnByValue": true }), Some(Reply::Enclosed(tab, r)));
+            }
+            Cmd::Find { tab, text, forward, new_session } => {
+                let call = format!("window.__s5Find.find({}, {forward}, {new_session})", Value::from(text));
+                self.call(tab, "Runtime.evaluate", json!({ "expression": format!("{FIND_JS}; {call}"), "returnByValue": true }), Some(Reply::Found(tab)));
+            }
+            Cmd::StopFind(tab) => {
+                self.call(tab, "Runtime.evaluate", json!({ "expression": "window.__s5Find && window.__s5Find.stop()" }), None);
             }
             Cmd::CaptureMarks(tab) => {
                 self.call(tab, "Runtime.evaluate", json!({ "expression": format!("{MARKS_JS}; window.__s5Marks.bounds()"), "returnByValue": true }), Some(Reply::MarksBounds(tab)));
@@ -2073,6 +2088,10 @@ impl Worker {
                 let index = r["result"]["value"].as_u64().map(|i| i as usize);
                 self.event(Event::Erased(tab, index));
             }
+            Reply::Found(tab) => {
+                let (active, matches) = found(&r["result"]["value"]);
+                self.event(Event::Found { tab, active, matches });
+            }
             Reply::PdfViewer(session) => {
                 let native = r["result"]["value"].as_bool().unwrap_or(false);
                 self.native_pdf = Some(native);
@@ -2491,6 +2510,83 @@ fn marks_clip(bounds: &Value) -> Option<Value> {
     let (w, h) = ((x + w + pad - left).min(4096.), (y + h + pad - top).min(4096.));
     (w >= 1. && h >= 1.).then(|| json!({ "x": left, "y": top, "width": w, "height": h, "scale": 1 }))
 }
+
+/// `__s5Find.find`'s `{active, matches}`; a page that threw reports no matches.
+fn found(v: &Value) -> (u32, u32) {
+    let n = |k: &str| v[k].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+    (n("active"), n("matches"))
+}
+
+/// Find in page for a page Chrome renders without Electron's `findInPage`: case-insensitive
+/// matches in the visible text, painted with CSS custom highlights (the selection where those are
+/// missing), the active one scrolled into view.
+const FIND_JS: &str = r##"window.__s5Find = window.__s5Find || (() => {
+  const LIMIT = 5000;
+  let ranges = [], active = -1, query = "";
+  const highlights = typeof CSS !== "undefined" && CSS.highlights && typeof Highlight === "function";
+  const style = () => {
+    if (document.getElementById("__s5-find-style")) return;
+    const el = document.createElement("style");
+    el.id = "__s5-find-style";
+    el.textContent = "::highlight(s5-find){background-color:#ffff00;color:#000}::highlight(s5-find-active){background-color:#ff9632;color:#000}";
+    (document.head || document.documentElement).appendChild(el);
+  };
+  const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TEXTAREA"]);
+  const collect = (q) => {
+    const out = [], needle = q.toLowerCase(), root = document.body || document.documentElement;
+    if (!root || !needle) return out;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode(n) {
+      const p = n.parentElement;
+      if (!p || skip.has(p.tagName) || p.getClientRects().length === 0) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    } });
+    for (let n = walker.nextNode(); n && out.length < LIMIT; n = walker.nextNode()) {
+      const lower = n.data.toLowerCase();
+      const hay = lower.length === n.data.length ? lower : n.data;
+      for (let i = hay.indexOf(needle); i !== -1 && out.length < LIMIT; i = hay.indexOf(needle, i + needle.length)) {
+        const r = document.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + needle.length);
+        out.push(r);
+      }
+    }
+    return out;
+  };
+  const paint = () => {
+    const current = ranges[active];
+    if (highlights) {
+      style();
+      CSS.highlights.set("s5-find", new Highlight(...ranges.filter((_, i) => i !== active)));
+      if (current) CSS.highlights.set("s5-find-active", new Highlight(current)); else CSS.highlights.delete("s5-find-active");
+    } else if (current) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(current);
+    }
+    const el = current && current.startContainer.parentElement;
+    if (el) {
+      const rect = current.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > innerHeight || rect.left < 0 || rect.right > innerWidth) el.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  };
+  return {
+    find(text, forward, fresh) {
+      if (fresh || text !== query || ranges.some((r) => !r.startContainer.isConnected)) {
+        query = text;
+        ranges = collect(text);
+        active = ranges.length ? 0 : -1;
+      } else if (ranges.length) {
+        active = (active + (forward ? 1 : -1) + ranges.length) % ranges.length;
+      }
+      paint();
+      return { active: active + 1, matches: ranges.length };
+    },
+    stop() {
+      ranges = []; active = -1; query = "";
+      if (highlights) { CSS.highlights.delete("s5-find"); CSS.highlights.delete("s5-find-active"); }
+    },
+  };
+})()"##;
 
 /// The annotation's marks in the page: element boxes, regions and strokes positioned in document
 /// pixels (callers pass viewport points), on a layer that ignores the pointer.

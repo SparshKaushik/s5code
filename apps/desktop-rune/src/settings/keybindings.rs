@@ -434,6 +434,7 @@ fn label(command: &str) -> String {
         "thread.copyReference" => Some("Pull Request: Copy Link or Thread"),
         "view.reopenClosed" => Some("Reopen Closed Tab"),
         "preview.focusUrl" => Some("Preview: Focus URL"),
+        "preview.find" => Some("Preview: Find on Page"),
         _ => USAGE_LABELS.iter().find(|(c, _)| *c == command).map(|(_, l)| *l),
     };
     if let Some(fixed) = fixed {

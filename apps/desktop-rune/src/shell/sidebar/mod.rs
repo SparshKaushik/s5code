@@ -12,6 +12,7 @@ pub(crate) mod folders;
 pub mod logic;
 mod menu;
 mod older_settled;
+mod pressure;
 pub(crate) mod row;
 pub mod share;
 mod snooze;
@@ -97,6 +98,8 @@ pub struct Ui {
     /// "Show more" pages opened under the Settled shelf (`SETTLED_TAIL_PAGE_SIZE` each).
     pub settled_pages: usize,
     pub hover: Option<String>,
+    /// The host-pressure notice's details are open.
+    pub pressure_open: bool,
     /// The thread whose pin glyph the pointer is on: only that glyph turns into "unpin", like web.
     pub pin_hover: Option<String>,
     /// Rows picked with Cmd/Shift-click for bulk actions.
@@ -156,6 +159,8 @@ pub struct Ui {
     jump_held: Option<i64>,
     /// The thread row a file drag is over.
     drop_over: Option<String>,
+    /// A file drag is over the sidebar outside the rows (`SidebarFolderDrop`'s active state).
+    folder_drop: bool,
     /// The width the rail set, read from the window prefs on first use.
     width: std::cell::Cell<Option<f32>>,
     /// The Dev or Nightly header artwork, rasterized for the current width.
@@ -216,6 +221,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         s.client_settings.values.insert("environmentIdentificationMode".into(), json!("dev-artwork"));
         s.client_settings.values.insert("themeDark".into(), json!("ocean"));
     }),
+    // A folder drag held over the sidebar, off the rows.
+    ("sidebar-folder-drop", |s| {
+        scene_home(s);
+        s.ui.shell.sidebar.folder_drop = true;
+    }),
+    // Severe memory and disk pressure: the footer notice and the heaviest thread's badge.
+    ("sidebar-host-pressure", |s| scene_host_pressure(s, false)),
+    ("sidebar-host-pressure-open", |s| scene_host_pressure(s, true)),
     // A file drag held over the second row.
     ("sidebar-file-drop", |s| {
         scene_home(s);
@@ -408,6 +421,17 @@ pub fn scene_child_approval(s: &mut App) {
     child["lineage"] = serde_json::json!({"parentThreadId": parent["id"], "relationshipToParent": "subagent"});
     child["pendingRuntimeRequest"] = serde_json::json!({"kind": "command"});
     state.threads.push(child);
+}
+
+fn scene_host_pressure(s: &mut App, open: bool) {
+    scene_home(s);
+    let thread = s.state().threads.first().map(|t| crate::data::s(t, "id").to_owned()).unwrap_or_default();
+    if let crate::data::Source::Fixture(state) = &mut s.src
+        && let Some(config) = state.config.as_mut()
+    {
+        config["hostPressure"] = pressure::fixture(&thread);
+    }
+    s.ui.shell.sidebar.pressure_open = open;
 }
 
 fn scene_home(s: &mut App) {
@@ -1519,11 +1543,20 @@ pub enum ThreadOp {
     Unpin,
     Settle,
     Unsettle,
+    /// The Snooze submenu; the palette opens it as a page of `thread_snooze_ops`.
+    Snooze,
     Wake,
     RegenerateTitle,
     MarkUnread,
+    /// The "Auto-settle behavior" submenu (`thread_auto_settle_ops`).
+    AutoSettle,
     Archive,
     Delete,
+    /// A snooze preset's wake time.
+    SnoozeUntil(i64),
+    SnoozeCustom,
+    /// `thread.auto-settle.set`: follow settings (true) or never (false).
+    SetAutoSettle(bool),
 }
 
 impl ThreadOp {
@@ -1543,12 +1576,17 @@ pub fn thread_ops(s: &App) -> Option<(String, Vec<(ThreadOp, &'static str)>, boo
         ops.push(if th.settled { (ThreadOp::Unsettle, "Un-settle thread") } else { (ThreadOp::Settle, "Settle thread") });
         if th.snoozed(s.now_ms) {
             ops.push((ThreadOp::Wake, "Wake thread"));
+        } else {
+            ops.push((ThreadOp::Snooze, "Snooze"));
         }
         if !th.title_regenerating {
             ops.push((ThreadOp::RegenerateTitle, "Regenerate title"));
         }
     }
     ops.push((ThreadOp::MarkUnread, "Mark unread"));
+    if auto_settle_opt_out(s, &th) {
+        ops.push((ThreadOp::AutoSettle, "Auto-settle behavior"));
+    }
     if !th.running() {
         ops.push((ThreadOp::Archive, "Archive thread"));
     }
@@ -1557,8 +1595,40 @@ pub fn thread_ops(s: &App) -> Option<(String, Vec<(ThreadOp, &'static str)>, boo
     Some((th.id, ops, operate))
 }
 
+/// Whether the open thread can snooze now (`canSnoozeNow`); the Snooze row is disabled otherwise.
+pub fn can_snooze_shown(s: &App) -> bool {
+    shown_thread(s).is_some_and(|th| th.can_snooze(s.now_ms))
+}
+
+/// The Snooze submenu: the saved presets with their wake time as detail, then "Custom…".
+pub fn thread_snooze_ops(s: &App) -> Vec<(ThreadOp, String, Option<String>)> {
+    let mut out: Vec<_> = crate::settings::snooze_presets(s, s.now_ms, crate::data::Zone::Local)
+        .into_iter()
+        .map(|(label, when, at)| (ThreadOp::SnoozeUntil(at), label, Some(when)))
+        .collect();
+    out.push((ThreadOp::SnoozeCustom, "Custom…".into(), None));
+    out
+}
+
+/// The "Auto-settle behavior" submenu with the current choice checked.
+pub fn thread_auto_settle_ops(s: &App) -> Vec<(ThreadOp, &'static str, bool)> {
+    let Route::Thread(id) = &s.route else { return vec![] };
+    let enabled = s.state().threads.iter().find(|t| t["id"] == id.as_str()).is_none_or(|t| t["autoSettleDisabledAt"].is_null());
+    vec![(ThreadOp::SetAutoSettle(true), "Follow settings", enabled), (ThreadOp::SetAutoSettle(false), "Never", !enabled)]
+}
+
+/// `supports.autoSettleOptOut`: the thread's server lets a thread opt out of auto-settle.
+pub fn auto_settle_opt_out(s: &App, th: &Thread) -> bool {
+    config_of(s, th).is_some_and(|c| c["environment"]["capabilities"]["threadAutoSettleOptOut"] == true)
+}
+
 pub fn run_thread_op(s: &mut App, op: ThreadOp, id: &str) {
     match op {
+        // Submenus: the palette opens their pages instead.
+        ThreadOp::Snooze | ThreadOp::AutoSettle => {}
+        ThreadOp::SnoozeUntil(until) => snooze_picked(s, &[id.to_owned()], until),
+        ThreadOp::SnoozeCustom => custom_snooze(s, vec![id.to_owned()]),
+        ThreadOp::SetAutoSettle(on) => dispatch(s, "thread.auto-settle.set", id, json!({ "enabled": on })),
         ThreadOp::Pin => pin(s, id, None),
         ThreadOp::Unpin => request_unpin(s, id),
         ThreadOp::Settle => settle(s, id),
@@ -1771,10 +1841,12 @@ pub(crate) fn jump_labels(s: &App, model: &Model) -> HashMap<String, String> {
 }
 
 /// `handleThreadFileDrop`: files dropped on a row open its thread with them attached; folders
-/// are left out, as web's row drop ignores them.
+/// in the drop go on to `SidebarFolderDrop`, which adds them as projects.
 pub fn drop_files(s: &mut App, id: &str, files: &[std::path::PathBuf]) {
     s.ui.shell.sidebar.drop_over = None;
-    let files: Vec<String> = files.iter().filter(|p| !p.is_dir()).map(|p| p.display().to_string()).collect();
+    let (folders, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| p.is_dir());
+    crate::desktop::activation::open_folders(s, &folders);
+    let files: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
     if files.is_empty() {
         return;
     }
@@ -1789,6 +1861,40 @@ pub(super) fn drop_target(e: El, id: &str) -> El {
     let (dropped, hovered) = (id.to_owned(), id.to_owned());
     e.on_drop_files(move |s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| drop_files(s, &dropped, files))
         .on_drop_hover(move |s: &mut App, over, _: &mut Tx| drop_hover(&mut s.ui.shell.sidebar, &hovered, over))
+}
+
+/// `SidebarFolderDrop`: folders dropped on the sidebar open as projects, like `t3 <dir>`; files
+/// alone there are only for thread rows.
+fn drop_folders(s: &mut App, dropped: &[std::path::PathBuf]) {
+    s.ui.shell.sidebar.folder_drop = false;
+    let (folders, files): (Vec<_>, Vec<_>) = dropped.iter().cloned().partition(|p| p.is_dir());
+    crate::desktop::activation::open_folders(s, &folders);
+    if !files.is_empty() {
+        crate::shell::palette::toast_info(s, "Only folders can be added as projects", Some("Drop files on a thread to attach them."));
+    }
+}
+
+/// The drop zone over the sidebar's content, and its hint while a drag is over it.
+fn folder_drop_zone(s: &App, t: &T, content: El) -> El {
+    use crate::theme::AlphaMul;
+    let hint = s.ui.shell.sidebar.folder_drop.then(|| {
+        col()
+            .key("sidebar-folder-drop")
+            .pin(Some(6.0), Some(6.0), Some(6.0), Some(6.0))
+            .center()
+            .gap(8.0)
+            .px(16.0)
+            .radius(8.0)
+            .fill(t.sb.sidebar.alpha_mul(0.9))
+            .border(1.0, t.sb.primary.alpha_mul(0.7))
+            .a11y_hidden()
+            .child(rune::icon(&crate::icons::FOLDER_PLUS, 20.0).color(t.sb.sidebar_muted_foreground))
+            .child(rune::text("Drop folders to add projects").font(crate::theme::TEXT_SM).color(t.sb.sidebar_foreground).align(rune::Align::Center))
+    });
+    content
+        .children(hint)
+        .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| drop_folders(s, files))
+        .on_drop_hover(|s: &mut App, over, _: &mut Tx| s.ui.shell.sidebar.folder_drop = over)
 }
 
 fn drop_hover(ui: &mut Ui, id: &str, over: bool) {
@@ -1932,6 +2038,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
             }
         }
         share::dialog(s, t, overlays);
+        // The palette's Snooze > Custom… opens it with the sidebar hidden too.
+        snooze::dialog(s, t, overlays);
         return el().key("sidebar").w(0.0).h_full();
     }
     let model = Model::build(s);
@@ -1961,7 +2069,9 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         .child(chrome::header(s, t, inset, art, stage::pill(s)))
         .child(chrome::search_bar(s, t))
         .child(list)
+        .children(pressure::warning(s, t, overlays))
         .child(chrome::footer(s, &model, t));
+    let content = folder_drop_zone(s, t, content);
     row()
         .key("sidebar")
         .w(w + 2.0)
@@ -2054,7 +2164,7 @@ mod tests {
     }
 
     #[test]
-    fn files_dropped_on_a_row_open_its_thread_and_folders_alone_do_nothing() {
+    fn files_dropped_on_a_row_open_its_thread_and_folders_go_to_the_projects() {
         let mut s = App::new();
         s.route = Route::Home { project_id: None };
         let id = crate::data::s(&s.state().threads[0], "id").to_string();
@@ -2062,7 +2172,7 @@ mod tests {
         drop_hover(&mut s.ui.shell.sidebar, "other", false);
         assert_eq!(s.ui.shell.sidebar.drop_over.as_deref(), Some(id.as_str()), "leaving another row keeps this one lit");
         drop_files(&mut s, &id, &[std::env::temp_dir()]);
-        assert!(matches!(s.route, Route::Home { .. }), "a folder alone is ignored");
+        assert!(!matches!(s.route, Route::Thread(_)), "a folder alone opens no thread");
         assert_eq!(s.ui.shell.sidebar.drop_over, None, "the drop clears the highlight");
         let file = std::env::temp_dir().join("s5code-rune-drop-test.txt");
         std::fs::write(&file, "x").unwrap();
