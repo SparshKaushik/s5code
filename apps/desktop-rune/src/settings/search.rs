@@ -61,6 +61,7 @@ pub fn normalize(text: &str) -> String {
 /// Whether the setting's section is on screen now, as web's availability flags decide.
 pub fn shown(s: &crate::App, item: &Item) -> bool {
     match item.id.as_str() {
+        "workflow-skipped-runs" => super::value(s, "workflowsEnabled") == true,
         "linked-environments" => super::connections::offers_links(s),
         // Web `cloudOnly` and `managedTunnelOnly`.
         "t3-connect" | "publish-agent-activity" => crate::cloud::config().is_some(),

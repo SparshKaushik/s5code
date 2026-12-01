@@ -81,6 +81,8 @@
   "hideTaggedThreads": false,
   "guestSharingEnabled": false,
   "linkedEnvironmentsEnabled": false,
+  "workflowsEnabled": false,
+  "workflowSkippedRunsKept": 500,
   "sidebarAutoSettleKeepPullRequests": false,
   "sidebarAutoSettleOnMerge": true,
   "backgroundActivity": {

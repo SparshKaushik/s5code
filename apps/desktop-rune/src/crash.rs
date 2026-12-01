@@ -99,6 +99,7 @@ fn path(s: &App) -> String {
         Route::LinkedThread(target) => format!("/linked/{}/{}/{}", target.via, target.environment, target.thread),
         Route::Settings(page) => format!("/settings/{page}"),
         Route::PullRequests => "/pull-requests".into(),
+        Route::Workflows(_) => "/workflows".into(),
         Route::Usage => "/usage".into(),
     }
 }

@@ -284,11 +284,14 @@ impl Net {
                 }
                 Incoming::Item(route, item) => {
                     if let Route::Resource(method, _) = &route {
+                        if method == "workflows.subscribe" && !self.resources.contains_key(&route) {
+                            continue;
+                        }
                         // Ordered events: terminal output bursts, command output, preview sessions
                         // that open and close between two polls, and server lifecycle.
                         if matches!(
                             method.as_str(),
-                            "terminal.attach" | "terminal.observe" | "subscribeTerminalMetadata" | "subscribePreviewEvents" | "orchestration.subscribeCommandOutput" | "subscribeServerLifecycle"
+                            "terminal.attach" | "terminal.observe" | "subscribeTerminalMetadata" | "subscribePreviewEvents" | "orchestration.subscribeCommandOutput" | "subscribeServerLifecycle" | "workflows.subscribe"
                         ) {
                             self.resource_events.entry(route.clone()).or_default().push(item.clone());
                         }

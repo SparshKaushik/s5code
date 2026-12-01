@@ -165,6 +165,10 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         _ if crate::not_found::unknown_page(&s.route) => crate::not_found::page_not_found(t),
         Route::LinkedThread(target) => chat::linked::view(s, cx, t, target),
         Route::PullRequests => pages::pull_requests::view(s, cx, t, &mut overlays),
+        Route::Workflows(location) => {
+            let width = cx.layout_with("main", |r| r[2]).unwrap_or(960.0);
+            pages::workflows::view(s, location, width, t, &mut overlays)
+        }
         // Usage opened with nothing to return to sits over an empty main column.
         Route::Usage => rune::col().key("main").grow(1.0).h_full().fill(t.c.background),
         _ if crate::onboarding::shows_hero(s) => crate::onboarding::hero(s, t),

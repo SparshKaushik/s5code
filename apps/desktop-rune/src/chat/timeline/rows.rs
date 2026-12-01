@@ -293,7 +293,7 @@ fn rewindable(p: &Value) -> HashSet<i64> {
 }
 
 /// The projection's turn items in timeline order.
-fn ordered(p: &Value) -> Vec<&Value> {
+pub(super) fn ordered(p: &Value) -> Vec<&Value> {
     if p["visibleTurnItems"].is_array() {
         let mut visible: Vec<_> = array(p, "visibleTurnItems").iter().collect();
         visible.sort_by_key(|v| v["position"].as_i64().unwrap_or(0));
@@ -621,7 +621,7 @@ fn work_entry(item: &Value) -> bool {
 /// Items the web timeline leaves out (session-logic.ts deriveTimelineEntries): workspace
 /// preparation (shown by its own card), and prompts still waiting in the queue (shown in the
 /// queue under the timeline).
-fn hidden(item: &Value) -> bool {
+pub(super) fn hidden(item: &Value) -> bool {
     let kind = s(item, "type");
     (kind == "command_execution" && s(item, "input") == "Preparing workspace" && item["deferredWork"].is_null())
         || (kind == "error" && s(item, "status") == "cancelled" && s(&item["failure"], "code") == "workspace_preparation_failed")

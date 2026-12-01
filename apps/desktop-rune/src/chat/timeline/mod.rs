@@ -76,7 +76,7 @@ pub struct Ui {
     /// The Mermaid source drawn expanded over the chat.
     diagram: Option<String>,
     pub diff_target: Option<Value>,
-    responding: HashMap<String, (u64, &'static str)>,
+    responding: HashMap<String, (String, u64, &'static str)>,
     response_errors: HashMap<String, String>,
     pub expanded: HashSet<String>,
     pub question_index: HashMap<String, usize>,
@@ -819,17 +819,22 @@ pub(crate) fn responding(app: &App, request: &str) -> bool {
 
 /// Dispatches a command answering `request`, once at a time.
 fn send(app: &mut App, request: &str, command: Value) {
+    let environment = app.ui.env.active.clone();
+    send_on(app, &environment, request, command);
+}
+
+fn send_on(app: &mut App, environment: &str, request: &str, command: Value) {
     if responding(app, request) {
         return;
     }
-    if let Some(net) = app.src.net() {
+    if let Some(net) = crate::env::net_of(app, environment) {
         let fallback = failure_fallback(&command);
         let rpc = net.dispatch(command);
         app.ui
             .chat
             .timeline
             .responding
-            .insert(request.to_owned(), (rpc, fallback));
+            .insert(request.to_owned(), (environment.to_owned(), rpc, fallback));
         app.ui.chat.timeline.response_errors.remove(request);
     }
 }
@@ -854,20 +859,25 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
         | link::poll(app) | banners::poll(app) | child_approvals::poll(app) | subagent::poll(app) | worktree_setup::poll(app) | background_setup::poll(app)
         | inspector::poll(app) | md_links::poll(app) | history::poll(app, tx) | citation::poll(app, tx) | crate::chat::server_update::poll(app)
         | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app);
-    let Some(net) = app.src.net() else {
-        return changed;
-    };
-    let ui = &mut app.ui.chat.timeline;
-    ui.responding.retain(|id, (rpc, fallback)| {
-        let Some(reply) = net.take_reply(*rpc) else {
+    let mut pending = std::mem::take(&mut app.ui.chat.timeline.responding);
+    pending.retain(|id, (env, rpc, fallback)| {
+        let reply = app.src.net().and_then(|net| net.take_reply(*rpc))
+            .or_else(|| crate::env::net_of(app, env).and_then(|net| net.take_reply(*rpc)));
+        let Some(reply) = reply else {
+            if crate::env::source(app, env).and_then(crate::data::Source::net_ref).is_none() {
+                changed = true;
+                app.ui.chat.timeline.response_errors.insert(id.clone(), "The environment disconnected.".into());
+                return false;
+            }
             return true;
         };
         changed = true;
         if let Err(error) = reply {
-            ui.response_errors.insert(id.clone(), crate::shell::palette::error_message(&error, fallback));
+            app.ui.chat.timeline.response_errors.insert(id.clone(), crate::shell::palette::error_message(&error, fallback));
         }
         false
     });
+    app.ui.chat.timeline.responding = pending;
     changed
 }
 
@@ -894,9 +904,38 @@ fn inline_button(label: &str, strong: bool, t: &T) -> El {
         .cursor(rune::Cursor::Pointer)
 }
 
+/// The messages and pending approvals shown beside a workflow run.
+pub(crate) fn workflow_transcript(app: &App, environment: &str, thread: &str, projection: &Value, t: &T) -> El {
+    let items = rows::ordered(projection);
+    let mut body = col().gap(12.0).w_full().virtualize(80.0);
+    for request in requests::pending_approvals(projection) {
+        let item = items.iter().copied().find(|item| item["requestId"] == request["id"]);
+        body = body.child(request_view_on(app, thread, request, item, false, Some(environment), t));
+    }
+    for item in items.into_iter().filter(|item| !rows::hidden(item)) {
+        let label = match s(item, "type") {
+            "user_message" => "User",
+            "assistant_message" => "Agent",
+            _ => continue,
+        };
+        let message = s(item, "text");
+        if !message.is_empty() {
+            let key = format!("workflow-transcript-{}", s(item, "id"));
+            body = body.child(col().w_full().gap(4.0)
+                .child(text(label).font(theme::XS_MEDIUM).color(t.c.muted_foreground))
+                .child(markdown::view(app, message, &key, t)).key(key));
+        }
+    }
+    body
+}
+
 /// An approval waiting in the timeline (TimelinePendingApprovalRow), or, with `child`, in a
 /// child thread's card above the composer (ChildThreadApprovals).
 fn request_view(app: &App, thread_id: &str, request: &Value, item: Option<&Value>, child: bool, t: &T) -> El {
+    request_view_on(app, thread_id, request, item, child, None, t)
+}
+
+fn request_view_on(app: &App, thread_id: &str, request: &Value, item: Option<&Value>, child: bool, environment: Option<&str>, t: &T) -> El {
     let item = item.unwrap_or(request);
     let request_id = s(request, "id");
     let live = s(&request["responseCapability"], "type") == "live";
@@ -950,10 +989,21 @@ fn request_view(app: &App, thread_id: &str, request: &Value, item: Option<&Value
                     .child(icon(&icons::TRIANGLE_ALERT, 12.0).color(t.c.warning))
                     .child(text(label.clone()).font(theme::XS_MEDIUM).color(if decision == "accept" { t.c.foreground } else { t.c.muted_foreground }));
             }
-            if !responding {
-                b = b.on_press(move |app: &mut App| respond(app, &thread, &r, json!({"decision":decision})));
+            let allowed = !responding && environment.is_none_or(|key| crate::settings::permissions::can_on(app, key, "orchestration:operate"));
+            if allowed {
+                let environment = environment.map(str::to_owned);
+                b = b.on_press(move |app: &mut App| {
+                    let fields = json!({"decision": decision});
+                    if let Some(key) = &environment {
+                        if crate::env::connected(app, key) && crate::settings::permissions::can_on(app, key, "orchestration:operate") {
+                            send_on(app, key, &r, requests::command(&thread, &r, fields));
             }
-            actions = actions.child(b.opacity(if responding { 0.64 } else { 1.0 }));
+                    } else {
+                        respond(app, &thread, &r, fields);
+                    }
+                });
+            }
+            actions = actions.child(b.opacity(if allowed { 1.0 } else { 0.64 }));
         }
         if has_more {
             actions = actions.child(

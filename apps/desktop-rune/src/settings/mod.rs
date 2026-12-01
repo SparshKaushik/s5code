@@ -522,6 +522,9 @@ pub fn parse_input(key: &str, current: &Value, text: &str) -> Option<Value> {
     {
         return None;
     }
+    if key == "workflowSkippedRunsKept" {
+        return text.trim().parse::<u64>().ok().filter(|kept| *kept <= 10_000).map(Value::from);
+    }
     if current.is_number() {
         return serde_json::from_str(text.trim()).ok().filter(Value::is_number);
     }
@@ -1704,6 +1707,12 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         storage::scene_reclaim(s, true);
     }),
     ("settings-labs", |s| scene(s, "labs")),
+    ("settings-labs-workflows", |s| {
+        scene(s, "labs");
+        if let crate::data::Source::Fixture(state) = &mut s.src {
+            state.config.get_or_insert_with(|| json!({}))["settings"]["workflowsEnabled"] = json!(true);
+        }
+    }),
     ("settings-about", |s| scene(s, "about")),
     ("settings-about-managed", |s| {
         scene(s, "about");
@@ -2311,6 +2320,9 @@ mod patch_tests {
         assert_eq!(parse_input("sidebarAutoSettleAfterDays", &Value::Null, "7"), Some(json!(7)));
         assert_eq!(parse_input("sidebarAutoSettleAfterDays", &json!(3), "91"), None);
         assert_eq!(parse_input("sidebarAutoSettleAfterDays", &json!(3), "2.5"), None);
+        assert_eq!(parse_input("workflowSkippedRunsKept", &json!(500), "0"), Some(json!(0)));
+        assert_eq!(parse_input("workflowSkippedRunsKept", &json!(500), "10001"), None);
+        assert_eq!(parse_input("workflowSkippedRunsKept", &json!(500), "2.5"), None);
         assert_eq!(parse_input("branchNamePrefix", &json!("t3"), "me"), Some(json!("me")));
         assert_eq!(parse_input("reviewGuideInstructions", &json!(""), "  Skip tests\n"), Some(json!("Skip tests")));
     }

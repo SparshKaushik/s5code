@@ -310,6 +310,18 @@
   ]
  },
  {
+  "id": "workflows-beta",
+  "title": "Workflows",
+  "to": "labs",
+  "terms": ["beta workflows automation scheduled runs definitions"]
+ },
+ {
+  "id": "workflow-skipped-runs",
+  "title": "Skipped runs kept",
+  "to": "labs",
+  "terms": ["workflows skipped runs retention history"]
+ },
+ {
   "id": "simlock-hosts",
   "title": "Simlock device hosts (alpha)",
   "to": "labs",

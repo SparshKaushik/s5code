@@ -290,6 +290,11 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
             .child(text("/").font(theme::TEXT_SM).color(t.c.muted_foreground));
     }
     let thread = composer::ctx(s).thread;
+    if parent(s).is_none()
+        && let Some(workflow) = thread.and_then(|thread| crate::pages::workflows::from_step(s, &thread["workflowRun"], t))
+    {
+        crumbs = crumbs.child(workflow).child(text("/").font(theme::TEXT_SM).color(t.c.muted_foreground));
+    }
     let field = renaming(&s.ui.chat.topbar.rename, s.frame_route()).filter(|_| thread.is_some());
     let title_el = match field {
         Some(edit) => text_input(edit, CRUMB)

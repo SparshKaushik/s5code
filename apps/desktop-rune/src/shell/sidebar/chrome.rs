@@ -495,7 +495,7 @@ pub fn footer(s: &App, model: &Model, t: &T) -> El {
     let btn = |key: &str, glyph| icon_button(t, key, glyph, 32.0, 16.0, t.sb.sidebar_icon_color, false);
     // SidebarChrome swaps these for "Back" only on utility pages (/projects/*, /pull-requests);
     // settings and usage are modals over the frame, so the footer stays.
-    let menu = if matches!(s.frame_route(), Route::PullRequests) {
+    let menu = if matches!(s.frame_route(), Route::PullRequests | Route::Workflows(_)) {
         row()
             .key("sb-back")
             .grow(1.0)
