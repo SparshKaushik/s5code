@@ -236,11 +236,20 @@ pub fn reopen(s: &mut App, parent: &str, side: &str) {
     show(s, parent, side);
 }
 
-/// openSideChatTab: a side chat of the routed thread opens beside it; false for any other thread.
-pub fn open_tab(s: &mut App, id: &str) -> bool {
+/// `resolveSideThreadOpenTarget`: a plain click opens where `sideThreadOpenTarget` says and the
+/// modifier (`alternate`) the other place; with no panel to open in, the main view.
+fn opens_in_panel(preference: &str, alternate: bool, panel_available: bool) -> bool {
+    panel_available && ((preference != "main") != alternate)
+}
+
+/// openSideThread for a side chat of the routed thread: beside it, or false for the caller to
+/// open it in the main view, as it does any other thread.
+pub fn open_tab(s: &mut App, id: &str, alternate: bool) -> bool {
     let Route::Thread(parent) = s.frame_route().clone() else { return false };
     let Some(t) = thread(s, id) else { return false };
-    if t["lineage"]["sideChat"] != true || data::s(&t["lineage"], "parentThreadId") != parent {
+    let panel_available = t["lineage"]["sideChat"] == true && data::s(&t["lineage"], "parentThreadId") == parent;
+    let preference = crate::settings::value(s, "sideThreadOpenTarget");
+    if !opens_in_panel(preference.as_str().unwrap_or("panel"), alternate, panel_available) {
         return false;
     }
     show(s, &parent, id);
@@ -541,7 +550,7 @@ pub fn details_list(s: &App, t: &T, parent: &str, divided: bool) -> Option<El> {
             .child(text(title).font(theme::SM_MEDIUM.lh(16.0)).color(t.c.foreground.alpha_mul(0.85)).truncate().grow(1.0).shrink().min_w(0.0))
             .child(icon(&icons::ARROW_RIGHT, 12.0).color(muted).group_opacity(0.0, 1.0))
             .child(text(status_label(status)).font(theme::TEXT_2XS).color(if failed { t.c.destructive } else { muted }))
-            .on_press(move |s: &mut App| crate::shell::sidebar::open_thread(s, &id));
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::shell::sidebar::open_thread_as(s, &id, tx.mods().cmd));
         rows = rows.child(line);
     }
     let mut body = col().w_full().child(rows.max_h(216.0).scroll(rune::ScrollSpec { stick_bottom: false }));
@@ -573,6 +582,16 @@ pub fn details_list(s: &App, t: &T, parent: &str, divided: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modified_click_opens_the_place_the_setting_does_not_name() {
+        assert!(opens_in_panel("panel", false, true));
+        assert!(!opens_in_panel("panel", true, true));
+        assert!(!opens_in_panel("main", false, true));
+        assert!(opens_in_panel("main", true, true));
+        assert!(!opens_in_panel("panel", false, false), "no panel to open in");
+        assert!(!opens_in_panel("main", true, false));
+    }
 
     #[test]
     fn side_and_btw_parse_alone_or_before_a_prompt() {

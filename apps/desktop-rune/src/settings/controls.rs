@@ -105,7 +105,7 @@ pub fn select_width(key: &str) -> f32 {
         "notificationMode" | "sourceControlWritingStyle.mode" | super::providers::IDLE_KEY => 224.0,
         "sidebarProjectSortOrder" => 176.0,
         // Web `w-auto`: the trigger fits the current label.
-        "sendShortcut" | "followUpBehavior" => 0.0,
+        "sendShortcut" | "followUpBehavior" | "sideThreadOpenTarget" => 0.0,
         k if k.starts_with("snooze::when::") => 128.0,
         k if k.starts_with("snooze::unit::") => 112.0,
         // Web `w-22`: the font size trigger beside its family field.
@@ -244,6 +244,13 @@ fn follow_up_description(send_shortcut: Option<&str>, modifier: &str) -> String 
     format!("Queue follow-ups while the agent runs or steer the current run. {flip}")
 }
 
+/// Web's side thread copy names the modifier that opens the other place. Rune has no middle-click
+/// handler, and its panel holds side chats only, so the copy names what this client does.
+fn side_thread_description(target: Option<&str>, modifier: &str) -> String {
+    let other = if target == Some("main") { "in the side panel" } else { "in the main view" };
+    format!("Where a click opens a side chat of the open thread. {modifier}-click opens it {other} instead.")
+}
+
 /// The project-scope wording web's project rows switch to.
 fn project_description(key: &str) -> Option<&'static str> {
     Some(match key {
@@ -277,6 +284,10 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
         if key == "followUpBehavior" {
             let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
             return Some(follow_up_description(value(s, "sendShortcut").as_str(), modifier));
+        }
+        if key == "sideThreadOpenTarget" {
+            let modifier = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+            return Some(side_thread_description(value(s, key).as_str(), modifier));
         }
         if s.ui.settings.project.is_some()
             && let Some(text) = project_description(key)

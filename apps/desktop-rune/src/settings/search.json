@@ -456,6 +456,14 @@
   ]
  },
  {
+  "id": "side-thread-open-target",
+  "title": "Open subagents and side chats in",
+  "to": "chat",
+  "terms": [
+   "subagent side chat linked thread click right panel side panel main view command ctrl middle click"
+  ]
+ },
+ {
   "id": "tool-call-visibility",
   "title": "Tool calls in chat",
   "to": "chat",

@@ -1465,7 +1465,7 @@ fn side_pane_stop(app: &mut App) {
 fn side_reopen(app: &mut App) {
     side_pane(app);
     crate::panel::close_side_chat(app, "scene-side", false);
-    crate::chat::side::open_tab(app, "scene-side");
+    crate::chat::side::open_tab(app, "scene-side", false);
 }
 /// The details card's "Side chats": eight of the showcase's side chats in each state, one
 /// running, the first six shown with "Show 2 more".

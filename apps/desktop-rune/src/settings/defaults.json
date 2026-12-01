@@ -54,6 +54,7 @@
   "composerRichTextEnabled": true,
   "sendShortcut": "enter",
   "followUpBehavior": "steer",
+  "sideThreadOpenTarget": "panel",
   "toolCallVisibility": "showAll",
   "proactivePanelsEnabled": false,
   "showSkillsInSlashMenu": true,

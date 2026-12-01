@@ -173,6 +173,22 @@
       ]
     },
     {
+      "title": "Subagents and side chats",
+      "rows": [
+        {
+          "key": "sideThreadOpenTarget",
+          "title": "Open subagents and side chats in",
+          "resetLabel": "where subagents and side chats open",
+          "description": "Where a click opens a side chat.",
+          "kind": "select",
+          "options": [
+            ["panel", "Side panel"],
+            ["main", "Main view"]
+          ]
+        }
+      ]
+    },
+    {
       "title": "Activity",
       "rows": [
         {

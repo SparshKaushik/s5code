@@ -40,6 +40,7 @@ const ROWS: &[(&str, &[&str])] = &[
     ("Rich text composer", &["composerRichTextEnabled"]),
     ("Send shortcut", &["sendShortcut"]),
     ("Follow-up behavior", &["followUpBehavior"]),
+    ("Open subagents and side chats in", &["sideThreadOpenTarget"]),
     ("Tool calls in chat", &["toolCallVisibility"]),
     ("Context window indicator", &["contextWindowMeterEnabled"]),
     ("Response streaming", &["responseStreamingMode"]),

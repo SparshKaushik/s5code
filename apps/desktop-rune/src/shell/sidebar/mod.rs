@@ -1418,8 +1418,14 @@ pub fn go_forward(s: &mut App) {
 }
 
 pub fn open_thread(s: &mut App, id: &str) {
-    // A side chat of the open thread opens beside it (onOpenRelatedThread's openSideChatTab).
-    if crate::chat::side::open_tab(s, id) {
+    open_thread_as(s, id, false);
+}
+
+/// `alternate` is a modified click, which opens a side chat of the open thread in the place
+/// `sideThreadOpenTarget` doesn't name.
+pub fn open_thread_as(s: &mut App, id: &str, alternate: bool) {
+    // A side chat of the open thread opens beside it (onOpenRelatedThread's openSideThread).
+    if crate::chat::side::open_tab(s, id, alternate) {
         return;
     }
     let ui = &mut s.ui.shell.sidebar;
