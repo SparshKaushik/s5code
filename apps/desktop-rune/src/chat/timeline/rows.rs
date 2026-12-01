@@ -218,7 +218,7 @@ fn superseded<'a>(p: &'a Value, items: &[&'a Value]) -> (HashMap<&'a str, &'a st
     let attempts: Vec<Option<&Value>> = items.iter().map(|i| attempt_of(i, &roots, &nodes).filter(|a| s(a, "status") == "superseded")).collect();
     let event = |kind: &str| {
         LIFECYCLE.contains(&kind)
-            || matches!(kind, "checkpoint" | "subagent" | "fork" | "run_interrupt_result" | "handoff" | "link_request" | "secret_request" | "proposed_plan")
+            || matches!(kind, "checkpoint" | "subagent" | "fork" | "run_interrupt_result" | "handoff" | "link_request" | "secret_request" | "feedback_request" | "proposed_plan")
     };
     // Interrupted streams can read `completed`; only the attempt's last output proves it finished.
     let mut last: HashMap<&str, (&Value, &Value)> = HashMap::new();
@@ -254,7 +254,7 @@ fn superseded<'a>(p: &'a Value, items: &[&'a Value]) -> (HashMap<&'a str, &'a st
     for (&item, attempt) in items.iter().zip(&attempts) {
         let &Some(attempt) = attempt else { continue };
         let kind = s(item, "type");
-        let kept = matches!(kind, "user_message" | "handoff" | "system_notice" | "fork" | "secret_request" | "link_request" | "checkpoint")
+        let kept = matches!(kind, "user_message" | "handoff" | "system_notice" | "fork" | "secret_request" | "feedback_request" | "link_request" | "checkpoint")
             || LIFECYCLE.contains(&kind)
             || (kind == "subagent" && item_active(item))
             || crate::chat::details::html_render::reference(item).is_some();
@@ -280,6 +280,7 @@ fn escapes_fold(kind: &str) -> bool {
             | "run_interrupt_result"
             | "handoff"
             | "secret_request"
+            | "feedback_request"
             | "link_request"
     )
 }

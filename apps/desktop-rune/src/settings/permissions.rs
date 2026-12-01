@@ -198,7 +198,8 @@ pub fn required(method: &str) -> Option<&'static str> {
         | "scheduledTasks.runNow"
         | "scheduledTasks.rotateWebhookToken"
         | "orchestration.stopWorkflow"
-        | "orchestration.forceStopThread" => "orchestration:operate",
+        | "orchestration.forceStopThread"
+        | "agentFeedback.answerRequest" => "orchestration:operate",
         "guestShare.create" | "peerLinks.link" | "peerLinks.unlink" | "peerLinks.answerRequest" => "access:write",
         _ => return None,
     })
