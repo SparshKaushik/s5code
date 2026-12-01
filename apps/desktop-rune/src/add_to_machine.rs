@@ -12,7 +12,7 @@ use std::rc::Rc;
 use rune::{El, TextEdit, col, el, icon, row, text};
 use serde_json::{Value, json};
 
-use crate::shell::palette::add_project::{clone_destination, clone_directory_name, ensure_directory, iso_now};
+use crate::shell::palette::add_project::{clone_destination, clone_directory_path, ensure_directory, iso_now};
 use crate::theme::{self, T};
 use crate::{App, Route, data, env, icons, kit};
 
@@ -112,7 +112,7 @@ fn copy_failure_title(count: usize, label: &str) -> String {
 }
 
 /// `parseCloneUrl` from shared/cloneUrl.ts: protocol, host, path and whether a port is set.
-fn parse_clone_url(url: &str) -> Option<(Protocol, String, String, bool)> {
+pub(crate) fn parse_clone_url(url: &str) -> Option<(Protocol, String, String, bool)> {
     let url = url.trim();
     let ws = |v: &str| v.chars().any(char::is_whitespace);
     let authority = |rest: &str| -> Option<(String, String, bool)> {
@@ -240,7 +240,8 @@ pub fn targets(s: &App, project_id: &str) -> Vec<(String, String)> {
 fn default_path(s: &App, target: &str, url: &str) -> String {
     let base = config(s, target).and_then(|c| c["settings"]["addProjectBaseDirectory"].as_str()).unwrap_or("").trim();
     let initial = if base.is_empty() { "~/".to_owned() } else { ensure_directory(base) };
-    clone_destination(&initial, &clone_directory_name(url))
+    let ghq = config(s, target).is_some_and(|c| c["settings"]["ghqCloneLayout"] == true);
+    clone_destination(&initial, &clone_directory_path(url, ghq, url))
 }
 
 fn take(s: &mut App, id: u64) -> Option<s5_net::Reply> {

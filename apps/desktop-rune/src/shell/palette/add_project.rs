@@ -243,9 +243,77 @@ pub fn clone_directory_name(input: &str) -> String {
     }
     last.strip_suffix(".git").unwrap_or(last).into()
 }
+/// `getCloneDestinationPath`: a `host/owner/repo` folder takes the base's separator.
 pub fn clone_destination(directory: &str, name: &str) -> String {
     let name = name.trim();
-    if name.is_empty() { directory.into() } else { format!("{}{name}", ensure_directory(directory)) }
+    if name.is_empty() {
+        return directory.into();
+    }
+    let base = ensure_directory(directory);
+    let name = if base.ends_with('\\') { name.replace('/', "\\") } else { name.to_owned() };
+    format!("{base}{name}")
+}
+/// Client-runtime `getCloneDirectoryPath`: `<repo>`, or `<host>/<owner>/<repo>` like ghq when the
+/// environment's `ghqCloneLayout` is on and the URL names a safe folder for each part.
+pub fn clone_directory_path(remote_url: &str, ghq: bool, repository: &str) -> String {
+    ghq.then(|| clone_url_repository_path(remote_url)).flatten().unwrap_or_else(|| clone_directory_name(repository))
+}
+/// Shared `withoutScpQuery`: git sends SCP paths verbatim, so a `?` starts a pasted query only
+/// in the last segment or before a `key=`.
+fn without_scp_query(path: &str) -> &str {
+    for (i, _) in path.match_indices('?') {
+        let rest = &path[i + 1..];
+        let last_segment = !rest.trim_end_matches('/').contains('/');
+        let parameter = rest.find('=').is_some_and(|eq| !rest[..eq].contains('/'));
+        if last_segment || parameter {
+            return &path[..i];
+        }
+    }
+    path
+}
+/// `decodeURIComponent`: `None` for a malformed escape or bytes that aren't UTF-8.
+fn uri_decoded(text: &str) -> Option<String> {
+    let (bytes, mut out, mut i) = (text.as_bytes(), Vec::new(), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            out.push(u8::from_str_radix(text.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+/// Shared `UNSAFE_SEGMENT` and `WINDOWS_DEVICE_NAME`: a folder that could leave the root or that
+/// Windows can't create.
+fn unsafe_segment(segment: &str) -> bool {
+    let reserved = segment == "." || segment == ".." || segment.chars().any(|c| "\\:*?\"<>|".contains(c) || c.is_control()) || segment.ends_with([' ', '.']);
+    let lower = segment.to_lowercase();
+    let device = |stem: &str| lower.strip_prefix(stem).is_some_and(|rest| {
+        let rest = rest.trim_start_matches(' ');
+        rest.is_empty() || rest.starts_with('.')
+    });
+    let numbered = ["com", "lpt"].iter().any(|p| "0123456789¹²³".chars().any(|d| device(&format!("{p}{d}"))));
+    reserved || numbered || ["con", "prn", "aux", "nul", "conin$", "conout$"].iter().any(|stem| device(stem))
+}
+/// Shared `cloneUrlRepositoryPath`: the `<host>/<owner>/<repo>` folders ghq clones a URL into, or
+/// `None` for local paths and anything with a folder that could leave the root.
+pub fn clone_url_repository_path(url: &str) -> Option<String> {
+    let (_, host, path, _) = crate::add_to_machine::parse_clone_url(url)?;
+    let trimmed = url.trim();
+    let scp = !["ssh://", "https://", "http://"].iter().any(|scheme| trimmed.starts_with(scheme));
+    let path = if scp { without_scp_query(&path).to_owned() } else { uri_decoded(path.split(['?', '#']).next().unwrap_or(""))? };
+    let mut segments: Vec<String> = std::iter::once(host).chain(path.split('/').filter(|s| !s.is_empty()).map(str::to_owned)).collect();
+    if let Some(last) = segments.last_mut()
+        && let Some(stripped) = last.strip_suffix(".git")
+    {
+        *last = stripped.to_owned();
+    }
+    (segments.len() >= 2 && !segments.iter().any(|s| s.is_empty() || unsafe_segment(s))).then(|| segments.join("/"))
+}
+fn ghq(s: &App) -> bool {
+    config(s)["settings"]["ghqCloneLayout"] == true
 }
 fn owner_segment(s: &str, underscore: bool) -> bool {
     let b = s.as_bytes();
@@ -406,9 +474,11 @@ pub fn browsing(s: &App) -> bool {
 pub fn raw(s: &App) -> bool {
     browsing(s) || matches!(s.ui.shell.palette.page.as_str(), "add-browse" | "add-clone" | "add-new")
 }
+/// `getCloneDirectoryLeafName`: the clone's own folder, which browsing keeps at the end.
 fn pinned_name(s: &App) -> String {
+    let ghq = ghq(s);
     s.ui.shell.palette.add.clone.as_ref().and_then(|c| c.confirm.as_ref())
-        .map(|c| clone_directory_name(c.name_with_owner.as_deref().unwrap_or(&c.remote_url)))
+        .map(|c| clone_directory_path(&c.remote_url, ghq, c.name_with_owner.as_deref().unwrap_or(&c.remote_url)).rsplit('/').next().unwrap_or_default().to_owned())
         .unwrap_or_default()
 }
 pub struct View {
@@ -925,7 +995,7 @@ fn lookup(s: &mut App) {
     }
 }
 pub fn confirm(s: &mut App, confirm: Confirm) {
-    let name = clone_directory_name(confirm.name_with_owner.as_deref().unwrap_or(&confirm.input));
+    let name = clone_directory_path(&confirm.remote_url, ghq(s), confirm.name_with_owner.as_deref().unwrap_or(&confirm.input));
     let name = if name.is_empty() { clone_directory_name(&confirm.remote_url) } else { name };
     let query = clone_destination(&initial_query(s), &name);
     if let Some(flow) = &mut s.ui.shell.palette.add.clone {
@@ -1285,6 +1355,26 @@ mod tests {
         assert_eq!(expand_home("~/src", None), "~/src");
         assert_eq!(title_from_path("/home/me/my-app/"), "my-app");
         assert_eq!(compare("C:/Users/Me/"), "c:\\users\\me");
+    }
+    #[test]
+    fn ghq_clone_folders_follow_shared_clone_url_repository_path() {
+        for segment in ["CON", "nul.txt", "COM1", "LPT0", "com¹", "CONIN$", "conout$", "aux .txt", "repo.", "repo "] {
+            assert_eq!(clone_url_repository_path(&format!("https://github.com/{segment}/repo.git")), None, "{segment}");
+            assert_eq!(clone_url_repository_path(&format!("https://github.com/owner/{segment}.git")), None, "{segment}");
+        }
+        assert_eq!(clone_url_repository_path("https://github.com/acme/repo.git").as_deref(), Some("github.com/acme/repo"));
+        assert_eq!(clone_url_repository_path("ssh://git@gitlab.com:2222/group/sub/repo.git").as_deref(), Some("gitlab.com/group/sub/repo"));
+        assert_eq!(clone_url_repository_path("C:/repos/project.git"), None);
+        assert_eq!(clone_url_repository_path("https://host.example/Research%20Tools/r%C3%A9sum%C3%A9.git").as_deref(), Some("host.example/Research Tools/résumé"));
+        assert_eq!(clone_url_repository_path("https://host.example/team/repo%2520name.git").as_deref(), Some("host.example/team/repo%20name"));
+        assert_eq!(clone_url_repository_path("https://host.example/team/%2e%2e/repo.git"), None);
+        assert_eq!(clone_url_repository_path("https://host.example/team/bad%FF.git"), None);
+        assert_eq!(clone_url_repository_path("git@forge.example:team#1/spec#2026.git").as_deref(), Some("forge.example/team#1/spec#2026"));
+        assert_eq!(clone_url_repository_path("git@host:team/repo.git?ref=feature/main").as_deref(), Some("host/team/repo"));
+        assert_eq!(clone_directory_path("https://github.com/acme/widgets.git", true, "acme/widgets"), "github.com/acme/widgets");
+        assert_eq!(clone_directory_path("https://github.com/acme/widgets.git", false, "acme/widgets"), "widgets");
+        assert_eq!(clone_destination("~/code", "github.com/acme/widgets"), "~/code/github.com/acme/widgets");
+        assert_eq!(clone_destination("C:\\code\\", "github.com/acme/widgets"), "C:\\code\\github.com\\acme\\widgets");
     }
     #[test]
     fn clone_names_and_urls() {

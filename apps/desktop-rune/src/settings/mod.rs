@@ -51,6 +51,7 @@ mod diagnostics;
 mod resource_telemetry;
 mod licenses;
 mod secrets;
+pub(crate) mod secret_check;
 pub(crate) mod tasks;
 pub(crate) mod themes;
 mod vivid;
@@ -154,6 +155,7 @@ pub struct Ui {
     pub devices: devices::Ui,
     pub session: permissions::Session,
     pub secrets: secrets::Ui,
+    pub secret_check: secret_check::Ui,
     pub diagnostics: diagnostics::Ui,
     pub resource_telemetry: resource_telemetry::Ui,
     pub licenses: licenses::Ui,
@@ -673,7 +675,7 @@ pub fn poll(s: &mut App) -> bool {
         s.navigate(Route::Settings("general".into()));
     }
     let diagnostics = matches!(&s.route, Route::Settings(p) if p == "diagnostics") && (diagnostics::tick(s) | resource_telemetry::tick(s));
-    let mut changed = diagnostics | commit_edits(s, false) | licenses::poll(s) | add_provider::poll(s) | acp_icons::poll(s) | auth_terminal::poll(s) | source_control::poll(s) | storage::poll(s) | connections::poll(s) | devices::poll(s) | permissions::poll(s) | telemetry::poll(s) | providers::poll(s) | about::poll(s) | tasks::poll(s) | themes::poll(s) | snapshots::poll(s) | connect::poll(s);
+    let mut changed = diagnostics | commit_edits(s, false) | licenses::poll(s) | add_provider::poll(s) | acp_icons::poll(s) | auth_terminal::poll(s) | source_control::poll(s) | storage::poll(s) | connections::poll(s) | devices::poll(s) | permissions::poll(s) | telemetry::poll(s) | providers::poll(s) | about::poll(s) | tasks::poll(s) | themes::poll(s) | snapshots::poll(s) | connect::poll(s) | secret_check::poll(s);
     for id in ids {
         if let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) {
             let method = s.ui.settings.pending.remove(&id).unwrap();
@@ -1347,6 +1349,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     }
     tasks::editor(s, t, &mut overlays);
     background::overlays(s, t, &mut overlays);
+    storage::overlays(s, t, &mut overlays);
     about::overlays(s, t, &mut overlays);
     checkout_grouping::overlays(s, t, &mut overlays);
     thread_details::overlay(s, t, &mut overlays);
@@ -1649,6 +1652,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene(s, "maintenance");
         storage::scene_database(s);
     }),
+    ("settings-maintenance-database-reclaim", |s| {
+        scene(s, "maintenance");
+        storage::scene_reclaim(s, false);
+    }),
+    ("settings-maintenance-database-reclaim-confirm", |s| {
+        scene(s, "maintenance");
+        storage::scene_reclaim(s, true);
+    }),
     ("settings-labs", |s| scene(s, "labs")),
     ("settings-about", |s| scene(s, "about")),
     ("settings-about-managed", |s| {
@@ -1860,6 +1871,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-providers-add-hub-secret-invalid", |s| {
         scene(s, "providers");
         providers::scene_usage(s, "add-secret-invalid");
+    }),
+    ("settings-providers-add-hub-secret-check", |s| {
+        scene(s, "providers");
+        providers::scene_usage(s, "add-secret-check");
     }),
     ("settings-providers-remove-hub", |s| {
         scene(s, "providers");
@@ -2130,7 +2145,7 @@ pub fn on_key(s: &mut App, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             picker.close();
             return true;
         }
-        if s.ui.settings.open_select.take().is_some() || background::escape(s) {
+        if s.ui.settings.open_select.take().is_some() || background::escape(s) || storage::escape(s) {
             return true;
         }
         if themes::open_vsx::escape(s) {

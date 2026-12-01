@@ -41,6 +41,20 @@ pub struct Maintenance {
     watching: Vec<String>,
     pub(super) dialog: bool,
     pub(super) tip: bool,
+    /// Web `ReclaimRow`'s confirmation, for one environment's database.
+    reclaim: Option<Reclaim>,
+    /// `server.reclaimDatabaseSpace` requests in flight.
+    reclaiming: Vec<(u64, Reclaim)>,
+    /// Environment keys asked to reclaim; they read "Restarting…" until a failure reports back.
+    requested: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Reclaim {
+    key: String,
+    label: String,
+    amount: String,
+    minutes: i64,
 }
 
 fn capability(s: &App, name: &str) -> bool {
@@ -297,6 +311,7 @@ fn recommendations(mut found: Vec<(String, String, Value)>, dismissed: &[String]
 /// 1 GiB of freed pages, until dismissed for that environment.
 fn database(s: &App, t: &T) -> Option<El> {
     let ui = &s.ui.settings.maintenance;
+    let mut keys = std::collections::HashMap::new();
     let statuses: Vec<(String, Value)> = if ui.scene.is_empty() {
         database_environments(s)
             .into_iter()
@@ -314,6 +329,7 @@ fn database(s: &App, t: &T) -> Option<El> {
             // Saved environments are keyed by their environment id.
             let id = if key == env::LOCAL { env::local_id(s).unwrap_or_else(|| key.clone()) } else { key.clone() };
             let label = Some(env::label(s, &key)).filter(|l| !l.is_empty()).unwrap_or_else(|| id.clone());
+            keys.insert(id.clone(), key);
             (id, label, status)
         })
         .collect();
@@ -321,14 +337,147 @@ fn database(s: &App, t: &T) -> Option<El> {
     if visible.is_empty() {
         return None;
     }
-    let header = super::connections::info_row(
-        t,
-        "Reclaim freed database space",
-        "Old history is cleaned up automatically, but these databases still hold the freed space. Run the command on each machine to return it to disk; it pauses and restarts the background service. Quit the desktop app first if it hosts the environment.",
-    );
-    let mut rows = vec![header];
-    rows.extend(visible.into_iter().map(|(id, label, status)| database_row(t, id, &label, &status)));
+    let visible: Vec<(String, String, Value, Option<String>)> = visible
+        .into_iter()
+        .map(|(id, label, status)| {
+            let key = keys.get(&id).cloned().unwrap_or_else(|| id.clone());
+            let reclaimable = status["canReclaim"] == true && super::permissions::can_on(s, &key, "environment:maintain");
+            (id, label, status, reclaimable.then_some(key))
+        })
+        .collect();
+    let description = if visible.iter().all(|v| v.3.is_some()) {
+        "These databases still hold space freed by history cleanup."
+    } else {
+        "These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment."
+    };
+    let mut rows = vec![super::connections::info_row(t, "Reclaim freed database space", description)];
+    rows.extend(visible.into_iter().map(|(id, label, status, key)| match key {
+        Some(key) => reclaim_row(s, t, id, key, &label, &status),
+        None => database_row(t, id, &label, &status),
+    }));
     Some(c::section("Database", rows, t))
+}
+
+/// Contracts' `databaseReclaimMinutes`: about two minutes per live GiB, at least one.
+fn reclaim_minutes(status: &Value) -> i64 {
+    let bytes = |field: &str| status[field].as_f64().unwrap_or_default();
+    let live = (bytes("databaseBytes") - bytes("reclaimableBytes")) / COMPACTION_RECOMMENDED_BYTES;
+    ((live / 2.0).ceil() as i64).max(1)
+}
+
+fn gib(status: &Value) -> String {
+    format!("{:.1} GiB", status["reclaimableBytes"].as_f64().unwrap_or_default() / COMPACTION_RECOMMENDED_BYTES)
+}
+
+/// Web `ReclaimRow`: restart that machine's T3 Code to rebuild its database, after confirming.
+fn reclaim_row(s: &App, t: &T, id: String, key: String, label: &str, status: &Value) -> El {
+    let (amount, minutes) = (gib(status), reclaim_minutes(status));
+    let failure = status["reclaimFailure"].as_str();
+    // A failed repair reports back after the restart, which ends the wait.
+    let restarting = failure.is_none() && s.ui.settings.maintenance.requested.contains(&key);
+    let description = match failure {
+        Some(reason) => format!("The last attempt failed: {reason}"),
+        None => format!("Restarts T3 Code there. It will be offline for about {minutes} min."),
+    };
+    let reclaim = Reclaim { key, label: label.to_owned(), amount: amount.clone(), minutes };
+    let controls = row()
+        .gap(6.0)
+        .child(
+            crate::kit::Button::new(if restarting { "Restarting…" } else { "Reclaim" })
+                .variant("outline")
+                .size("xs")
+                .disabled(restarting)
+                .on_press(move |s: &mut App| s.ui.settings.maintenance.reclaim = Some(reclaim.clone()))
+                .build(t),
+        )
+        .child(crate::kit::Button::new("Dismiss").variant("ghost").size("xs").on_press(move |s: &mut App| dismiss(s, &id)).build(t));
+    row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(32.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(text(format!("{amount} on {label}")).font(theme::SM_MEDIUM).color(t.c.foreground))
+                .child(text(description).font(theme::TEXT_XS).color(t.c.muted_foreground).wrap()),
+        )
+        .child(controls)
+}
+
+fn start_reclaim(s: &mut App) {
+    let Some(reclaim) = s.ui.settings.maintenance.reclaim.take() else { return };
+    let Some(id) = env::net_of(s, &reclaim.key).map(|net| net.request("server.reclaimDatabaseSpace", json!({}))) else { return };
+    let ui = &mut s.ui.settings.maintenance;
+    if !ui.requested.contains(&reclaim.key) {
+        ui.requested.push(reclaim.key.clone());
+    }
+    ui.reclaiming.push((id, reclaim));
+}
+
+/// Answers to `server.reclaimDatabaseSpace`: a toast either way; success re-reads the status.
+fn poll_reclaims(s: &mut App) -> bool {
+    if s.ui.settings.maintenance.reclaiming.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for (id, reclaim) in std::mem::take(&mut s.ui.settings.maintenance.reclaiming) {
+        // `env::drain` hands a parked environment's replies to `App::src`.
+        let reply = s.src.net().and_then(|n| n.take_reply(id)).or_else(|| env::net_of(s, &reclaim.key).and_then(|n| n.take_reply(id)));
+        let Some(reply) = reply else {
+            s.ui.settings.maintenance.reclaiming.push((id, reclaim));
+            continue;
+        };
+        changed = true;
+        let Reclaim { key, label, amount, minutes } = reclaim;
+        match reply {
+            Ok(_) => {
+                crate::shell::palette::toast_success(
+                    s,
+                    &format!("Reclaiming {amount} on {label}"),
+                    Some(&format!("T3 Code there restarts and is back in about {minutes} min.")),
+                );
+                if let Some(net) = env::net_of(s, &key) {
+                    net.unwatch_resource(DATABASE, json!({}));
+                    net.watch_resource(DATABASE, json!({}));
+                }
+            }
+            Err(error) => {
+                s.ui.settings.maintenance.requested.retain(|k| *k != key);
+                let detail = crate::shell::palette::error_message(&error, "An error occurred.");
+                crate::shell::palette::toast_error(s, &format!("Could not reclaim space on {label}"), Some(&detail));
+            }
+        }
+    }
+    changed
+}
+
+pub(super) fn escape(s: &mut App) -> bool {
+    s.ui.settings.maintenance.reclaim.take().is_some()
+}
+
+/// Web `ReclaimRow`'s confirmation.
+pub(super) fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
+    let Some(reclaim) = &s.ui.settings.maintenance.reclaim else { return };
+    let close = |s: &mut App| s.ui.settings.maintenance.reclaim = None;
+    crate::kit::Dialog::new("reclaim-database", format!("Reclaim {} on {}?", reclaim.amount, reclaim.label))
+        .open(true)
+        .alert()
+        .description(format!(
+            "T3 Code on {} stops, rebuilds its database, and starts again. It will be offline for about {} min. Running agents stop when it restarts.",
+            reclaim.label, reclaim.minutes
+        ))
+        .on_close(close)
+        .child(
+            row()
+                .gap(8.0)
+                .child(crate::kit::Button::new("Cancel").variant("outline").on_press(close).build(t))
+                .child(crate::kit::Button::new("Restart and reclaim").on_press(start_reclaim).build(t)),
+        )
+        .build(t, layers);
 }
 
 fn database_row(t: &T, id: String, label: &str, status: &Value) -> El {
@@ -362,6 +511,18 @@ fn database_row(t: &T, id: String, label: &str, status: &Value) -> El {
         .child(controls)
 }
 
+/// Scene: a database this connection can reclaim in place, its confirmation open or not.
+pub(super) fn scene_reclaim(s: &mut App, confirm: bool) {
+    scene_database(s);
+    if let Some((key, status)) = s.ui.settings.maintenance.scene.first_mut() {
+        status["canReclaim"] = json!(true);
+        if confirm {
+            let reclaim = Reclaim { key: key.clone(), label: "This machine".into(), amount: gib(status), minutes: reclaim_minutes(status) };
+            s.ui.settings.maintenance.reclaim = Some(reclaim);
+        }
+    }
+}
+
 /// Scene: a database still holding freed pages.
 pub(super) fn scene_database(s: &mut App) {
     let status = |gib: f64| {
@@ -392,8 +553,9 @@ pub fn poll(s: &mut App) -> bool {
         s.ui.settings.maintenance.dismissed = Some(ui_prefs().get::<Vec<String>>(DISMISSED_KEY).unwrap_or_default());
     }
     watch_databases(s);
-    let Some(id) = s.ui.settings.maintenance.run else { return false };
-    let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) else { return false };
+    let reclaimed = poll_reclaims(s);
+    let Some(id) = s.ui.settings.maintenance.run else { return reclaimed };
+    let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) else { return reclaimed };
     s.ui.settings.maintenance.run = None;
     let environment = environment_label(s);
     match reply {

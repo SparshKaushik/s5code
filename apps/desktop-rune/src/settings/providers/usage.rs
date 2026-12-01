@@ -359,6 +359,14 @@ fn key_field(s: &App, t: &T, popups: &mut Vec<El>) -> El {
                 .build(t).spellcheck(false)
                 .single_line()
                 .label("Management key reference");
+            // Web shows the check once a valid reference is committed in the field.
+            let check = ui.key_source.as_deref().filter(|p| !ui.key_rejected && valid_reference(p, &ui.key_reference.text)).and_then(|provider| {
+                super::super::secret_check::button(s, t, "usage-hub-key", provider, ui.key_reference.text.trim(), "Check Management key", false)
+            });
+            let input = match check {
+                Some(check) => row().w_full().gap(6.0).center_y().child(col().grow(1.0).min_w(0.0).child(input)).child(check),
+                None => input,
+            };
             let mut column = col().grow(1.0).min_w(0.0).gap(4.0).child(input);
             if ui.key_rejected {
                 column = column.child(text(INVALID_REFERENCE).font(theme::TEXT_XS).color(t.c.destructive).wrap());
@@ -603,7 +611,7 @@ pub fn scene(s: &mut App, open: &str) {
         }
         "remove" => s.ui.settings.providers_ui.usage.removing = Some("cliproxy-hub.example.ts.net-8318".into()),
         // The key's source menu open, and a refused 1Password reference.
-        "add-secret" | "add-secret-invalid" => {
+        "add-secret" | "add-secret-invalid" | "add-secret-check" => {
             stage(s, json!({"secretProviders": {"personal": {"kind": "one_password", "label": "Personal", "config": {"account": "my.1password.com"}}}}));
             if let crate::data::Source::Fixture(state) = &mut s.src {
                 state.config.get_or_insert_with(|| json!({}))["secretReferences"] = json!(true);
@@ -613,6 +621,13 @@ pub fn scene(s: &mut App, open: &str) {
             ui.url = TextEdit::new("https://hub.example.ts.net:8318".to_owned());
             if open == "add-secret" {
                 ui.key_source_open = true;
+            } else if open == "add-secret-check" {
+                // A valid reference with the server's check offered beside it.
+                ui.key_source = Some("personal".into());
+                ui.key_reference = TextEdit::new("op://vault/item/field".to_owned());
+                if let crate::data::Source::Fixture(state) = &mut s.src {
+                    state.config.get_or_insert_with(|| json!({}))["environment"]["capabilities"]["secretSourceCheck"] = json!(true);
+                }
             } else {
                 ui.key_source = Some("personal".into());
                 ui.key_reference = TextEdit::new("op://vault/item".to_owned());
