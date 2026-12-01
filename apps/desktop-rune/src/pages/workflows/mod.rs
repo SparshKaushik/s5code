@@ -66,7 +66,7 @@ impl Read {
             changed |= self.result.take().is_some();
         }
         if let Some((env, id)) = &self.pending {
-            if let Some(reply) = super::pull_requests::take(s, env, *id) {
+            if let Some(reply) = reply(s, env, *id) {
                 self.pending = None;
                 if same_item {
                     self.result =
@@ -169,6 +169,7 @@ fn select_environment(s: &mut App, env: &str) {
     ui(s).workflow = None;
     ui(s).show_skipped = false;
     ui(s).menu = None;
+    ui(s).script_path = None;
     select_run(s, env, None);
 }
 
@@ -234,7 +235,7 @@ pub fn poll(s: &mut App) -> bool {
         changed |= refresh_watch(s, env);
     }
     for write in std::mem::take(&mut ui(s).writes) {
-        let Some(reply) = super::pull_requests::take(s, &write.environment, write.id) else {
+        let Some(reply) = reply(s, &write.environment, write.id) else {
             ui(s).writes.push(write);
             continue;
         };
@@ -268,6 +269,15 @@ pub fn poll(s: &mut App) -> bool {
     }
     ui(s).run = read;
     changed | definitions::poll(s, route.as_ref()) | transcript::poll(s) | poll_about(s)
+}
+
+fn reply(s: &mut App, env: &str, id: u64) -> Option<Result<Value, Value>> {
+    super::pull_requests::take(s, env, id).or_else(|| {
+        crate::env::source(s, env)
+            .and_then(crate::data::Source::net_ref)
+            .is_none()
+            .then(|| Err(json!({"message": "The environment disconnected."})))
+    })
 }
 
 fn message(error: &Value, fallback: &str) -> String {
@@ -309,7 +319,7 @@ fn button(label: impl Into<String>) -> Button {
 }
 
 fn note(label: impl Into<String>, t: &T) -> El {
-    text(label.into())
+    text(label)
         .font(theme::TEXT_SM)
         .color(t.c.muted_foreground)
         .wrap()
@@ -545,4 +555,45 @@ pub(crate) fn from_step(s: &App, origin: &Value, t: &T) -> Option<El> {
             .build(t)
             .help("Open workflow run"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Source;
+
+    #[test]
+    fn run_actions_stay_with_their_server_and_require_its_scope() {
+        let mut s = App::new();
+        let (mut net, sent) = s5_net::Net::in_memory_sent("http://remote.test");
+        net.state_mut().conn = s5_net::Conn::Open;
+        net.state_mut().shell_ready = true;
+        net.state_mut().config = Some(json!({"settings": {"workflowsEnabled": true}}));
+        crate::env::park(&mut s, "remote", Source::Live(net));
+        let input = json!({"runId": "run-1"});
+        let location = Location {
+            environment: Some("remote".into()),
+            run: Some("run-1".into()),
+            ..Location::default()
+        };
+        assert_eq!(environment(&s, &location).as_deref(), Some("remote"));
+        permissions::set_session(
+            &mut s,
+            "remote",
+            json!({"authenticated": true, "permissions": ["orchestration:read"]}),
+        );
+        write(&mut s, "remote", "workflows.resume", input.clone());
+        assert!(sent.requests().is_empty());
+        permissions::set_session(
+            &mut s,
+            "remote",
+            json!({"authenticated": true, "permissions": ["orchestration:operate"]}),
+        );
+        write(&mut s, "remote", "workflows.resume", input.clone());
+        write(&mut s, "remote", "workflows.cancel", input.clone());
+        let requests = sent.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].1, "workflows.resume");
+        assert_eq!(requests[0].2, input);
+    }
 }

@@ -52,25 +52,33 @@ pub(super) fn apply(snapshot: &mut Value, frame: Value) {
     if snapshot.is_null() {
         return;
     }
-    let mut runs = merge(
-        values(snapshot, "runs"),
-        values(&frame, "runs"),
-        values(&frame, "removed")
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-        |run| field(run, "runId").to_owned(),
-    );
-    runs.sort_by(|left, right| field(right, "startedAt").cmp(field(left, "startedAt")));
-    let mut questions = merge(
-        values(snapshot, "questions"),
-        values(&frame, "questions"),
-        values(&frame, "closed").iter().map(question_key),
-        question_key,
-    );
-    questions.sort_by(|left, right| field(left, "askedAt").cmp(field(right, "askedAt")));
-    snapshot["runs"] = Value::Array(runs);
-    snapshot["questions"] = Value::Array(questions);
+    let changed_runs = values(&frame, "runs");
+    let removed_runs = values(&frame, "removed");
+    if !changed_runs.is_empty() || !removed_runs.is_empty() {
+        let mut runs = merge(
+            values(snapshot, "runs"),
+            changed_runs,
+            removed_runs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+            |run| field(run, "runId").to_owned(),
+        );
+        runs.sort_by(|left, right| field(right, "startedAt").cmp(field(left, "startedAt")));
+        snapshot["runs"] = Value::Array(runs);
+    }
+    let changed_questions = values(&frame, "questions");
+    let closed_questions = values(&frame, "closed");
+    if !changed_questions.is_empty() || !closed_questions.is_empty() {
+        let mut questions = merge(
+            values(snapshot, "questions"),
+            changed_questions,
+            closed_questions.iter().map(question_key),
+            question_key,
+        );
+        questions.sort_by(|left, right| field(left, "askedAt").cmp(field(right, "askedAt")));
+        snapshot["questions"] = Value::Array(questions);
+    }
 }
 
 fn merge<K: std::hash::Hash + Eq>(
@@ -263,7 +271,7 @@ pub(super) fn view(
                 .as_deref()
                 .is_none_or(|workflow| entry.workflows.contains(workflow))
     };
-    let mut rows = col().w_full().p(8.0).gap(3.0);
+    let mut rows = col().w_full().p(8.0).gap(3.0).virtualize(34.0);
     for entry in listed.iter().filter(matches) {
         let run = entry.root;
         let id = field(run, "runId").to_owned();
@@ -490,9 +498,18 @@ fn feed(s: &App, env: &str, id: &str, t: &T) -> El {
             feed = feed.child(step_card(s, env, step, t));
         }
         for reference in values(detail, "references") {
-            if let Some(link) = web_link(field(reference, "title"), &reference["url"], t) {
-                feed = feed.child(link);
-            }
+            let title = field(reference, "title");
+            let link = if reference["kind"] == "thread" {
+                let label = if title.is_empty() {
+                    "Transcript"
+                } else {
+                    title
+                };
+                thread_button(s, env, &reference["address"], label, t)
+            } else {
+                web_link(title, &reference["url"], t)
+            };
+            feed = feed.children(link);
         }
     } else {
         feed = feed.child(note(u.run.error().unwrap_or("Loading steps…"), t));

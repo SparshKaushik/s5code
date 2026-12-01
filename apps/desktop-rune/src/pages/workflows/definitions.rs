@@ -77,7 +77,7 @@ pub(super) fn poll(s: &mut App, route: Option<&Location>) -> bool {
     let finished = u
         .pending
         .as_ref()
-        .and_then(|write| super::super::pull_requests::take(s, &write.environment, write.id));
+        .and_then(|write| reply(s, &write.environment, write.id));
     let mut changed = finished.is_some();
     if let Some(reply) = finished {
         let write = u.pending.take().expect("reply matches pending write");
@@ -191,7 +191,11 @@ fn open(s: &mut App, env: &str, file: Option<String>) {
 
 fn file_name(input: &str) -> Option<String> {
     let input = input.trim();
-    if input.is_empty() || matches!(input, "." | "..") || input.contains(['/', '\\', '\0']) {
+    let mut bytes = input.bytes();
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if !bytes.next().is_some_and(word)
+        || !bytes.all(|byte| word(byte) || matches!(byte, b'.' | b'-'))
+    {
         return None;
     }
     Some(
@@ -226,11 +230,7 @@ fn mutate(s: &mut App, key: &File, action: &'static str) {
     };
     let file = disk_file(catalog, &key.1);
     let input = if action == SAVE {
-        let Some(draft) = u
-            .drafts
-            .get(key)
-            .filter(|draft| draft.dirty() || file.is_none())
-        else {
+        let Some(draft) = u.drafts.get(key).filter(|draft| draft.dirty()) else {
             return;
         };
         json!({"name": key.1, "source": draft.edit.text})
@@ -285,13 +285,12 @@ pub(super) fn view(s: &App, env: &str, location: &Location, t: &T) -> El {
     };
     let mut body = col().w_full().max_w(960.0).p(16.0).gap(12.0);
     if !online {
-        body = body.child(note(
-            format!(
-                "{} is not connected. Your draft is kept here.",
-                crate::env::label(s, env)
-            ),
-            t,
-        ));
+        let status = if connected(s, env) {
+            "has Workflows turned off"
+        } else {
+            "is not connected"
+        };
+        body = body.child(note(format!("{} {status}.", crate::env::label(s, env)), t));
     }
     let notice_key = (env.to_owned(), location.file.clone().unwrap_or_default());
     if let Some((_, title, errors)) = u.notice.as_ref().filter(|(key, _, _)| key == &notice_key) {
@@ -406,7 +405,7 @@ fn editor(s: &App, catalog: &Value, key: File, name: &str, mut body: El, t: &T) 
     let disk = disk_file(catalog, name);
     let busy = u.pending.is_some();
     let editable = can_write(s, &key.0, SAVE) || !connected(s, &key.0);
-    let savable = can_write(s, &key.0, SAVE) && !busy && (draft.dirty() || disk.is_none());
+    let savable = can_write(s, &key.0, SAVE) && !busy && draft.dirty();
     let (back, save) = (key.0.clone(), key.clone());
     let mut actions = row()
         .gap(6.0)
@@ -497,6 +496,13 @@ fn editor(s: &App, catalog: &Value, key: File, name: &str, mut body: El, t: &T) 
         .key(format!("workflow-definition-{}-{}", key.0, key.1))
         .w_full();
     body.child(edit)
+        .on_key(move |s: &mut App, event: &rune::KeyEvent, _| {
+            if !event.is_command('s') || event.mods.alt || event.mods.shift {
+                return false;
+            }
+            mutate(s, &key, SAVE);
+            true
+        })
 }
 
 pub(super) fn scene(s: &mut App) {
