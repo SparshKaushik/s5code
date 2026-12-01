@@ -1895,6 +1895,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-theme-editor-resized", |s| theme_editor_scene(s, "resized")),
     ("settings-theme-editor-picker", |s| theme_editor_scene(s, "picker")),
     ("settings-providers-codex-managed", providers_codex_managed),
+    ("settings-providers-codex-remove-connection", |s| {
+        providers_codex_managed(s);
+        providers::codex::scene_picker(s, "codex");
+    }),
     ("settings-providers-custom-model-options", providers_custom_model_options),
     ("settings-providers-custom-model-copy-from", |s| {
         providers_custom_model_options(s);

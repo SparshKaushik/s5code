@@ -949,16 +949,19 @@ fn auth(discovery: Option<&Value>, kind: &str, field: &str) -> Option<String> {
 }
 
 /// The provider cards in the web's order: ready first, then by label.
-fn provider_order(discovery: Option<&Value>) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..add_project::PROVIDERS.len()).collect();
+fn provider_order(discovery: Option<&Value>, settings: &Value) -> Vec<usize> {
+    // Only hosts the environment offers (`offeredSourceControlProviders`).
+    let mut order: Vec<usize> = (0..add_project::PROVIDERS.len()).filter(|i| add_project::offered(settings, add_project::PROVIDERS[*i].kind)).collect();
     order.sort_by_key(|i| (!readiness(discovery, add_project::PROVIDERS[*i].kind).0, add_project::PROVIDERS[*i].label));
     order
 }
 
 /// The chosen provider when ready, else the first ready one, else the choice or GitHub.
-fn publish_provider(p: &Publish, discovery: Option<&Value>) -> usize {
+/// A host turned off after it was picked doesn't stay selected.
+fn publish_provider(p: &Publish, discovery: Option<&Value>, settings: &Value) -> usize {
     let ready = |i: usize| readiness(discovery, add_project::PROVIDERS[i].kind).0;
-    p.provider.filter(|i| ready(*i)).or_else(|| provider_order(discovery).into_iter().find(|i| ready(*i))).or(p.provider).unwrap_or(0)
+    let chosen = p.provider.filter(|i| add_project::offered(settings, add_project::PROVIDERS[*i].kind));
+    chosen.filter(|i| ready(*i)).or_else(|| provider_order(discovery, settings).into_iter().find(|i| ready(*i))).or(chosen).unwrap_or(0)
 }
 
 fn publish_host(kind: &str, signed_in: Option<String>) -> String {
@@ -980,7 +983,7 @@ fn publish_repository(s: &App, p: &Publish) -> String {
     let discovery = s.ui.chat.details.git.discovery.as_ref();
     match &p.repository {
         Some(edit) => edit.text.clone(),
-        None => auth(discovery, add_project::PROVIDERS[publish_provider(p, discovery)].kind, "account").map(|a| format!("{a}/")).unwrap_or_default(),
+        None => auth(discovery, add_project::PROVIDERS[publish_provider(p, discovery, crate::settings::server_settings(s))].kind, "account").map(|a| format!("{a}/")).unwrap_or_default(),
     }
 }
 
@@ -990,7 +993,7 @@ fn can_publish(s: &App, p: &Publish) -> bool {
     let mut parts = repository.trim().splitn(2, '/');
     let owner = parts.next().unwrap_or("").trim();
     let name = parts.next().unwrap_or("").trim();
-    readiness(discovery, add_project::PROVIDERS[publish_provider(p, discovery)].kind).0 && p.pending.is_none() && !owner.is_empty() && !name.is_empty()
+    readiness(discovery, add_project::PROVIDERS[publish_provider(p, discovery, crate::settings::server_settings(s))].kind).0 && p.pending.is_none() && !owner.is_empty() && !name.is_empty()
 }
 
 fn submit_publish(s: &mut App) {
@@ -998,7 +1001,7 @@ fn submit_publish(s: &mut App) {
     if !can_publish(s, p) {
         return;
     }
-    let provider = add_project::PROVIDERS[publish_provider(p, s.ui.chat.details.git.discovery.as_ref())].kind;
+    let provider = add_project::PROVIDERS[publish_provider(p, s.ui.chat.details.git.discovery.as_ref(), crate::settings::server_settings(s))].kind;
     let remote = Some(p.remote.text.trim()).filter(|r| !r.is_empty()).unwrap_or("origin").to_string();
     let payload = json!({
         "cwd": cwd(s),
@@ -1030,7 +1033,7 @@ fn publish_dialog(s: &App, t: &T, out: &mut Vec<El>) {
     let Some(p) = &s.ui.chat.details.git.publish else { return };
     let k = kit::theme(t);
     let discovery = s.ui.chat.details.git.discovery.as_ref();
-    let provider = publish_provider(p, discovery);
+    let provider = publish_provider(p, discovery, crate::settings::server_settings(s));
     let info = &add_project::PROVIDERS[provider];
     let label = |text_: String| text(text_).font(theme::XS_MEDIUM).color(t.c.foreground);
     let steps = ["Provider", "Repository", "Summary"];
@@ -1060,7 +1063,7 @@ fn publish_dialog(s: &App, t: &T, out: &mut Vec<El>) {
     match p.step {
         0 => {
             let mut grid = col().w_full().gap(8.0);
-            let order = provider_order(discovery);
+            let order = provider_order(discovery, crate::settings::server_settings(s));
             for pair in order.chunks(2) {
                 let mut line = row().w_full().gap(8.0);
                 for &i in pair {

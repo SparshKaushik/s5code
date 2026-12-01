@@ -41,6 +41,8 @@ enum Step {
     Reconnect,
     /// `chatGptImportProfile` after one.
     Import,
+    /// `provider.auth.removeMethod` from the account picker.
+    Remove,
     Other,
 }
 
@@ -205,6 +207,12 @@ pub fn poll(s: &mut App) -> bool {
                 end_handoff(s);
                 let ui = &mut s.ui.settings.providers_ui.codex;
                 (ui.awaiting, ui.transfer_failed) = (Some(id), false);
+            }
+            (Ok(_), Step::Remove) => {
+                // The provider's snapshot still lists the removed account until it is refreshed.
+                if let Some(net) = s.src.net() {
+                    net.request("server.refreshProviders", json!({"instanceId": id}));
+                }
             }
             (Ok(_), Step::Other) => {}
             (Err(error), step) => {
@@ -753,6 +761,17 @@ pub(crate) fn scene(s: &mut App, auth: Value, install: Value) {
     s.ui.settings.providers_ui.codex.scene = Some((auth, install));
 }
 
+/// Scene: the account picker on a saved ChatGPT profile that can be removed.
+pub(crate) fn scene_picker(s: &mut App, id: &str) {
+    let profile = "chatgpt-profile:work";
+    let auth = json!({"phase": "idle", "flowId": null, "methods": [
+        {"id": "chatgpt", "name": "ChatGPT"},
+        {"id": profile, "name": "work@example.com", "accountEmail": "work@example.com", "canRemove": true},
+    ]});
+    scene(s, auth, json!({"phase": "idle", "installedVersion": "0.9.0", "source": "managed"}));
+    s.ui.settings.providers_ui.codex.picker = Some((id.to_owned(), profile.to_owned()));
+}
+
 pub fn escape(s: &mut App) -> bool {
     s.ui.settings.providers_ui.codex.picker.take().is_some()
 }
@@ -768,12 +787,16 @@ fn open_picker(s: &mut App, id: &str) {
 /// Web's `ChatGptAccountPicker`: a saved ChatGPT profile, or a different account.
 pub fn picker(s: &App, t: &T, layers: &mut Vec<El>) {
     let Some((id, selected)) = s.ui.settings.providers_ui.codex.picker.clone() else { return };
-    let methods: Vec<Value> = resource(s, "provider.auth.subscribe", json!({"instanceId": id})).and_then(|a| a["methods"].as_array()).cloned().unwrap_or_default();
+    let scene = s.ui.settings.providers_ui.codex.scene.as_ref().map(|(auth, _)| auth);
+    let methods: Vec<Value> = resource(s, "provider.auth.subscribe", json!({"instanceId": id})).or(scene).and_then(|a| a["methods"].as_array()).cloned().unwrap_or_default();
     let mut options: Vec<(String, String)> = methods
         .iter()
         .filter_map(|m| Some((m["id"].as_str().filter(|i| i.starts_with("chatgpt-profile:"))?.to_owned(), m["name"].as_str().unwrap_or("").to_owned())))
         .collect();
     options.push((CHANGE_ACCOUNT.into(), "Use a different account".into()));
+    // A removed account falls back to the first one left, as web's `selectedMethodId`.
+    let selected = if options.iter().any(|(m, _)| *m == selected) { selected } else { options[0].0.clone() };
+    let removable = methods.iter().any(|m| m["id"] == selected.as_str() && m["canRemove"] == true);
     let mut list = col().w_full().gap(8.0).role("radiogroup").label("ChatGPT account to connect");
     for (method, name) in options {
         let chosen = method == selected;
@@ -806,23 +829,40 @@ pub fn picker(s: &App, t: &T, layers: &mut Vec<El>) {
         );
     }
     let close = |s: &mut App| s.ui.settings.providers_ui.codex.picker = None;
-    kit::Dialog::new("codex-account-picker", "Reconnect ChatGPT")
+    let ui = &s.ui.settings.providers_ui.codex;
+    let busy = ui.pending.is_some();
+    let mut footer = row().w_full().gap(8.0).justify_end();
+    if removable {
+        let (remove_id, method) = (id.clone(), selected.clone());
+        let allowed = super::super::permissions::can(s, "providers:manage");
+        let remove = kit::Button::new("Remove connection")
+            .variant("ghost")
+            .size("sm")
+            .disabled(busy || !allowed)
+            .on_press(move |s: &mut App| send(s, &remove_id, Step::Remove, "provider.auth.removeMethod", json!({"instanceId": remove_id, "methodId": method})))
+            .build(t);
+        footer = footer.child(if allowed { remove } else { super::super::permissions::inert("codex-remove-connection", remove, "This connection doesn't have permission to do this.".to_owned()) });
+    }
+    let chosen = selected.clone();
+    footer = footer.child(
+        kit::Button::new("Continue with ChatGPT")
+            .size("sm")
+            .disabled(busy)
+            .on_press(move |s: &mut App| {
+                let Some((id, _)) = s.ui.settings.providers_ui.codex.picker.take() else { return };
+                setup(s, &id, &chosen);
+            })
+            .build(t),
+    );
+    let mut dialog = kit::Dialog::new("codex-account-picker", "Reconnect ChatGPT")
         .open(true)
         .description("On OpenAI, sign in with the account you choose here.")
         .on_close(close)
-        .child(list)
-        .child(
-            row().w_full().justify_end().child(
-                kit::Button::new("Continue with ChatGPT")
-                    .size("sm")
-                        .on_press(move |s: &mut App| {
-                        let Some((id, method)) = s.ui.settings.providers_ui.codex.picker.take() else { return };
-                        setup(s, &id, &method);
-                    })
-                    .build(t),
-            ),
-        )
-        .build(t, layers);
+        .child(list);
+    if let Some((_, error)) = ui.error.as_ref().filter(|(instance, _)| *instance == id) {
+        dialog = dialog.child(text(error.clone()).font(theme::TEXT_SM).color(t.c.destructive).wrap().role("alert"));
+    }
+    dialog.child(footer).build(t, layers);
 }
 
 /// Web's `CodexManagedRuntimeFields`: what T3 Code picked, shown but not editable.

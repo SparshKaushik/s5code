@@ -406,10 +406,18 @@ fn readiness(s: &App, provider: usize) -> (bool, String) {
 fn option(v: &Value) -> Option<String> {
     v["value"].as_str().or(v.as_str()).map(str::to_owned)
 }
+/// Client-runtime `isSourceControlProviderOffered`: whether the project pickers offer a host. Only
+/// the default host (GitHub) is on until the user turns others on.
+pub fn offered(settings: &Value, kind: &str) -> bool {
+    settings["offeredSourceControlProviders"][kind].as_bool().unwrap_or(kind == PROVIDERS[0].kind)
+}
+fn offers(s: &App, provider: usize) -> bool {
+    offered(&config(s)["settings"], PROVIDERS[provider].kind)
+}
 /// `getNewProjectPublishTargets`: the hosts a new project can publish to, with their owner.
 fn publish_targets(s: &App) -> Vec<(usize, Option<String>)> {
     (0..PROVIDERS.len())
-        .filter(|i| readiness(s, *i).0)
+        .filter(|i| offers(s, *i) && readiness(s, *i).0)
         .filter_map(|i| {
             let account = s.ui.shell.palette.add.discovery.as_ref().and_then(|d| {
                 d["sourceControlProviders"].as_array()?.iter().find(|v| v["kind"] == PROVIDERS[i].kind).and_then(|v| option(&v["auth"]["account"]))
@@ -440,6 +448,16 @@ pub(crate) fn scene_host(s: &mut App) {
     add.publish = true;
     add.host_open = true;
     s.ui.shell.palette.query = rune::TextEdit::new("demo-app");
+    offer(s, &["github", "gitlab", "forgejo", "bitbucket"]);
+}
+/// Scenes and tests: the fixture environment offers `kinds` (`offeredSourceControlProviders`).
+pub(crate) fn offer(s: &mut App, kinds: &[&str]) {
+    if let crate::data::Source::Fixture(state) = &mut s.src {
+        let config = state.config.get_or_insert_with(|| json!({}));
+        for kind in kinds {
+            config["settings"]["offeredSourceControlProviders"][*kind] = json!(true);
+        }
+    }
 }
 /// The host picker's choice.
 pub(super) fn pick_host(s: &mut App, kind: &str) {
@@ -617,7 +635,8 @@ pub fn source_items(s: &App) -> Vec<Item> {
     url.description = Some("Clone from a remote URL".into());
     url.fields = keywords(&["clone", "remote", "repository", "repo", "git", "Git URL"]);
     rows.push(url);
-    let mut order: Vec<usize> = (0..PROVIDERS.len()).collect();
+    // `sortAddProjectProviderSources`: only the hosts the environment offers.
+    let mut order: Vec<usize> = (0..PROVIDERS.len()).filter(|i| offers(s, *i)).collect();
     order.sort_by_key(|i| (!readiness(s, *i).0, PROVIDERS[*i].label));
     for i in order {
         let p = &PROVIDERS[i];
@@ -1234,6 +1253,8 @@ mod tests {
         let mut s = App::new();
         let host = |kind: &str, account: &str| json!({"kind": kind, "status": "available", "auth": {"status": "authenticated", "account": account}});
         s.ui.shell.palette.add.discovery = Some(json!({"sourceControlProviders": [host("gitlab", "lab-me"), host("github", "octo")]}));
+        assert_eq!(publish_targets(&s).len(), 1, "FAILED: only GitHub is offered until the host offers more");
+        offer(&mut s, &["gitlab"]);
         let (first, owner, several) = publish_target(&s).expect("a host");
         assert_eq!((PROVIDERS[first].kind, owner.as_deref(), several), ("github", Some("octo"), true));
         s.ui.shell.palette.add.host_open = true;
@@ -1244,6 +1265,13 @@ mod tests {
         s.ui.shell.palette.add.discovery = Some(json!({"sourceControlProviders": [host("github", "octo")]}));
         let (only, _, several) = publish_target(&s).expect("a host");
         assert_eq!((PROVIDERS[only].kind, several), ("github", false), "FAILED: a host that can no longer publish falls back to the first");
+    }
+    #[test]
+    fn hosts_are_offered_like_web_is_source_control_provider_offered() {
+        assert!(offered(&json!({}), "github"), "FAILED: GitHub is offered by default");
+        assert!(!offered(&json!({}), "gitlab"));
+        let settings = json!({"offeredSourceControlProviders": {"github": false, "gitlab": true}});
+        assert!(!offered(&settings, "github") && offered(&settings, "gitlab"));
     }
     #[test]
     fn a_readded_project_opens_its_latest_thread_by_the_sort_order() {
