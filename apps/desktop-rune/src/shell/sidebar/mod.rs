@@ -155,6 +155,8 @@ pub struct Ui {
     jump_held: Option<i64>,
     /// The thread row a file drag is over.
     drop_over: Option<String>,
+    /// A file drag is over the sidebar outside the rows (`SidebarFolderDrop`'s active state).
+    folder_drop: bool,
     /// The width the rail set, read from the window prefs on first use.
     width: std::cell::Cell<Option<f32>>,
     /// The Dev or Nightly header artwork, rasterized for the current width.
@@ -214,6 +216,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene_home(s);
         s.client_settings.values.insert("environmentIdentificationMode".into(), json!("dev-artwork"));
         s.client_settings.values.insert("themeDark".into(), json!("ocean"));
+    }),
+    // A folder drag held over the sidebar, off the rows.
+    ("sidebar-folder-drop", |s| {
+        scene_home(s);
+        s.ui.shell.sidebar.folder_drop = true;
     }),
     // A file drag held over the second row.
     ("sidebar-file-drop", |s| {
@@ -1791,10 +1798,12 @@ pub(crate) fn jump_labels(s: &App, model: &Model) -> HashMap<String, String> {
 }
 
 /// `handleThreadFileDrop`: files dropped on a row open its thread with them attached; folders
-/// are left out, as web's row drop ignores them.
+/// in the drop go on to `SidebarFolderDrop`, which adds them as projects.
 pub fn drop_files(s: &mut App, id: &str, files: &[std::path::PathBuf]) {
     s.ui.shell.sidebar.drop_over = None;
-    let files: Vec<String> = files.iter().filter(|p| !p.is_dir()).map(|p| p.display().to_string()).collect();
+    let (folders, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|p| p.is_dir());
+    crate::desktop::activation::open_folders(s, &folders);
+    let files: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
     if files.is_empty() {
         return;
     }
@@ -1809,6 +1818,40 @@ pub(super) fn drop_target(e: El, id: &str) -> El {
     let (dropped, hovered) = (id.to_owned(), id.to_owned());
     e.on_drop_files(move |s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| drop_files(s, &dropped, files))
         .on_drop_hover(move |s: &mut App, over, _: &mut Tx| drop_hover(&mut s.ui.shell.sidebar, &hovered, over))
+}
+
+/// `SidebarFolderDrop`: folders dropped on the sidebar open as projects, like `t3 <dir>`; files
+/// alone there are only for thread rows.
+fn drop_folders(s: &mut App, dropped: &[std::path::PathBuf]) {
+    s.ui.shell.sidebar.folder_drop = false;
+    let (folders, files): (Vec<_>, Vec<_>) = dropped.iter().cloned().partition(|p| p.is_dir());
+    crate::desktop::activation::open_folders(s, &folders);
+    if !files.is_empty() {
+        crate::shell::palette::toast_info(s, "Only folders can be added as projects", Some("Drop files on a thread to attach them."));
+    }
+}
+
+/// The drop zone over the sidebar's content, and its hint while a drag is over it.
+fn folder_drop_zone(s: &App, t: &T, content: El) -> El {
+    use crate::theme::AlphaMul;
+    let hint = s.ui.shell.sidebar.folder_drop.then(|| {
+        col()
+            .key("sidebar-folder-drop")
+            .pin(Some(6.0), Some(6.0), Some(6.0), Some(6.0))
+            .center()
+            .gap(8.0)
+            .px(16.0)
+            .radius(8.0)
+            .fill(t.sb.sidebar.alpha_mul(0.9))
+            .border(1.0, t.sb.primary.alpha_mul(0.7))
+            .a11y_hidden()
+            .child(rune::icon(&crate::icons::FOLDER_PLUS, 20.0).color(t.sb.sidebar_muted_foreground))
+            .child(rune::text("Drop folders to add projects").font(crate::theme::TEXT_SM).color(t.sb.sidebar_foreground).align(rune::Align::Center))
+    });
+    content
+        .children(hint)
+        .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _: &mut Tx| drop_folders(s, files))
+        .on_drop_hover(|s: &mut App, over, _: &mut Tx| s.ui.shell.sidebar.folder_drop = over)
 }
 
 fn drop_hover(ui: &mut Ui, id: &str, over: bool) {
@@ -1984,6 +2027,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         .child(chrome::search_bar(s, t))
         .child(list)
         .child(chrome::footer(s, &model, t));
+    let content = folder_drop_zone(s, t, content);
     row()
         .key("sidebar")
         .w(w + 2.0)
@@ -2076,7 +2120,7 @@ mod tests {
     }
 
     #[test]
-    fn files_dropped_on_a_row_open_its_thread_and_folders_alone_do_nothing() {
+    fn files_dropped_on_a_row_open_its_thread_and_folders_go_to_the_projects() {
         let mut s = App::new();
         s.route = Route::Home { project_id: None };
         let id = crate::data::s(&s.state().threads[0], "id").to_string();
@@ -2084,7 +2128,7 @@ mod tests {
         drop_hover(&mut s.ui.shell.sidebar, "other", false);
         assert_eq!(s.ui.shell.sidebar.drop_over.as_deref(), Some(id.as_str()), "leaving another row keeps this one lit");
         drop_files(&mut s, &id, &[std::env::temp_dir()]);
-        assert!(matches!(s.route, Route::Home { .. }), "a folder alone is ignored");
+        assert!(!matches!(s.route, Route::Thread(_)), "a folder alone opens no thread");
         assert_eq!(s.ui.shell.sidebar.drop_over, None, "the drop clears the highlight");
         let file = std::env::temp_dir().join("s5code-rune-drop-test.txt");
         std::fs::write(&file, "x").unwrap();

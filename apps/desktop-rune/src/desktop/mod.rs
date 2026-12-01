@@ -21,7 +21,6 @@ pub mod locale;
 pub mod permission_helper;
 pub mod recovery;
 pub mod shell_path;
-#[cfg(unix)]
 pub mod activation;
 #[cfg(unix)]
 pub mod signals;
@@ -88,7 +87,6 @@ pub struct Ui {
     pub startup_failure: Option<crate::host::StartupFailure>,
     /// `localEnvironmentEnabled` is off, so this machine runs no server.
     pub local_off: bool,
-    #[cfg(unix)]
     pub activation: activation::State,
     #[cfg(unix)]
     pub cli: cli::State,
@@ -523,10 +521,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     changed |= exposure::poll(s);
     changed |= updates::poll(s, tx);
-    #[cfg(unix)]
-    {
-        changed |= activation::poll(s);
-    }
+    changed |= activation::poll(s);
     let ui = &mut s.ui.desktop;
     // Electron's `nativeTheme.themeSource`: AppKit's chrome on macOS, the window frame elsewhere
     // once the window exists.
