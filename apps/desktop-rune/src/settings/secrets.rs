@@ -248,17 +248,20 @@ pub fn view(s: &App, t: &T) -> El {
         });
         rows.push(settings_row(t, title, description, control));
     }
-    if editable {
+    // Search results scroll to the list ("Secret providers") and its Add button.
+    let list = if editable {
         let add = Button::new("Add provider")
             .variant("outline")
             .size("xs")
             .icon(&crate::icons::PLUS)
             .build(t)
             .on_press(|s: &mut App| open_dialog(s, None));
+        let add = row().key(super::title_key("Add secret provider")).child(add);
         c::section_with_actions("", vec![add], rows, t)
     } else {
         c::card(rows, t)
-    }
+    };
+    col().w_full().key(super::title_key("Secret providers")).child(list)
 }
 
 fn save(s: &mut App) {
