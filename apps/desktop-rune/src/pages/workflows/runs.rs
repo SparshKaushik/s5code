@@ -519,14 +519,11 @@ fn feed(s: &App, env: &str, id: &str, t: &T) -> El {
         .filter(|run| run["parentRunId"] == id)
     {
         let (env, id) = (env.to_owned(), field(child, "runId").to_owned());
+        let asking = questions(&u.snapshot, &id).next().is_some();
         feed = feed.child(
             card(t)
                 .child(heading(field(child, "title"), t))
-                .child(status(
-                    child,
-                    questions(&u.snapshot, &id).next().is_some(),
-                    t,
-                ))
+                .child(status(child, asking, t))
                 .child(
                     button("Open run")
                         .on_press(move |s| select_run(s, &env, Some(&id)))
