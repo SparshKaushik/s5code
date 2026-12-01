@@ -89,9 +89,9 @@ pub(crate) fn view(s: &App, t: &T) -> Option<El> {
         let label = super::branch_label(s, v);
         opens(s, t, control(t, BRANCH, &icons::GIT_BRANCH, &label).label(format!("Branch: {label}")), Menu::Branch, BRANCH).help(with_shortcut(s, &label, "composer.branch"))
     });
+    // The lead grows (`flex-1`), so the branch and permissions sit together at the right end.
     let permissions = composer::strip_permissions(s, t);
-    let gap = (branch.is_some() && permissions.is_some()).then(spacer);
-    Some(row().key("composer-context-strip").w_full().px(8.0).pt(8.0).gap(4.0).center_y().child(lead).child(spacer()).children(branch).children(gap).children(permissions))
+    Some(row().key("composer-context-strip").w_full().px(8.0).pt(8.0).gap(4.0).center_y().child(lead).child(spacer()).children(branch).children(permissions))
 }
 
 #[cfg(test)]
