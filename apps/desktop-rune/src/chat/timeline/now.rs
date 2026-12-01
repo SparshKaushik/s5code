@@ -457,11 +457,30 @@ fn stop_background(s: &mut App, thread: &str, tasks: Vec<String>) {
 
 /// useForceStopThread: names the run that ignored Stop, so a stale button cannot hit a newer one.
 fn force_stop(s: &mut App, thread: &str, run: &str) {
+    force_stop_run(s, thread, Some(run));
+}
+
+/// The host-pressure notice's Force stop: no run to name, so it stops whichever is live.
+pub(crate) fn force_stop_thread(s: &mut App, thread: &str) {
+    if can_force_stop(s) {
+        force_stop_run(s, thread, None);
+    }
+}
+
+pub(crate) fn force_stopping(s: &App) -> Option<&str> {
+    s.ui.chat.topbar.now.force_stopping.as_deref()
+}
+
+fn force_stop_run(s: &mut App, thread: &str, run: Option<&str>) {
     if s.ui.chat.topbar.now.force_stopping.is_some() {
         return;
     }
     let Some(net) = s.src.net() else { return };
-    let request = net.request("orchestration.forceStopThread", json!({"threadId": thread, "runId": run}));
+    let mut input = json!({"threadId": thread});
+    if let Some(run) = run {
+        input["runId"] = json!(run);
+    }
+    let request = net.request("orchestration.forceStopThread", input);
     let now = &mut s.ui.chat.topbar.now;
     now.force_stopping = Some(thread.to_string());
     now.requests.push((request, Request::ForceStop));
@@ -485,7 +504,7 @@ fn acknowledge_woke(s: &mut App, thread: &str, woke_at: i64) {
     }
 }
 
-fn can_force_stop(s: &App) -> bool {
+pub(crate) fn can_force_stop(s: &App) -> bool {
     s.state().config.as_ref().is_some_and(|c| c["environment"]["capabilities"]["threadForceStop"] == true)
 }
 

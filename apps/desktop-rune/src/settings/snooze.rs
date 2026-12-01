@@ -187,7 +187,12 @@ fn menu(list: &[Value], now: i64) -> Vec<(String, String)> {
 
 /// The sidebar's snooze menu from the saved `snoozePresets`: `"label (when)"` and the wake.
 pub fn sidebar_menu(s: &App, now: i64, zone: Zone) -> Vec<(String, i64)> {
-    resolved(&saved(s), now, zone).into_iter().map(|(l, w, at)| (format!("{l} ({w})"), at)).collect()
+    presets(s, now, zone).into_iter().map(|(l, w, at)| (format!("{l} ({w})"), at)).collect()
+}
+
+/// The saved `snoozePresets` resolved at `now`: label, `whenLabel` and wake time.
+pub fn presets(s: &App, now: i64, zone: Zone) -> Vec<(String, String, i64)> {
+    resolved(&saved(s), now, zone)
 }
 
 fn unit_of(s: &App, index: usize, minutes: i64) -> (&'static str, i64, &'static str) {

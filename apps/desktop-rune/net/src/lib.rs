@@ -970,10 +970,11 @@ impl State {
             Route::Resource(..) | Route::LinkedThread { .. } => {}
             Route::Config => {
                 if item["type"] == "snapshot" {
-                    // Snapshots never carry published themes or usage-limit sources: keep them
-                    // until their own events replace them (`applyServerConfigProjection`).
+                    // Snapshots never carry published themes, usage-limit sources or host
+                    // pressure: keep them until their own events replace them
+                    // (`applyServerConfigProjection`).
                     let mut config = item["config"].clone();
-                    for key in ["environmentThemes", "usageLimitSources"] {
+                    for key in ["environmentThemes", "usageLimitSources", "hostPressure"] {
                         if let Some(kept) = self.config.as_ref().and_then(|c| c.get(key)).filter(|v| !v.is_null())
                             && config.get(key).is_none_or(Value::is_null)
                             && config.is_object()
@@ -996,6 +997,7 @@ impl State {
                         "usageLimitSourcesUpdated" => {
                             config["usageLimitSources"] = payload["sources"].clone()
                         }
+                        "hostPressureUpdated" => config["hostPressure"] = payload.clone(),
                         _ => {
                             if let Some(fields) = payload.as_object() {
                                 for (k, v) in fields {

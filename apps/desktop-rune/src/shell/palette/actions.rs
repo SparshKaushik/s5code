@@ -1,5 +1,5 @@
 //! Thread actions and the file picker, as CommandPalette's root actions run them.
-use super::{Action, Item, item, keywords, shortcut_label, toast};
+use super::{Action, Item, Trailing, item, keywords, shortcut_label, toast};
 use crate::{
     App, Route, data, icons, kit,
     theme::{self, T},
@@ -114,6 +114,12 @@ pub fn thread_items(s: &App) -> Vec<Item> {
         v.fields = keywords(&["find", "search", "messages", "plans"]);
         out.push(v);
     }
+    if current.is_some() && crate::panel::preview::browser_shown(s) {
+        let mut v = item("Find on page in browser", "Actions", &icons::TEXT_SEARCH, "", Action::FindInBrowser);
+        v.shortcut = shortcut_label(s, "preview.find");
+        v.fields = keywords(&["find", "search", "browser", "preview", "page"]);
+        out.push(v);
+    }
     out.extend(prompt_link_items(s));
     let Some(thread) = current else { return out };
     let pr = current_pull_request(thread);
@@ -126,9 +132,9 @@ pub fn thread_items(s: &App) -> Vec<Item> {
         let mut link = item("Link pull request to thread", "Actions", &icons::LINK_2, "", Action::LinkPr(data::s(thread, "id").to_owned()));
         link.fields = keywords(&["link", "pull request", "pr", "attach", "stack"]);
         out.push(link);
-        let mut show = item("Show linked pull requests", "Actions", &icons::LINK_2, "", Action::ShowPrs);
-        show.disabled = visible_pull_requests(thread).is_empty();
-        show.fields = keywords(&["pull requests", "linked", "stack", "prs"]);
+        let mut show = item("Show linked items", "Actions", &icons::LINK_2, "", Action::ShowPrs);
+        show.disabled = visible_pull_requests(thread).is_empty() && thread["issues"].as_array().is_none_or(Vec::is_empty);
+        show.fields = keywords(&["pull requests", "issues", "linked", "stack", "prs"]);
         out.push(show);
     }
     if crate::shell::sidebar::share::can_share_with_guest(s) {
@@ -150,18 +156,64 @@ fn thread_op_items(s: &App) -> Vec<Item> {
                 ThreadOp::Pin => (&icons::PIN, "thread.pin"),
                 ThreadOp::Unpin => (&icons::PIN_OFF, "thread.pin"),
                 ThreadOp::Settle | ThreadOp::Unsettle => (&icons::CIRCLE_CHECK, "thread.settle"),
-                ThreadOp::Wake => (&icons::CLOCK, ""),
+                ThreadOp::Wake | ThreadOp::Snooze | ThreadOp::SnoozeUntil(_) | ThreadOp::SnoozeCustom => (&icons::CLOCK, ""),
                 ThreadOp::RegenerateTitle => (&icons::REFRESH_CW, "thread.regenerateTitle"),
                 ThreadOp::MarkUnread => (&icons::MAIL, ""),
+                ThreadOp::AutoSettle | ThreadOp::SetAutoSettle(_) => (&icons::TIMER, ""),
                 ThreadOp::Archive => (&icons::ARCHIVE, ""),
                 ThreadOp::Delete => (&icons::TRASH_2, ""),
             };
-            let mut v = item(label, "Actions", glyph, "", Action::Thread(op, thread.clone()));
+            let action = match op {
+                ThreadOp::Snooze => Action::Page(SNOOZE_PAGE),
+                ThreadOp::AutoSettle => Action::Page(AUTO_SETTLE_PAGE),
+                _ => Action::Thread(op, thread.clone()),
+            };
+            let mut v = item(label, "Actions", glyph, "", action);
             if !command.is_empty() {
                 v.shortcut = shortcut_label(s, command);
             }
-            v.disabled = op.needs_operate() && !operate;
+            v.disabled = submenu_disabled(s, op, operate);
             v.fields = keywords(&["thread"]);
+            v
+        })
+        .collect()
+}
+
+pub const SNOOZE_PAGE: &str = "thread-snooze";
+pub const AUTO_SETTLE_PAGE: &str = "thread-auto-settle";
+
+/// Without the operate scope the thread's changes are disabled; Snooze also waits for
+/// `canSnoozeNow`. Submenu rows inherit their parent's state, since search lists them directly.
+fn submenu_disabled(s: &App, op: crate::shell::sidebar::ThreadOp, operate: bool) -> bool {
+    use crate::shell::sidebar::ThreadOp;
+    let snooze = matches!(op, ThreadOp::Snooze | ThreadOp::SnoozeUntil(_) | ThreadOp::SnoozeCustom);
+    (op.needs_operate() && !operate) || (snooze && !crate::shell::sidebar::can_snooze_shown(s))
+}
+
+/// The open thread's Snooze or "Auto-settle behavior" submenu rows (`toPaletteItem` children).
+pub fn thread_submenu_items(s: &App, page: &str) -> Vec<Item> {
+    use crate::shell::sidebar::{self, ThreadOp};
+    let Some((thread, ops, operate)) = sidebar::thread_ops(s) else { return vec![] };
+    let rows: Vec<(ThreadOp, String, Option<String>, Option<bool>)> = match page {
+        SNOOZE_PAGE if ops.iter().any(|(op, _)| *op == ThreadOp::Snooze) => {
+            sidebar::thread_snooze_ops(s).into_iter().map(|(op, label, when)| (op, label, when, None)).collect()
+        }
+        AUTO_SETTLE_PAGE if ops.iter().any(|(op, _)| *op == ThreadOp::AutoSettle) => {
+            sidebar::thread_auto_settle_ops(s).into_iter().map(|(op, label, on)| (op, label.to_owned(), None, Some(on))).collect()
+        }
+        _ => return vec![],
+    };
+    let (group, glyph): (&'static str, &'static rune::Icon) =
+        if page == SNOOZE_PAGE { ("Snooze", &icons::CLOCK) } else { ("Auto-settle behavior", &icons::TIMER) };
+    rows.into_iter()
+        .map(|(op, label, when, checked)| {
+            let mut v = item(label, group, glyph, "", Action::Thread(op, thread.clone()));
+            v.description = when;
+            if checked == Some(true) {
+                v.trailing = Trailing::Picked;
+            }
+            v.disabled = submenu_disabled(s, op, operate);
+            v.fields = keywords(&["thread", group]);
             v
         })
         .collect()
@@ -313,7 +365,7 @@ pub fn copy_thread(s: &mut App, tx: &mut Tx) -> bool {
     toast(s, title, Some(&description));
     true
 }
-/// "Show linked pull requests": the right panel's list.
+/// "Show linked items": the right panel's list.
 pub fn show_pull_requests(s: &mut App) {
     crate::panel::show_pull_requests(s);
 }

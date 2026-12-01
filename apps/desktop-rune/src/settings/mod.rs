@@ -58,6 +58,7 @@ pub(crate) mod themes;
 mod vivid;
 pub use themes::apply as apply_theme;
 pub use snooze::sidebar_menu as snooze_menu;
+pub use snooze::presets as snooze_presets;
 
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, Appearance, Route, icons};
@@ -1391,6 +1392,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     storage::overlays(s, t, &mut overlays);
     about::overlays(s, t, &mut overlays);
     checkout_grouping::overlays(s, t, &mut overlays);
+    source_control::overlays(s, t, &mut overlays);
     thread_details::overlay(s, t, &mut overlays);
     themes::remove_dialog(s, t, &mut overlays);
     crate::desktop::exposure::confirm(s, t, &mut overlays);
@@ -2441,8 +2443,8 @@ mod reveal_tests {
     /// Web settings this client doesn't draw yet; their results open the page without scrolling.
     const UNBUILT: &[&str] = &[];
     /// Drawn only in other states: the desktop CLI row, the managed host's local environment,
-    /// Linked environments behind its Labs flag, Cursor's keychain usage on macOS, T3 Connect's
-    /// rows while signed in, and Labs rows behind a server capability.
+    /// Linked environments and skipped workflow runs behind their Labs flags, Cursor's keychain
+    /// usage on macOS, T3 Connect's rows while signed in, and Labs rows behind a server capability.
     const HIDDEN_HERE: &[&str] = &[
         "Agent feedback",
         "Cursor account usage",
@@ -2451,6 +2453,7 @@ mod reveal_tests {
         "Linked environments",
         "Local environment",
         "Publish agent activity",
+        "Skipped runs kept",
         "t3 command",
     ];
 

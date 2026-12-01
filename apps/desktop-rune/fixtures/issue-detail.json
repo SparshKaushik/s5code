@@ -1,0 +1,159 @@
+{
+  "tracker": "github",
+  "host": "github.com",
+  "scope": "acme/s5code",
+  "key": "2490",
+  "displayKey": "#2490",
+  "title": "Sidebar loses scroll position after archiving a thread",
+  "url": "https://github.com/acme/s5code/issues/2490",
+  "author": {
+    "login": "octo",
+    "name": "Octo Cat",
+    "avatarUrl": null
+  },
+  "state": {
+    "category": "open",
+    "name": "Open"
+  },
+  "createdAt": "2026-11-05T08:12:00.000Z",
+  "updatedAt": "2026-11-06T09:40:00.000Z",
+  "closedAt": null,
+  "assignees": [
+    {
+      "login": "octo",
+      "name": "Octo Cat",
+      "avatarUrl": null
+    }
+  ],
+  "labels": [
+    {
+      "name": "bug",
+      "color": "d73a4a"
+    },
+    {
+      "name": "desktop",
+      "color": "1d76db"
+    }
+  ],
+  "commentCount": 4,
+  "projectId": "7b60eb1e-933f-470d-b2e1-b9eeadaf3a8f",
+  "projectTitle": "s5code",
+  "writable": true,
+  "capabilities": {
+    "create": true,
+    "edit": true,
+    "comment": true,
+    "labels": true,
+    "assignees": true,
+    "reactions": true,
+    "templates": true,
+    "linkedPullRequests": true,
+    "events": true,
+    "search": true
+  },
+  "viewerPermissions": {
+    "setState": true,
+    "comment": true,
+    "edit": true,
+    "labels": true,
+    "assignees": true
+  },
+  "states": [
+    {
+      "category": "open",
+      "name": "Open"
+    },
+    {
+      "category": "closed",
+      "name": "Closed",
+      "closeReason": "completed"
+    },
+    {
+      "category": "closed",
+      "name": "Closed as not planned",
+      "closeReason": "not_planned"
+    }
+  ],
+  "viewer": "octo",
+  "body": "Archiving a thread from the sidebar jumps the list back to the top.\n\n**Steps**\n\n1. Scroll halfway down a long project.\n2. Archive any thread.\n\nThe list should keep its place.",
+  "reactions": [
+    {
+      "content": "thumbs-up",
+      "count": 3,
+      "viewerHasReacted": true
+    },
+    {
+      "content": "eyes",
+      "count": 1,
+      "viewerHasReacted": false
+    }
+  ],
+  "comments": [
+    {
+      "id": "c1",
+      "author": {
+        "login": "mona",
+        "name": "Mona Lisa",
+        "avatarUrl": null
+      },
+      "body": "Reproduced on desktop 0.9.4. Web keeps its place.",
+      "createdAt": "2026-11-05T09:02:00.000Z",
+      "url": null,
+      "reactions": [
+        {
+          "content": "thumbs-up",
+          "count": 1,
+          "viewerHasReacted": false
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "author": {
+        "login": "octo",
+        "name": "Octo Cat",
+        "avatarUrl": null
+      },
+      "body": "The list remounts when the archived group appears. Looking into keeping its key stable.",
+      "createdAt": "2026-11-06T09:40:00.000Z",
+      "url": null,
+      "reactions": []
+    }
+  ],
+  "commentsCursor": null,
+  "events": [
+    {
+      "id": "e1",
+      "kind": "labeled",
+      "actor": {
+        "login": "octo",
+        "name": "Octo Cat",
+        "avatarUrl": null
+      },
+      "createdAt": "2026-11-05T08:13:00.000Z",
+      "detail": "bug"
+    },
+    {
+      "id": "e2",
+      "kind": "assigned",
+      "actor": {
+        "login": "mona",
+        "name": "Mona Lisa",
+        "avatarUrl": null
+      },
+      "createdAt": "2026-11-05T08:40:00.000Z",
+      "detail": "octo"
+    }
+  ],
+  "linkedPullRequests": [
+    {
+      "repository": "acme/s5code",
+      "number": 2492,
+      "title": "fix(desktop): keep the sidebar's scroll through an archive",
+      "url": "https://github.com/acme/s5code/pull/2492",
+      "state": "open",
+      "isDraft": false,
+      "closesIssue": true
+    }
+  ]
+}

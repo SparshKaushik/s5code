@@ -30,10 +30,15 @@ fn thread(app: &App) -> Option<&Value> {
     app.state().threads.iter().find(|v| v["id"] == id.as_str())
 }
 
+/// The issues linked to the thread (ThreadIssueLink).
+fn issues(thread: &Value) -> &[Value] {
+    thread["issues"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
 /// RightPanelTabs' availability: a server thread, on a server that answers its config, with a
-/// visible link.
+/// visible link or a linked issue.
 pub(crate) fn available(app: &App) -> bool {
-    app.state().config.is_some() && thread(app).is_some_and(|v| !visible(v).is_empty())
+    app.state().config.is_some() && thread(app).is_some_and(|v| !visible(v).is_empty() || !issues(v).is_empty())
 }
 
 /// useProactivePanels' targetKey: the visible links' keys, sorted, while the surface is available.
@@ -316,20 +321,31 @@ pub fn view(app: &App, t: &T, overlays: &mut Vec<El>) -> El {
     };
     let id = field(thread, "id").to_string();
     let links = visible(thread);
-    if links.is_empty() {
+    let linked_issues = issues(thread);
+    if links.is_empty() && linked_issues.is_empty() {
         let id = id.clone();
         let link = kit::Button::new("Link pull request").variant("outline").size("sm").icon(&i::PLUS).on_press(move |s: &mut App| crate::shell::palette::actions::open_link(s, id.clone())).build(t);
         return state(t, &i::LINK, "No linked pull requests", "Pull requests the agent opens from this thread land here. Link one yourself from a URL or a number.", Some(link));
     }
     let watchable = config["environment"]["capabilities"]["threadPullRequestWatch"] == true;
     let mut list = col().key("thread-prs-list").w_full().grow(1.0).min_h(0.0).padding(6.0).scroll(ScrollSpec { stick_bottom: false });
+    if !linked_issues.is_empty() {
+        let env = crate::env::of(app, thread);
+        list = list.child(section_heading(t, "Issues", false));
+        for link in linked_issues {
+            list = list.child(issue_row(app, t, link, &env));
+        }
+        if !links.is_empty() {
+            list = list.child(section_heading(t, "Pull requests", true));
+        }
+    }
     for line in lines(chains(&links)) {
         let project = project_for(app, thread, line.link);
         list = list.child(link_row(app, t, &id, &line, &project, watchable, overlays));
     }
     let open = links.iter().filter(|l| l["snapshot"].is_null() || l["snapshot"]["state"] == "open").count();
     let synced = links.iter().filter_map(|l| l["snapshot"]["syncedAt"].as_str()).max().and_then(iso_ms);
-    let mut summary = format!("{open} open · {} linked", links.len());
+    let mut summary = if links.is_empty() { String::new() } else { format!("{open} open · {} linked", links.len()) };
     if let Some(at) = synced {
         summary.push_str(&format!(" · synced {}", relative(at, app.now_ms)));
     }
@@ -343,6 +359,66 @@ pub fn view(app: &App, t: &T, overlays: &mut Vec<El>) -> El {
         .child(spacer())
         .child(kit::Button::new("Link").variant("ghost").size("xs").icon(&i::PLUS).on_press(move |s: &mut App| crate::shell::palette::actions::open_link(s, id.clone())).build(t));
     col().key("thread-prs").grow(1.0).min_h(0.0).w_full().child(list).child(el().h(1.0).w_full().fill(t.c.border.alpha_mul(0.6))).child(footer)
+}
+
+fn section_heading(t: &T, title: &str, rule: bool) -> El {
+    let heading = text(title.to_string()).font(theme::XS_MEDIUM).color(t.c.muted_foreground);
+    if !rule {
+        return row().w_full().px(8.0).py(4.0).child(heading);
+    }
+    col().w_full().mt(8.0).child(el().h(1.0).w_full().fill(t.c.border.alpha_mul(0.6))).child(row().w_full().px(12.0).pt(8.0).pb(4.0).child(heading))
+}
+
+/// ThreadDetailsIssueRows' linked-items row: opens the issue on the Issues page where the server
+/// reads issues, else on its tracker.
+fn issue_row(app: &App, t: &T, link: &Value, env: &str) -> El {
+    let key = field(link, "displayKey").to_string();
+    let title = link["title"].as_str().filter(|v| !v.is_empty()).unwrap_or(key.as_str()).to_string();
+    let capable = crate::pages::issues::capability(app, env, "issues");
+    let mut entry = link.clone();
+    entry[crate::env::TAG] = json!(env);
+    let url = field(link, "url").to_string();
+    let meta = row()
+        .gap(4.0)
+        .center_y()
+        .child(icon(crate::pages::issues::tracker_icon(field(link, "tracker")), 12.0).color(t.c.muted_foreground))
+        .child(text(field(link, "scope").to_string()).font(theme::TEXT_XS).color(t.c.muted_foreground).truncate().shrink().min_w(0.0));
+    let lines = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text(key.clone()).font(theme::MONO_XS).color(t.c.muted_foreground))
+                .child(text(title.clone()).font(theme::TEXT_SM).color(t.c.foreground).truncate().shrink().min_w(0.0)),
+        )
+        .child(meta);
+    row()
+        .key(format!("thread-issue-{}", field(link, "key")))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(radius::MD)
+        .hover(t.c.accent.alpha_mul(0.6))
+        .cursor(Cursor::Pointer)
+        .role("link")
+        .label(format!("Issue {key}: {title}"))
+        .child(icon(&i::CIRCLE_DOT, 16.0).color(t.c.muted_foreground))
+        .child(lines)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            let mods = tx.mods();
+            if capable && !(mods.cmd || mods.ctrl || mods.shift || mods.alt) {
+                crate::pages::issues::open(s, entry.clone());
+            } else if tx.open_url(&url).is_err() {
+                crate::shell::palette::toast_error(s, "Unable to open link", None);
+            }
+        })
 }
 
 /// PullRequestsUnavailableState and the empty state: a glyph, a title, a line, maybe a button.

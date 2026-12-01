@@ -1550,6 +1550,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("browser-stream-dialog", |s| browser_scene(s, "stream-dialog")),
     ("browser-host-setup", |s| browser_scene(s, "host-setup")),
     ("browser-more-menu", |s| browser_scene(s, "more")),
+    ("browser-find", |s| browser_scene(s, "find")),
     ("browser-file-chooser", |s| browser_scene(s, "chooser")),
     ("browser-clipboard-prompt", |s| browser_scene(s, "clipboard-prompt")),
     ("browser-external-prompt", |s| browser_scene(s, "external-prompt")),

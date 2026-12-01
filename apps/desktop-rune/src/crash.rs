@@ -100,6 +100,7 @@ fn path(s: &App) -> String {
         Route::Settings(page) => format!("/settings/{page}"),
         Route::PullRequests => "/pull-requests".into(),
         Route::Workflows(_) => "/workflows".into(),
+        Route::Issues => "/issues".into(),
         Route::Usage => "/usage".into(),
     }
 }

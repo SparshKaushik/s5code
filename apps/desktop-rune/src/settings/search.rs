@@ -53,6 +53,12 @@ pub fn reveal<'a>(page: &str, title: &'a str) -> &'a str {
         .unwrap_or(title)
 }
 
+/// A settings link's anchor (web's hash, a search item's `id`): the page and title it reveals.
+pub fn anchor(id: &str) -> Option<(&'static str, &'static str)> {
+    let item = items().iter().find(|item| !item.id.is_empty() && item.id == id)?;
+    Some((item.to.as_str(), item.title.as_str()))
+}
+
 /// `normalizeSearchText`: lowercase with runs of whitespace collapsed.
 pub fn normalize(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
