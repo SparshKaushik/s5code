@@ -189,7 +189,8 @@ fn take(s: &mut App, env: &str, id: u64) -> Option<Result<Value, Value>> {
 pub fn poll(s: &mut App) -> bool {
     let mut changed = false;
     let here = on_page(s);
-    if here && ui(s).asked.as_deref() != Some(environment(s).as_str()) {
+    let env = environment(s);
+    if here && ui(s).asked.as_deref() != Some(env.as_str()) {
         *ui(s) = Ui::default();
         load(s);
         changed = true;
