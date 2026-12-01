@@ -194,6 +194,18 @@ fn feedback_request(app: &mut App) {
         }
     }
 }
+fn mcp_sign_in(app: &mut App, open: bool) {
+    showcase(app);
+    let Route::Thread(id) = app.route.clone() else { return };
+    if let crate::data::Source::Fixture(state) = &mut app.src
+        && let Some(items) = state.thread_views.get_mut(&id).and_then(|v| v.projection["visibleTurnItems"].as_array_mut())
+    {
+        items.push(serde_json::json!({"position": 100, "visibility": "local", "item": super::mcp_sign_in::scene_item("scene-mcp-sign-in", &id)}));
+    }
+    if open {
+        super::mcp_sign_in::scene_open(app, &id);
+    }
+}
 fn long_message_open(app: &mut App) {
     long_message(app);
     app.ui.chat.timeline.expanded.insert("user-full:scene-long".into());
@@ -226,6 +238,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-approval-warning", pending_warning),
     ("timeline-secret-request", secret_request),
     ("timeline-feedback-request", feedback_request),
+    ("timeline-mcp-sign-in", |app| mcp_sign_in(app, false)),
+    ("dialog-mcp-sign-in", |app| mcp_sign_in(app, true)),
     ("timeline-link-request", link_request),
     ("timeline-changed-expand-all", changed_expand_all),
     ("timeline-changed-sticky", changed_sticky),

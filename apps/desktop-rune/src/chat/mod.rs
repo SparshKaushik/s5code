@@ -139,6 +139,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .children(timeline::actions::overlays(s, t))
         .children(timeline::background_setup::overlays(s, t))
         .children(timeline::plan::overlays(s, t))
+        .children(timeline::mcp_sign_in::overlays(s, t))
         .children(timeline::markdown::overlays(s, t))
         .children(timeline::chip::overlay(s, t))
         .children(timeline::chip::quote_toolbar(s, cx, t))

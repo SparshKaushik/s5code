@@ -200,6 +200,7 @@ pub fn required(method: &str) -> Option<&'static str> {
         | "orchestration.stopWorkflow"
         | "orchestration.forceStopThread"
         | "agentFeedback.answerRequest" => "orchestration:operate",
+        "provider.mcpSignIn.start" | "provider.mcpSignIn.complete" => "providers:manage",
         "guestShare.create" | "peerLinks.link" | "peerLinks.unlink" | "peerLinks.answerRequest" => "access:write",
         _ => return None,
     })

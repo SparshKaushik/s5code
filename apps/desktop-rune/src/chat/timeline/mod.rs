@@ -15,6 +15,7 @@ pub mod requests;
 mod rows;
 mod scenes;
 mod feedback;
+pub mod mcp_sign_in;
 mod secret;
 pub mod banners;
 mod child_approvals;
@@ -59,6 +60,7 @@ pub struct Ui {
     side_follow: Follow,
     secrets: secret::State,
     feedback: feedback::State,
+    mcp_sign_in: mcp_sign_in::State,
     links: link::State,
     banners: banners::State,
     worktree: worktree_setup::State,
@@ -485,6 +487,15 @@ fn notice_view(app: &App, item: &Value, t: &T) -> El {
                 .shrink()
                 .min_w(0.0),
         )
+        .children(mcp_sign_in::action(
+            app,
+            item,
+            match app.frame_route() {
+                crate::Route::Thread(id) => id.as_str(),
+                _ => "",
+            },
+            t,
+        ))
         .children(actions::item_stamp(app, item, t));
     col()
         .w_full()
@@ -861,7 +872,7 @@ pub(crate) fn rpc_failure(cause: &Value) -> &Value {
 }
 
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
-    let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app) | feedback::poll(app)
+    let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app) | feedback::poll(app) | mcp_sign_in::poll(app)
         | link::poll(app) | banners::poll(app) | child_approvals::poll(app) | subagent::poll(app) | worktree_setup::poll(app) | background_setup::poll(app)
         | inspector::poll(app) | md_links::poll(app) | history::poll(app, tx) | citation::poll(app, tx) | crate::chat::server_update::poll(app)
         | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app);
