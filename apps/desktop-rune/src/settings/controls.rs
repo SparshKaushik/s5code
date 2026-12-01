@@ -337,6 +337,7 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             | "boringSidebarMultilineRows"
             | "guestSharingEnabled"
             | "linkedEnvironmentsEnabled"
+            | "workflowsEnabled"
             | "simlockDeviceHostsEnabled"
             | "planModeEnabled"
             | "contextWindowMeterEnabled"

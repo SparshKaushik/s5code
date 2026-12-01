@@ -608,6 +608,23 @@
           "options": []
         },
         {
+          "key": "workflowsEnabled",
+          "title": "Workflows",
+          "description": "Run multi-step workflows from files in the workflows folder of this server’s T3 home. Open them from the command palette. While off, runs wait until it is on again.",
+          "kind": "switch",
+          "options": []
+        },
+        {
+          "key": "workflowSkippedRunsKept",
+          "title": "Skipped runs kept",
+          "description": "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted. Runs that did something are always kept.",
+          "kind": "input",
+          "width": 96,
+          "size": "sm",
+          "when": ["workflowsEnabled", true],
+          "options": []
+        },
+        {
           "key": "simlockDeviceHostsEnabled",
           "title": "Simlock device hosts (alpha)",
           "description": "Let the Device panel lease simulators and emulators from your own [Simlock](https://incubator.callstack.com/simlock/) pool, added in [Devices](/settings/devices). An alpha that may change or break. T3 Code never installs Simlock.",

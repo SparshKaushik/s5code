@@ -485,6 +485,9 @@ pub fn parse_input(key: &str, current: &Value, text: &str) -> Option<Value> {
             .filter(|days| (1..=90).contains(days))
             .map(Value::from);
     }
+    if key == "workflowSkippedRunsKept" {
+        return text.trim().parse::<u64>().ok().filter(|kept| *kept <= 10_000).map(Value::from);
+    }
     if current.is_number() {
         return serde_json::from_str(text.trim()).ok().filter(Value::is_number);
     }

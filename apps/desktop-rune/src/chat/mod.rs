@@ -70,7 +70,7 @@ fn encode_route(route: &Route) -> Option<serde_json::Value> {
         Route::Thread(id) => Some(serde_json::json!({"thread": id})),
         Route::Home { project_id } => Some(serde_json::json!({"home": project_id})),
         Route::PullRequests => Some(serde_json::json!({"pullRequests": true})),
-        Route::Settings(_) | Route::Usage => None,
+        Route::Settings(_) | Route::Usage | Route::Workflows(_) => None,
     }
 }
 

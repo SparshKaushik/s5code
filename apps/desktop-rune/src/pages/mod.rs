@@ -20,6 +20,7 @@ pub mod usage_limits;
 pub mod usage_merge;
 pub mod usage_prices;
 pub mod usage_tags;
+pub mod workflows;
 
 use rune::{KeyEvent, Tx};
 use serde_json::{Value, json};
@@ -29,6 +30,7 @@ use crate::{App, Appearance, Route};
 #[derive(Default)]
 pub struct Ui {
     pub pull_requests: pull_requests::Ui,
+    pub workflows: workflows::Ui,
     pub detail: pr_detail::Ui,
     /// The Code tab's diff, kept across pull requests like web's mounted tab.
     pub code: pr_code::Ui,
@@ -42,7 +44,7 @@ pub struct Ui {
 }
 
 pub fn poll(s: &mut App) -> bool {
-    let changed = pr_route::pump(s) | pull_requests::poll(s) | pr_row::poll(s) | pr_detail::poll(s) | pr_meta::poll(s) | pr_guide::poll(s) | usage::poll(s) | usage_prices::poll(s);
+    let changed = pr_route::pump(s) | pull_requests::poll(s) | pr_row::poll(s) | pr_detail::poll(s) | pr_meta::poll(s) | pr_guide::poll(s) | usage::poll(s) | usage_prices::poll(s) | workflows::poll(s);
     want_avatars(s);
     changed
 }
@@ -223,6 +225,7 @@ fn light(s: &mut App) {
 }
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
+    ("workflows", workflows::scene),
     ("pull-requests", |s| open_prs(s, |_| {})),
     ("pull-requests-empty", |s| open_prs(s, |r| r["entries"] = json!([]))),
     ("pull-requests-filtered", |s| {

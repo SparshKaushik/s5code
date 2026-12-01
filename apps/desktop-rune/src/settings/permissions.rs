@@ -197,8 +197,12 @@ pub fn required(method: &str) -> Option<&'static str> {
         | "scheduledTasks.delete"
         | "scheduledTasks.runNow"
         | "scheduledTasks.rotateWebhookToken"
+        | "workflows.answer"
+        | "workflows.resume"
+        | "workflows.cancel"
         | "orchestration.stopWorkflow"
         | "orchestration.forceStopThread" => "orchestration:operate",
+        "workflows.saveDefinition" | "workflows.deleteDefinition" => "terminal:operate",
         "guestShare.create" | "peerLinks.link" | "peerLinks.unlink" | "peerLinks.answerRequest" => "access:write",
         _ => return None,
     })
