@@ -2,7 +2,7 @@ name: Rune desktop prototype (macOS)
 
 on:
   push:
-    branches: [feat/rune-desktop-prototype, feat/rune-p3-codex-office, feat/rune-voice]
+    branches: [feat/rune-desktop-prototype, feat/rune-p3-codex-office]
     paths:
       - apps/desktop-rune/**
       - scripts/build-server-binary.ts
