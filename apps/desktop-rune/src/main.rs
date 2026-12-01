@@ -49,7 +49,7 @@ pub enum Appearance {
 }
 
 /// The web client's routes: `/` (new thread draft), `/$environmentId/$threadId`, `/settings/*`,
-/// `/pull-requests`, `/workflows` and `/usage`.
+/// `/pull-requests`, `/workflows`, `/issues` and `/usage`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Route {
     Home { project_id: Option<String> },
@@ -58,6 +58,7 @@ pub enum Route {
     Settings(String),
     PullRequests,
     Workflows(pages::workflows::Location),
+    Issues,
     Usage,
 }
 

@@ -1391,6 +1391,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     storage::overlays(s, t, &mut overlays);
     about::overlays(s, t, &mut overlays);
     checkout_grouping::overlays(s, t, &mut overlays);
+    source_control::overlays(s, t, &mut overlays);
     thread_details::overlay(s, t, &mut overlays);
     themes::remove_dialog(s, t, &mut overlays);
     crate::desktop::exposure::confirm(s, t, &mut overlays);

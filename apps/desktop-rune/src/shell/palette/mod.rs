@@ -731,6 +731,11 @@ fn items_on(s: &App, page: &str) -> Vec<Item> {
             ]);
             out.push(prs);
         }
+        if crate::pages::issues::supported(s) {
+            let mut issues = item("Open issues", "Actions", &icons::CIRCLE_DOT, "", Action::Navigate(Route::Issues));
+            issues.fields = keywords(&["issues", "issue", "bugs", "tracker", "github", "triage"]);
+            out.push(issues);
+        }
         let mut usage = item("Open usage", "Actions", &icons::CHART_NO_AXES_COLUMN, &shortcut_label(s, "usage.open"), Action::Navigate(Route::Usage));
         usage.fields = keywords(&["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"]);
         out.push(usage);

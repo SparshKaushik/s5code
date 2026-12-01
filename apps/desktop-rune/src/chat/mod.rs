@@ -90,6 +90,7 @@ fn encode_route(route: &Route) -> Option<serde_json::Value> {
         Route::Thread(id) => Some(serde_json::json!({"thread": id})),
         Route::Home { project_id } => Some(serde_json::json!({"home": project_id})),
         Route::PullRequests => Some(serde_json::json!({"pullRequests": true})),
+        Route::Issues => Some(serde_json::json!({"issues": true})),
         Route::Settings(_) | Route::Usage | Route::LinkedThread(_) | Route::Workflows(_) => None,
     }
 }
@@ -100,6 +101,9 @@ fn decode_route(v: &serde_json::Value) -> Option<Route> {
     }
     if v["pullRequests"] == true {
         return Some(Route::PullRequests);
+    }
+    if v["issues"] == true {
+        return Some(Route::Issues);
     }
     v.get("home").map(|p| Route::Home { project_id: p.as_str().map(str::to_owned) })
 }
@@ -267,7 +271,7 @@ mod tests {
 
     #[test]
     fn the_remembered_route_round_trips() {
-        for route in [Route::Thread("t1".into()), Route::Home { project_id: Some("p".into()) }, Route::Home { project_id: None }, Route::PullRequests] {
+        for route in [Route::Thread("t1".into()), Route::Home { project_id: Some("p".into()) }, Route::Home { project_id: None }, Route::PullRequests, Route::Issues] {
             assert_eq!(encode_route(&route).as_ref().and_then(decode_route), Some(route));
         }
         assert_eq!(encode_route(&Route::Usage), None);

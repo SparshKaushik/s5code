@@ -1,7 +1,9 @@
-//! The sidebar footer's utility pages: `/pull-requests`, which replaces the main column, and
-//! `/usage`, a route modal over the frame like settings.
+//! The sidebar footer's utility pages: `/pull-requests` and `/issues`, which replace the main
+//! column, and `/usage`, a route modal over the frame like settings.
 
 pub mod avatars;
+pub mod issue_detail;
+pub mod issues;
 pub mod pr_actions;
 pub mod pr_code;
 pub mod pr_conversation;
@@ -38,13 +40,14 @@ pub struct Ui {
     pub guide: pr_guide::Ui,
     pub avatars: avatars::Avatars,
     pub usage: usage::Ui,
+    pub issues: issues::Ui,
     pub route: pr_route::Ui,
     /// The last thread or draft shown, where the footer's Back returns from a utility page.
     pub main_route: Option<Route>,
 }
 
 pub fn poll(s: &mut App) -> bool {
-    let changed = pr_route::pump(s) | pull_requests::poll(s) | pr_row::poll(s) | pr_detail::poll(s) | pr_meta::poll(s) | pr_guide::poll(s) | usage::poll(s) | usage_prices::poll(s) | workflows::poll(s);
+    let changed = pr_route::pump(s) | pull_requests::poll(s) | pr_row::poll(s) | pr_detail::poll(s) | pr_meta::poll(s) | pr_guide::poll(s) | usage::poll(s) | usage_prices::poll(s) | workflows::poll(s) | issues::poll(s);
     want_avatars(s);
     changed
 }
@@ -79,7 +82,7 @@ pub fn on_modifier(s: &mut App, e: &KeyEvent) -> bool {
 }
 
 pub fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::chat::timeline::attachments::on_key(s, e) || usage::on_key(s, e, tx) || pr_detail::on_key(s, e, tx) || pull_requests::on_key(s, e, tx)
+    crate::chat::timeline::attachments::on_key(s, e) || usage::on_key(s, e, tx) || pr_detail::on_key(s, e, tx) || pull_requests::on_key(s, e, tx) || issues::on_key(s, e, tx)
 }
 
 /// A bundled recording next to the shell fixtures (`fixtures/pull-requests.json`, `usage.json`).
@@ -224,10 +227,46 @@ fn light(s: &mut App) {
     s.appearance = Appearance::Light;
 }
 
+/// The issues page with every project left out.
+fn issues_hidden(s: &mut App) {
+    issues::scene(s, |_| {});
+    let hidden: Vec<(String, String)> = s.state().projects.iter().map(|p| (crate::env::of(s, p), crate::data::s(p, "id").to_string())).collect();
+    s.ui.pages.issues.filters.hidden = hidden;
+}
+
+/// The issues page on a server from before issues.
+fn issues_unavailable(s: &mut App) {
+    issues::scene(s, |_| {});
+    if let crate::data::Source::Fixture(state) = &mut s.src
+        && let Some(config) = state.config.as_mut()
+    {
+        config["environment"]["capabilities"]["issues"] = json!(false);
+    }
+}
+
 pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("workflows", workflows::scene),
     ("workflow-definition", workflows::definition_scene),
     ("workflow-transcript", workflows::transcript_scene),
+    ("issues", |s| issues::scene(s, |_| {})),
+    ("issues-empty", |s| {
+        issues::scene(s, |u| {
+            for (_, held) in &mut u.held {
+                held.entries.clear();
+            }
+        })
+    }),
+    ("issues-error", |s| {
+        issues::scene(s, |u| {
+            u.held.clear();
+            u.errors = vec![(crate::env::LOCAL.to_string(), "GitHub rate limit exceeded for github.com.".into())];
+        })
+    }),
+    ("issues-unavailable", issues_unavailable),
+    ("issues-hidden", issues_hidden),
+    ("issues-filters", |s| issues::scene(s, |u| u.menu = Some("filters"))),
+    ("issues-detail", |s| issues::scene_detail(s, |_| {})),
+    ("issues-detail-editing", |s| issues::scene_detail(s, issue_detail::scene_editing)),
     ("pull-requests", |s| open_prs(s, |_| {})),
     ("pull-requests-empty", |s| open_prs(s, |r| r["entries"] = json!([]))),
     ("pull-requests-filtered", |s| {

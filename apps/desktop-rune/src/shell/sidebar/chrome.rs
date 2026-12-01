@@ -493,9 +493,9 @@ fn scope_settings(t: &T, g: &super::folders::Group) -> El {
 
 pub fn footer(s: &App, model: &Model, t: &T) -> El {
     let btn = |key: &str, glyph| icon_button(t, key, glyph, 32.0, 16.0, t.sb.sidebar_icon_color, false);
-    // SidebarChrome swaps these for "Back" only on utility pages (/projects/*, /pull-requests);
+    // SidebarChrome swaps these for "Back" only on utility pages (/projects/*, /pull-requests, /issues);
     // settings and usage are modals over the frame, so the footer stays.
-    let menu = if matches!(s.frame_route(), Route::PullRequests | Route::Workflows(_)) {
+    let menu = if matches!(s.frame_route(), Route::PullRequests | Route::Workflows(_) | Route::Issues) {
         row()
             .key("sb-back")
             .grow(1.0)
@@ -516,6 +516,9 @@ pub fn footer(s: &App, model: &Model, t: &T) -> El {
         let mut menu = row().gap(4.0).child(btn("sb-settings", &i::SETTINGS).on_press(|s: &mut App| super::go(s, Route::Settings("general".into()))));
         if crate::pages::pull_requests::supported(s) {
             menu = menu.child(btn("sb-pull-requests", &i::GIT_PULL_REQUEST_ARROW).label("Pull requests").on_press(|s: &mut App| super::go(s, Route::PullRequests)));
+        }
+        if crate::pages::issues::supported(s) {
+            menu = menu.child(btn("sb-issues", &i::CIRCLE_DOT).label("Issues").on_press(|s: &mut App| super::go(s, Route::Issues)));
         }
         menu.child(btn("sb-usage", &i::CHART_NO_AXES_COLUMN).label("Usage").on_press(|s: &mut App| super::go(s, Route::Usage)))
     };
