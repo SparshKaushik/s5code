@@ -200,6 +200,12 @@ fn shell_config_and_vcs() {
             "usageLimitSources",
             json!([3]),
         ),
+        (
+            "hostPressureUpdated",
+            json!({"memory":"severe","cpu":"none","io":"none","disk":"none","diskFreeBytes":null,"heaviestAgents":[]}),
+            "hostPressure",
+            json!({"memory":"severe","cpu":"none","io":"none","disk":"none","diskFreeBytes":null,"heaviestAgents":[]}),
+        ),
     ] {
         s.fold(Route::Config, json!({"type":ty,"payload":payload}));
         assert_eq!(s.config.as_ref().unwrap()[key], expected);
@@ -208,6 +214,8 @@ fn shell_config_and_vcs() {
     s.fold(Route::Config, json!({"type":"snapshot","config":{"settings":{"a":1}}}));
     let config = s.config.as_ref().unwrap();
     assert_eq!((&config["environmentThemes"], &config["usageLimitSources"], &config["settings"]["a"]), (&json!([2]), &json!([3]), &json!(1)));
+    assert_eq!(config["hostPressure"]["memory"], "severe", "host pressure is stream-only too");
+    assert!(config.get("memory").is_none(), "its fields stay under hostPressure");
     let before = s.keybindings_revision;
     s.fold(Route::Config, json!({"type":"keybindingsUpdated","payload":{"keybindings":[],"issues":[]}}));
     assert_eq!(s.keybindings_revision, before + 1, "only a keybindings event counts as a reload");

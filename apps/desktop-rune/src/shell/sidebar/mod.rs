@@ -11,6 +11,7 @@ pub mod favicon;
 pub(crate) mod folders;
 pub mod logic;
 mod menu;
+mod pressure;
 pub(crate) mod row;
 pub mod share;
 mod snooze;
@@ -96,6 +97,8 @@ pub struct Ui {
     /// "Show more" pages opened under the Settled shelf (`SETTLED_TAIL_PAGE_SIZE` each).
     pub settled_pages: usize,
     pub hover: Option<String>,
+    /// The host-pressure notice's details are open.
+    pub pressure_open: bool,
     /// The thread whose pin glyph the pointer is on: only that glyph turns into "unpin", like web.
     pub pin_hover: Option<String>,
     /// Rows picked with Cmd/Shift-click for bulk actions.
@@ -222,6 +225,9 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         scene_home(s);
         s.ui.shell.sidebar.folder_drop = true;
     }),
+    // Severe memory and disk pressure: the footer notice and the heaviest thread's badge.
+    ("sidebar-host-pressure", |s| scene_host_pressure(s, false)),
+    ("sidebar-host-pressure-open", |s| scene_host_pressure(s, true)),
     // A file drag held over the second row.
     ("sidebar-file-drop", |s| {
         scene_home(s);
@@ -402,6 +408,17 @@ pub fn scene_child_approval(s: &mut App) {
     child["lineage"] = serde_json::json!({"parentThreadId": parent["id"], "relationshipToParent": "subagent"});
     child["pendingRuntimeRequest"] = serde_json::json!({"kind": "command"});
     state.threads.push(child);
+}
+
+fn scene_host_pressure(s: &mut App, open: bool) {
+    scene_home(s);
+    let thread = s.state().threads.first().map(|t| crate::data::s(t, "id").to_owned()).unwrap_or_default();
+    if let crate::data::Source::Fixture(state) = &mut s.src
+        && let Some(config) = state.config.as_mut()
+    {
+        config["hostPressure"] = pressure::fixture(&thread);
+    }
+    s.ui.shell.sidebar.pressure_open = open;
 }
 
 fn scene_home(s: &mut App) {
@@ -2026,6 +2043,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
         .child(chrome::header(s, t, inset, art, stage::pill(s)))
         .child(chrome::search_bar(s, t))
         .child(list)
+        .children(pressure::warning(s, t, overlays))
         .child(chrome::footer(s, &model, t));
     let content = folder_drop_zone(s, t, content);
     row()

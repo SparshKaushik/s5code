@@ -57,7 +57,7 @@ fn subscribe(route: &Route, sub: &Subscription) -> Value {
         ),
         // Opt in to `environmentThemesUpdated` (published themes) and `usageLimitSourcesUpdated`
         // (the usage page's limit hubs), as web's connection runtime does.
-        Route::Config => ("subscribeServerConfig", json!({"environmentThemes": true, "usageLimitSources": true})),
+        Route::Config => ("subscribeServerConfig", json!({"environmentThemes": true, "usageLimitSources": true, "hostPressure": true})),
         Route::Thread(id) => (
             "orchestration.subscribeThread",
             json!({"threadId":id,"requestCompletionMarker":true,"acceptBoundedSnapshot":true,"acceptDeferredWork":true}),
