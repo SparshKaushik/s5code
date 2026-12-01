@@ -4,6 +4,7 @@
 //! `menu` is the @-mention and slash drawer, `picker` the model picker popover.
 
 pub(crate) mod attachments;
+pub mod dictation;
 pub mod banners;
 pub mod chips;
 mod code_block;
@@ -107,6 +108,7 @@ pub struct Ui {
     pub menu_dismissed: Option<String>,
     pub picker: picker::Ui,
     pub stash: stash::Stash,
+    pub dictation: dictation::Dictation,
     /// The permissions menu opened from the footer chip.
     pub permissions_open: bool,
     /// The overflow menu a narrow footer folds its mode controls into (CompactComposerControlsMenu).
@@ -1341,6 +1343,7 @@ fn attachment_block(s: &App) -> Option<&'static str> {
 /// without opening (composer.sendBackground), and a message to a thread opens a new draft in its
 /// project after sending (composer.sendAndNewThread).
 fn send_with(s: &mut App, alternate: bool, background: bool) {
+    if dictation::intercept_send(s, alternate, background) { return; }
     // `/usage-limits` alone opens the panel instead of reaching the agent.
     if editing_run(s).is_none() && usage_limits::takes_prompt(s) {
         if usage_limits::open(s) {
@@ -1980,7 +1983,7 @@ fn poll_thumbs(s: &mut App) -> bool {
 
 /// Folds server replies the composer waits on (launches, file searches). Called from `poll`.
 pub fn poll(s: &mut App) -> bool {
-    let local = guard_typing(s, data::now_ms()) | poll_thumbs(s) | poll_prepared(s);
+    let local = dictation::poll(s) | guard_typing(s, data::now_ms()) | poll_thumbs(s) | poll_prepared(s);
     if s.src.net().is_none() {
         return local;
     }
@@ -2272,6 +2275,8 @@ fn persist(s: &mut App) -> bool {
 /// Keys inside the editor: the open menu's arrows, Return and Tab, Escape, and Shift+Tab for plan.
 /// Escape never stops a turn; the stop button does (composerCommandKey).
 fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::panel::note_key(e, tx);
+    if dictation::on_key(s, e, tx.key_repeat()) { return true; }
     if s.ui.chat.composer.picker.open {
         return false;
     }
@@ -2618,7 +2623,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
         body = body.child(attachment_chips(s, t, &files_key, files));
     }
     let folded = controls_folded(s, cx);
-    let body = body.children(code).child(editor).child(footer(s, t, folded));
+    let body = body.children(code).child(editor).children(dictation::indicator(s, t)).child(footer(s, t, folded));
 
     // The @ menu wins over the stash drawer (isStashMenuOpen && !composerMenuOpen).
     let menu = if asking(s) { None } else { menu::view(s, cx, t) };
@@ -3008,7 +3013,7 @@ fn footer(s: &App, t: &T, folded: bool) -> El {
         };
         controls = controls.child(control(t, glyph, label, t.c.foreground.alpha_mul(0.8)).key("composer-interaction-mode").help(help).on_press(act(s, toggle_plan)));
     }
-    let right = row().key(keyed(s, "composer-footer-right")).h(28.0).gap(8.0).center_y().children(context::meter(s, t)).child(primary_action(s, t));
+    let right = row().key(keyed(s, "composer-footer-right")).h(28.0).gap(8.0).center_y().children(context::meter(s, t)).children(dictation::button(s, t)).child(primary_action(s, t));
     // A question's answer takes files only while it takes a typed answer.
     let attach = (!asking(s) || question::takes_files(s)).then(|| {
         let at = drawing(s);
@@ -3044,6 +3049,10 @@ fn effort_glyph(count: usize, filled: usize, color: Color) -> El {
 }
 
 fn primary_action(s: &App, t: &T) -> El {
+    if dictation::blocks_send(s) {
+        return icon_button(t, &icons::ARROW_UP, "Send after dictation", true, t.c.foreground)
+            .on_press(act(s, |s| send(s, false)));
+    }
     if asking(s) {
         let stop = running(s).then(|| stop_button(s, t, 28.0));
         if let Some(actions) = question::actions(s, t, stop) {
@@ -3867,6 +3876,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         on_replay_showcase(s);
         draft_mut(s).runtime_mode = Some("approval-required".into());
         s.ui.chat.composer.permissions_open = true;
+    }),
+    ("composer-dictation-recording", |s| {
+        on_replay_showcase(s);
+        dictation::scene(s);
     }),
     ("composer-mode-shortcut", |s| {
         on_replay_showcase(s);

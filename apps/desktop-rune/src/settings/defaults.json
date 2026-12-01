@@ -1,4 +1,19 @@
 {
+  "voiceMicrophones": [],
+  "voiceShortcutMode": "auto",
+  "speechLanguage": "auto",
+  "speechTranslateToEnglish": false,
+  "speechSilenceFiltering": true,
+  "speechStreaming": true,
+  "speechRemoveFillerWords": true,
+  "speechCustomWords": [],
+  "speechPostProcessingPrompt": {
+    "mode": "default",
+    "customInstructions": ""
+  },
+  "speechCorrectionWord": "",
+  "runeVoiceDestination": null,
+  "runeVoiceCleanup": null,
   "notificationMode": "off",
   "inAppNotificationsEnabled": false,
   "diffColorScheme": "red-green",

@@ -23,6 +23,7 @@ mod pages;
 mod panel;
 mod search;
 mod settings;
+mod speech;
 mod shell;
 mod theme;
 mod tokens;

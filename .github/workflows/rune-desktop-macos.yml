@@ -2,7 +2,7 @@ name: Rune desktop prototype (macOS)
 
 on:
   push:
-    branches: [feat/rune-desktop-prototype, feat/rune-p3-codex-office]
+    branches: [feat/rune-desktop-prototype, feat/rune-p3-codex-office, feat/rune-voice]
     paths:
       - apps/desktop-rune/**
       - scripts/build-server-binary.ts
@@ -114,6 +114,7 @@ jobs:
             <key>CFBundleVersion</key><string>${{ github.run_number }}</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key><string>S5 Code uses your microphone when you dictate a message.</string>
             <key>CFBundleURLTypes</key>
             <array>
               <dict>
@@ -138,6 +139,9 @@ jobs:
           </dict>
           </plist>
           PLIST
+          mkdir -p "$app/Contents/Helpers"
+          node ../desktop/scripts/build-apple-speech.mjs --arch arm64 --output "$app/Contents/Helpers/t3-apple-speech"
+          codesign --force --sign - "$app/Contents/Helpers/t3-apple-speech"
           plutil -lint "$app/Contents/Info.plist"
           codesign --force --sign - "$app/Contents/MacOS/s5code-server"
           codesign --force --deep --sign - "$app"

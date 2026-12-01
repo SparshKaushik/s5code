@@ -35,7 +35,7 @@ const REVIEW_GUIDE: &str = "reviewGuideModelSelection";
 
 /// A model that is off (`null`) until its switch turns it on, and otherwise falls back.
 fn dedicated(key: &str) -> bool {
-    matches!(key, WRITER | REVIEW_GUIDE)
+    matches!(key, WRITER | REVIEW_GUIDE | "speechPostProcessingModelSelection")
 }
 
 /// What a dedicated key uses while off or unusable: the writer falls back to the text generation

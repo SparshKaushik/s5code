@@ -258,7 +258,7 @@ fn project_description(key: &str) -> Option<&'static str> {
 /// Web `SettingsRow`'s reason a row's control is inert: an administrator's lock, then a
 /// connection that may not write settings, then a project scope over an environment-wide key.
 fn row_lock(s: &App, key: &str) -> Option<String> {
-    let client = s.client_settings.values.contains_key(key) || key == "appearance";
+    let client = s.client_settings.values.contains_key(key) || key == "appearance" || key.starts_with("speechPostProcessingPrompt.");
     if key.starts_with("project::") {
         return (!super::permissions::can(s, "orchestration:operate")).then(|| super::projects::CANNOT_CHANGE.to_owned());
     }
@@ -338,6 +338,8 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             | "guestSharingEnabled"
             | "linkedEnvironmentsEnabled"
             | "simlockDeviceHostsEnabled"
+            | "speechModelId"
+            | "cloudSpeechCredentials"
             | "planModeEnabled"
             | "contextWindowMeterEnabled"
     );
@@ -411,6 +413,7 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
         copy = copy.child(text(status).font(theme::TEXT_XS).color(t.c.muted_foreground).wrap().pt(2.0));
     }
     let (ctrl, children) = match spec["kind"].as_str() {
+        Some(kind) if kind.starts_with("voice-") => super::voice::control(s, t, kind, key),
         Some("thread-details") => (super::thread_details::control(s, t), None),
         Some("snooze") => super::snooze::parts(s, t),
         Some("profiles") => super::browser_profiles::parts(s, t),
@@ -552,7 +555,7 @@ pub fn supported(config: Option<&Value>, spec: &Value) -> bool {
 /// `commit_edits`), never on Enter.
 pub fn textarea(s: &App, t: &T, key: &str, label: &str, placeholder: &str) -> El {
     let current = value(s, key);
-    let edit = s.ui.settings.edits.get(key).cloned().unwrap_or_else(|| rune::TextEdit::new(super::input_text(&current)));
+    let edit = s.ui.settings.edits.get(key).cloned().unwrap_or_else(|| rune::TextEdit::new(super::input_text_for(key, &current)));
     let owned = key.to_owned();
     let field = rune::text_input(&edit, theme::TEXT_SM)
         .key(format!("setting-{key}"))
@@ -581,7 +584,7 @@ pub fn textarea(s: &App, t: &T, key: &str, label: &str, placeholder: &str) -> El
 /// A settings text field: edits stay local until Enter or blur commit them through `update`.
 pub fn input(s: &App, t: &T, key: &str, width: f32, placeholder: &str, default_size: bool) -> El {
     let current = value(s, key);
-    let edit = s.ui.settings.edits.get(key).cloned().unwrap_or_else(|| rune::TextEdit::new(super::input_text(&current)));
+    let edit = s.ui.settings.edits.get(key).cloned().unwrap_or_else(|| rune::TextEdit::new(super::input_text_for(key, &current)));
     let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
     let (height, pad) = if default_size { (32.0, 11.0) } else { (28.0, 9.0) };
     rune::text_input(&edit, theme::TEXT_SM)
