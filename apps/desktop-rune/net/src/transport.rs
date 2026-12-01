@@ -32,9 +32,19 @@ pub(crate) enum Incoming {
     /// Items a streaming request (`git.runStackedAction`) emits before its `Exit`.
     Chunk(u64, Vec<Value>),
 }
+#[derive(Default)]
 struct Subscription {
     id: u64,
     sequence: Option<u64>,
+    /// A thread the server refused, sent again on its own at this time.
+    retry_at: Option<Instant>,
+    /// Refusals in a row, for the retry's backoff.
+    refused: u32,
+}
+
+/// How long a refused thread waits before it is asked for again: 2 s, doubling, up to a minute.
+fn thread_retry(refused: u32) -> Duration {
+    Duration::from_secs(2).saturating_mul(1 << refused.saturating_sub(1).min(5)).min(Duration::from_secs(60))
 }
 fn request(id: u64, tag: &str, payload: Value) -> Value {
     json!({"_tag":"Request","id":id,"tag":tag,"payload":payload,"headers":[]})
@@ -121,10 +131,7 @@ pub(crate) fn run(
     for route in [Route::Shell, Route::Config].into_iter().filter(|_| subscribe_shell) {
         subs.insert(
             route,
-            Subscription {
-                id: next,
-                sequence: None,
-            },
+            Subscription { id: next, ..Subscription::default() },
         );
         next += 1;
     }
@@ -169,6 +176,7 @@ pub(crate) fn run(
                 .map_err(|e| e.to_string())?;
             for sub in subs.values_mut() {
                 sub.id = next;
+                sub.retry_at = None;
                 next += 1;
             }
             for (route, sub) in &subs {
@@ -193,10 +201,7 @@ pub(crate) fn run(
                             Command::Reconnect => return Err("reconnect requested".into()),
                             Command::Watch(route) => {
                                 if !subs.contains_key(&route) {
-                                    let sub = Subscription {
-                                        id: next,
-                                        sequence: None,
-                                    };
+                                    let sub = Subscription { id: next, ..Subscription::default() };
                                     next += 1;
                                     socket
                                         .send(Message::Text(subscribe(&route, &sub).to_string()))
@@ -227,6 +232,12 @@ pub(crate) fn run(
                             .send(Message::Text(json!({"_tag":"Ping"}).to_string()))
                             .map_err(|e| e.to_string())?;
                         ping = Instant::now();
+                    }
+                    for (route, sub) in subs.iter_mut().filter(|(_, s)| s.retry_at.is_some_and(|at| at <= Instant::now())) {
+                        sub.retry_at = None;
+                        sub.id = next;
+                        next += 1;
+                        socket.send(Message::Text(subscribe(route, sub).to_string())).map_err(|e| e.to_string())?;
                     }
                     if inbound.elapsed() >= Duration::from_secs(15) {
                         return Err("no inbound frame for 15 seconds".into());
@@ -274,6 +285,7 @@ pub(crate) fn run(
                                 } else if let Some((route, sub)) =
                                     subs.iter_mut().find(|(_, s)| s.id == id)
                                 {
+                                    sub.refused = 0;
                                     if let Some(values) = frame["values"].as_array() {
                                         for item in values {
                                             if item["kind"] == "snapshot"
@@ -316,6 +328,14 @@ pub(crate) fn run(
                                 {
                                     subs.remove(&route);
                                     emit(Incoming::Item(route, json!({"error":frame["exit"]})));
+                                } else if frame["exit"]["_tag"] != "Success"
+                                    && let Some((_, sub)) = subs.iter_mut().find(|(route, s)| matches!(route, Route::Thread(_)) && s.id == id)
+                                {
+                                    // One thread the server can't serve (deleted, or another
+                                    // environment's) must not take the connection down with it.
+                                    sub.sequence = None;
+                                    sub.refused += 1;
+                                    sub.retry_at = Some(Instant::now() + thread_retry(sub.refused));
                                 } else if let Some((_, sub)) =
                                     subs.iter_mut().find(|(_, s)| s.id == id)
                                 {
@@ -360,7 +380,7 @@ pub(crate) fn run(
                     subs.entry(route).or_insert_with(|| {
                         let id = next;
                         next += 1;
-                        Subscription { id, sequence: None }
+                        Subscription { id, ..Subscription::default() }
                     });
                 }
                 Ok(Command::Unwatch(route)) => {
@@ -398,10 +418,7 @@ mod tests {
     }
     #[test]
     fn resume() {
-        let sub = Subscription {
-            id: 5,
-            sequence: Some(42),
-        };
+        let sub = Subscription { id: 5, sequence: Some(42), ..Subscription::default() };
         assert_eq!(
             subscribe(&Route::Thread("t".into()), &sub)["payload"],
             json!({"threadId":"t","requestCompletionMarker":true,"acceptBoundedSnapshot":true,"acceptDeferredWork":true,"afterSequence":42})
@@ -430,6 +447,31 @@ mod socket_tests {
     use std::net::TcpListener;
     fn read(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) -> Value {
         serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
+    }
+    #[test]
+    fn a_thread_the_server_refuses_retries_alone_and_keeps_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (events, _incoming) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || run(format!("http://{address}"), crate::Auth::Bearer("t".into()), true, rx, events, || {}));
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        let subscriptions = [read(&mut ws), read(&mut ws)];
+        let shell = subscriptions.iter().find(|r| r["tag"] == "orchestration.subscribeShell").unwrap()["id"].clone();
+        tx.send(Command::Watch(Route::Thread("elsewhere".into()))).unwrap();
+        let watch = read(&mut ws);
+        assert_eq!(watch["payload"]["threadId"], "elsewhere");
+        // The refusal and a shell item in one message: the shell item is still acknowledged.
+        ws.send(Message::Text(json!([
+            {"_tag":"Exit","requestId":watch["id"],"exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"ProjectionStoreThreadNotFoundError"}}]}},
+            {"_tag":"Chunk","requestId":shell,"values":[{"kind":"synchronized"}]}
+        ]).to_string())).unwrap();
+        assert_eq!(read(&mut ws), json!({"_tag":"Ack","requestId":shell}), "FAILED: a refused thread took the connection down");
+        assert_eq!([1, 2, 3, 6, 40].map(|n| thread_retry(n).as_secs()), [2, 4, 8, 60, 60]);
+        tx.send(Command::Stop).unwrap();
+        worker.join().unwrap();
     }
     #[test]
     fn acknowledgements_replies_interrupt_and_resume() {

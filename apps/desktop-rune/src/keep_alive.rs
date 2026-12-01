@@ -28,8 +28,8 @@ fn detail_done(view: Option<&s5_net::ThreadView>, listed: bool) -> bool {
 }
 
 /// The threads to follow: the running ones, and those that stopped whose stream hasn't caught up.
-fn next_kept(threads: &[Value], previous: &HashSet<String>, done: impl Fn(&str) -> bool) -> HashSet<String> {
-    let mut kept: HashSet<String> = threads.iter().filter(|t| running(data::s(t, "status"))).map(|t| data::s(t, "id").to_owned()).collect();
+fn next_kept<'a>(threads: impl IntoIterator<Item = &'a Value>, previous: &HashSet<String>, done: impl Fn(&str) -> bool) -> HashSet<String> {
+    let mut kept: HashSet<String> = threads.into_iter().filter(|t| running(data::s(t, "status"))).map(|t| data::s(t, "id").to_owned()).collect();
     let stopped: Vec<String> = previous.iter().filter(|id| !kept.contains(*id) && !done(id)).cloned().collect();
     kept.extend(stopped);
     kept
@@ -45,8 +45,10 @@ pub fn poll(s: &mut App) {
             continue;
         };
         let state = net.state();
-        let listed = |id: &str| state.threads.iter().chain(&state.archived).any(|t| t["id"] == id);
-        let next = next_kept(&state.threads, &previous, |id| detail_done(state.thread_views.get(id), listed(id)));
+        // The active environment also lists the others' rows (`env::merge`); each follows only its own.
+        let own = |t: &&Value| t.get(env::TAG).is_none();
+        let listed = |id: &str| state.threads.iter().chain(&state.archived).filter(own).any(|t| t["id"] == id);
+        let next = next_kept(state.threads.iter().filter(own), &previous, |id| detail_done(state.thread_views.get(id), listed(id)));
         for id in previous.difference(&next) {
             net.release_thread(id);
         }
@@ -107,6 +109,16 @@ mod tests {
         view.synchronized = true;
         poll(&mut s);
         assert_eq!(views(&mut s), ["open"], "FAILED: an opened thread is not released by the keep-alive");
+
+        // Another environment's running thread, merged into this one's rows, is not asked of this server.
+        let mut s = App::new();
+        s.src = Source::Live(s5_net::Net::in_memory("http://local.test"));
+        state(&mut s).shell_ready = true;
+        let mut remote = row("remote", "running");
+        remote[env::TAG] = json!("box");
+        state(&mut s).threads = vec![remote];
+        poll(&mut s);
+        assert!(views(&mut s).is_empty(), "FAILED: the local server is asked for another environment's thread");
     }
 
     #[test]
