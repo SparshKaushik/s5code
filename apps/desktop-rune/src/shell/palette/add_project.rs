@@ -145,7 +145,7 @@ fn split_absolute(v: &str) -> Option<(String, char, Vec<&str>)> {
     }
     None
 }
-fn parent(current: &str) -> Option<String> {
+pub(crate) fn parent(current: &str) -> Option<String> {
     let trimmed = normalize(current);
     if let Some((root, separator, segments)) = split_absolute(&trimmed) {
         return match segments.len() {

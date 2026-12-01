@@ -24,6 +24,7 @@ mod panel;
 mod search;
 mod settings;
 mod speech;
+mod workspaces;
 mod shell;
 mod theme;
 mod tokens;
@@ -74,6 +75,7 @@ pub struct Ui {
     pub chat: chat::Ui,
     pub panel: panel::Ui,
     pub settings: settings::Ui,
+    pub workspaces: workspaces::Ui,
     pub pages: pages::Ui,
     pub notify: notify::Ui,
     pub search: search::Ui,
@@ -251,6 +253,7 @@ fn poll_all(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     }
     // Before the server update reads the lifecycle events it buffers.
     changed |= shell::lifecycle::poll(s);
+    changed |= workspaces::poll(s);
     changed |= panel::poll(s, tx);
     changed |= settings::poll(s);
     changed |= settings::connect_devices::poll(s);

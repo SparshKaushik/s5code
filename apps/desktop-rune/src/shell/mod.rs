@@ -108,6 +108,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         open_titled(s, "Replay showcase");
         palette::add_project::scene_host(s);
     }),
+    ("worktree-layout-approval", crate::workspaces::approval::scene),
+    ("thread-details-task-repositories", |s| {
+        (SCENES[1].1)(s);
+        crate::workspaces::repositories::scene(s);
+    }),
     ("update-everything-confirm", |s| sidebar::everything::scene(s, "confirm")),
     ("update-capsule", |s| sidebar::everything::scene(s, "capsule")),
     ("update-capsule-retry", |s| sidebar::everything::scene(s, "retry")),
@@ -192,6 +197,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     overlays.extend(panel::overlays(s, t));
     overlays.extend(palette::overlay(s, cx, t));
     confirm::view(s, t, &mut overlays);
+    crate::workspaces::approval::dialog(s, t, &mut overlays);
     chatgpt_welcome::view(s, t, &mut overlays);
     overlays.extend(crate::search::overlay(s, t));
     crate::links::overlays(s, t, &mut overlays);

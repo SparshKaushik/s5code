@@ -642,11 +642,26 @@ fn file_header(s: &App, l: &Look, f: usize, sticky: bool) -> El {
         .key("title")
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut App| {
-            if let Some(path) = crate::panel::workspace_path(s, &open) {
+            let path = if super::repository_cwd(s).is_some() {
+                super::repository_file(s, &open).and_then(|file| crate::panel::workspace_path(s, &file))
+            } else {
+                crate::panel::workspace_path(s, &open)
+            };
+            if let Some(path) = path {
                 crate::panel::open_file(s, path);
             }
         })
-        .on_secondary_press(move |s: &mut App, at: rune::PointerPress, _: &mut Tx| super::file_menu::open(s, menu.clone(), (at.x, at.y)));
+        .on_secondary_press(move |s: &mut App, at: rune::PointerPress, _: &mut Tx| {
+            let at = (at.x, at.y);
+            if super::repository_cwd(s).is_some() {
+                if let Some(path) = super::repository_file(s, &menu) {
+                    let relative = crate::panel::workspace_path(s, &path);
+                    super::file_menu::open_markdown(s, path, relative, None, at);
+                }
+            } else {
+                super::file_menu::open(s, menu.clone(), at);
+            }
+        });
     let mut name = row().key("name").items_center().gap(6.0).min_w(0.0).shrink();
     if let (FileStatus::Renamed | FileStatus::Copied, Some(old)) = (file.status, file.old_path.as_deref()) {
         name = name

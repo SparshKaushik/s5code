@@ -39,7 +39,7 @@ pub(crate) mod permissions;
 mod qr;
 pub(crate) mod telemetry;
 pub(crate) mod project_icon;
-mod projects;
+pub(crate) mod projects;
 pub(crate) mod providers;
 pub(crate) mod scope;
 pub mod search;
@@ -1377,6 +1377,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     themes::editor(s, t, &mut overlays);
     themes::import_dialog(s, t, &mut overlays);
     projects::archive_menu(s, t, &mut overlays);
+    crate::workspaces::projects::dialog(s, t, &mut overlays);
     secrets::overlays(s, t, &mut overlays);
     project_icon::dialog(s, t, &mut overlays);
     if crate::chat::details::scripts::settings_editor_open(s) {
@@ -1744,6 +1745,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-projects-picked", |s| {
         scene(s, "projects");
         s.ui.settings.project = s.state().projects.first().map(|p| crate::data::s(p, "id").to_owned());
+    }),
+    ("settings-project-repositories-and-layout", |s| {
+        scene(s, "projects");
+        s.ui.settings.project = s.state().projects.first().map(|p| crate::data::s(p, "id").to_owned());
+        crate::workspaces::projects::scene(s);
     }),
     ("settings-projects-mixed-actions", |s| {
         scene(s, "projects");
