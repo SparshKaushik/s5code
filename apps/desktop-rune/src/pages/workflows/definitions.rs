@@ -270,7 +270,7 @@ fn problems(value: &Value, t: &T) -> impl Iterator<Item = El> {
 pub(super) fn view(s: &App, env: &str, location: &Location, t: &T) -> El {
     let u = &s.ui.pages.workflows.definitions;
     let online = available(s, env);
-    if online && !permissions::can_on(s, env, "filesystem:read") {
+    if connected(s, env) && !permissions::can_on(s, env, "filesystem:read") {
         return empty("Workflow definitions need permission to read files.", t);
     }
     let Some(catalog) = u.catalog.get(env) else {

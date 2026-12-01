@@ -265,14 +265,14 @@ pub(super) fn view(
                 .build(&kit::theme(t), overlays),
         );
     }
-    let matches = |entry: &&Listing<'_>| {
+    let matches = |entry: &Listing<'_>| {
         (filter == Filter::All || filter == entry.filter)
             && u.workflow
                 .as_deref()
                 .is_none_or(|workflow| entry.workflows.contains(workflow))
     };
     let mut rows = col().w_full().p(8.0).gap(3.0).virtualize(34.0);
-    for entry in listed.iter().filter(matches) {
+    for entry in listed.iter().filter(|entry| matches(entry)) {
         let run = entry.root;
         let id = field(run, "runId").to_owned();
         let chosen = Some(id.as_str()) == selected;
