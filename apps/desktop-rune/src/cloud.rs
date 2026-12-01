@@ -207,6 +207,9 @@ pub fn start(s: &mut App) {
         state.key = file["dpopKey"].as_str().and_then(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).and_then(|k| Key::from_pkcs8(&k).ok()).map(Arc::new);
     }
     s.ui.cloud.identity = identity.clone();
+    let _ = clerk::TRACE.set(trace);
+    let saved = file["clientJwt"].as_str().map(clerk::fingerprint);
+    trace(&format!("launch: saved client {}, session {}", saved.as_deref().unwrap_or("none"), identity.as_ref().map_or("none", |i| i.session.as_str())));
     let check = config.clone();
     spawn(s, move || {
         let mut clerk = client(&check);
@@ -236,6 +239,23 @@ fn spawn(s: &mut App, job: impl FnOnce() -> Event + Send + 'static) {
             w();
         }
     });
+}
+
+fn trace_log() -> std::path::PathBuf {
+    crate::host::t3_home().join("userdata/logs/desktop-rune-auth.log")
+}
+
+/// A line in the sign-in log: Clerk requests by client and session, never a token.
+fn trace(line: &str) {
+    use std::io::Write;
+    let path = trace_log();
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
+        crate::host::rotate_log(&path, 1);
+    }
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{} {line}", crate::shell::palette::add_project::iso_now());
+    }
 }
 
 /// One Clerk call at a time. Every reply rotates the client token, so two requests holding the
@@ -272,6 +292,7 @@ fn keep(clerk: &Clerk) {
     if clerk.issued.is_some() && state.client_jwt != clerk.issued {
         state.client_jwt = clerk.issued.clone();
         save(&state);
+        trace(&format!("saved client {}", clerk.issued.as_deref().map(clerk::fingerprint).unwrap_or_default()));
     }
 }
 
@@ -481,6 +502,7 @@ fn store(clerk: &Clerk, identity: &Identity) {
     state.relay.clear();
     state.environments.clear();
     save(&state);
+    trace(&format!("signed in: saved client {}, session {}", state.client_jwt.as_deref().map(clerk::fingerprint).unwrap_or_default(), identity.session));
 }
 
 /// One step of the email sign-in, off the UI thread.
@@ -628,13 +650,17 @@ fn land(s: &mut App, event: Event) {
     let ui = &mut s.ui.cloud;
     match event {
         Event::Restored(Ok(identity)) => {
+            trace(&format!("restore: {}", identity.as_ref().map_or("no active session, signed out".to_owned(), |i| format!("session {}", i.session))));
             if identity.is_none() {
-                shared().identity = None;
+                let mut state = shared();
+                state.identity = None;
+                save(&state);
             }
             ui.identity = identity;
         }
         // Offline at launch: keep the saved session and let sockets retry.
-        Event::Restored(Err(_)) | Event::SignedOut => {}
+        Event::Restored(Err(failure)) => trace(&format!("restore failed, kept the saved session: {}", failure.message)),
+        Event::SignedOut => {}
         Event::Providers(providers) => ui.providers = providers,
         Event::Started { attempt, sign_in } => {
             if let Some(pending) = ui.signing_in.as_mut().filter(|p| p.attempt == attempt) {

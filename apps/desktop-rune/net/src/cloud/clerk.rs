@@ -139,6 +139,35 @@ pub fn identity(response: &Value) -> Option<Identity> {
     Some(Identity { session: active.to_owned(), user: user["id"].as_str().unwrap_or_default().to_owned(), email: email.to_owned(), name })
 }
 
+/// Where the app keeps a line per Frontend API request, for diagnosing lost sessions.
+pub static TRACE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+fn note(line: &str) {
+    if let Some(trace) = TRACE.get() {
+        trace(line);
+    }
+}
+
+/// A client token named without its secret: the client it belongs to and a hash of its
+/// rotating token, so a log shows when Clerk swapped the client or rotated it.
+pub fn fingerprint(jwt: &str) -> String {
+    use base64::Engine;
+    let claims = jwt.split('.').nth(1).and_then(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let Some(claims) = claims else { return "unreadable".into() };
+    let rotating = claims["rotating_token"].as_str().map(|t| ring::digest::digest(&ring::digest::SHA256, t.as_bytes()).as_ref()[..4].iter().map(|b| format!("{b:02x}")).collect::<String>());
+    format!("{}/{}", claims["id"].as_str().unwrap_or("?"), rotating.as_deref().unwrap_or("?"))
+}
+
+/// The client's sessions in a reply, as ` active=… sessions=[id:status…]`.
+fn sessions(response: &Value) -> String {
+    let client = if response["client"].is_object() { &response["client"] } else { &response["response"] };
+    if client["object"] != "client" {
+        return String::new();
+    }
+    let list: Vec<String> = client["sessions"].as_array().into_iter().flatten().map(|s| format!("{}:{}", s["id"].as_str().unwrap_or("?"), s["status"].as_str().unwrap_or("?"))).collect();
+    format!(" client={} active={} sessions=[{}]", client["id"].as_str().unwrap_or("?"), client["last_active_session_id"].as_str().unwrap_or("none"), list.join(" "))
+}
+
 /// The session JWT from a token response (`{jwt}`, or wrapped as `{response: {jwt}}`).
 pub fn token(response: &Value) -> Option<String> {
     response["jwt"].as_str().or(response["response"]["jwt"].as_str()).filter(|t| !t.is_empty()).map(str::to_owned)
@@ -176,16 +205,34 @@ impl Clerk {
         if let Some(jwt) = &self.client_jwt {
             request = request.set("Authorization", &format!("Bearer {jwt}"));
         }
-        let response = match form {
+        let sent = self.client_jwt.as_deref().map(fingerprint);
+        let reply = match form {
             Some(form) => request.send_form(form),
             None => request.call(),
-        }
-        .map_err(|e| failure(action, e))?;
-        if let Some(jwt) = response.header("authorization").map(|h| h.strip_prefix("Bearer ").unwrap_or(h).trim().to_owned()).filter(|j| !j.is_empty()) {
+        };
+        // clerk-js keeps the token from every reply, errors included: Clerk rotates it there too.
+        let (response, refused) = match reply {
+            Ok(response) => (response, None),
+            Err(ureq::Error::Status(status, response)) => (response, Some(status)),
+            Err(error) => {
+                note(&format!("{method} {path}: {error} (sent {})", sent.as_deref().unwrap_or("none")));
+                return Err(failure(action, error));
+            }
+        };
+        let issued = response.header("authorization").map(|h| h.strip_prefix("Bearer ").unwrap_or(h).trim().to_owned()).filter(|j| !j.is_empty());
+        let status = response.status();
+        let got = issued.as_deref().map(fingerprint);
+        if let Some(jwt) = issued {
             self.client_jwt = Some(jwt.clone());
             self.issued = Some(jwt);
         }
-        read_json(action, response)
+        let reply = match refused {
+            Some(status) => Err(failure(action, ureq::Error::Status(status, response))),
+            None => read_json(action, response),
+        };
+        let client = reply.as_ref().ok().map(sessions).unwrap_or_default();
+        note(&format!("{method} {path}: {status} (sent {}, got {}){client}", sent.as_deref().unwrap_or("none"), got.as_deref().unwrap_or("none")));
+        reply
     }
 
     pub fn environment(&mut self) -> Result<Value, Failure> {
