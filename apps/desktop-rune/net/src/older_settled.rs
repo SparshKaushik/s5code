@@ -36,10 +36,17 @@ pub enum PageStatus {
     Failed,
 }
 
+pub(crate) enum Read {
+    Shelf,
+    Search { snapshot: u64 },
+    Family { snapshot: u64, thread: String },
+}
+
 #[derive(Clone, Debug)]
 pub struct OlderSettled {
     before: Cursor,
     counts: HashMap<String, usize>,
+    snapshot: u64,
     counts_sequence: u64,
     counts_due: Option<(u64, Instant)>,
     counts_request: Option<u64>,
@@ -48,6 +55,7 @@ pub struct OlderSettled {
     frontier: Option<Cursor>,
     status: PageStatus,
     page_request: Option<u64>,
+    families_read: HashSet<String>,
 }
 
 fn counts(value: &Value) -> HashMap<String, usize> {
@@ -75,9 +83,11 @@ impl OlderSettled {
             settled_at: value["before"].as_str()?.to_owned(),
             thread_id: None,
         };
+        let snapshot = value["asOfSequence"].as_u64()?;
         Some(Self {
             counts: counts(value),
-            counts_sequence: value["asOfSequence"].as_u64()?,
+            snapshot,
+            counts_sequence: snapshot,
             counts_due: None,
             counts_request: None,
             removed_at: HashMap::new(),
@@ -86,6 +96,7 @@ impl OlderSettled {
             before,
             status: PageStatus::Ready,
             page_request: None,
+            families_read: HashSet::new(),
         })
     }
 
@@ -158,6 +169,9 @@ impl OlderSettled {
             .filter(|(project, _)| in_scope(project))
             .map(|(project, count)| (project.as_str(), *count))
             .collect();
+        if unloaded.is_empty() {
+            return 0;
+        }
         for row in local_rows
             .iter()
             .filter(|row| crate::local_shell_row(row) && self.is_older(row))
@@ -201,8 +215,24 @@ impl OlderSettled {
             return false;
         }
 
+        self.merge_rows(local_rows, archived, sequence, rows);
+        self.frontier = next;
+        true
+    }
+
+    fn merge_rows(
+        &self,
+        local_rows: &mut Vec<Value>,
+        archived: &[Value],
+        sequence: u64,
+        rows: &[Value],
+    ) -> bool {
+        if sequence < self.snapshot || rows.is_empty() {
+            return false;
+        }
         // The shell is authoritative for rows it already knows. A removal newer than this read
         // must also win, even when the thread had never appeared in the trimmed snapshot.
+        let start = local_rows.len();
         let mut known: HashSet<String> = local_rows
             .iter()
             .chain(archived)
@@ -220,12 +250,101 @@ impl OlderSettled {
                 local_rows.push(row.clone());
             }
         }
-        self.frontier = next;
-        true
+        local_rows.len() > start
     }
 }
 
 impl Net {
+    pub(crate) fn prepare_older_settled_search(
+        &mut self,
+        id: u64,
+        method: &str,
+        payload: &mut Value,
+    ) {
+        if method == "orchestration.searchThreads"
+            && self.can_read_older_settled()
+            && let Some(older) = &self.state.older_settled
+        {
+            payload["olderSettledBefore"] = json!(older.before.settled_at);
+            self.older_settled_requests.insert(
+                id,
+                Read::Search {
+                    snapshot: older.snapshot,
+                },
+            );
+        }
+    }
+
+    /// Loads a direct or remembered thread route that a trimmed snapshot may have left out.
+    pub fn read_older_settled_thread(&mut self, thread: &str) -> bool {
+        if !self.can_read_older_settled() {
+            return false;
+        }
+        let Some(older) = &mut self.state.older_settled else {
+            return false;
+        };
+        if !older.families_read.insert(thread.to_owned()) {
+            return self.loading_older_settled_thread(thread);
+        }
+        let snapshot = older.snapshot;
+        let id = self.request(
+            "orchestration.getThreadFamily",
+            json!({ "threadId": thread }),
+        );
+        self.older_settled_requests.insert(
+            id,
+            Read::Family {
+                snapshot,
+                thread: thread.to_owned(),
+            },
+        );
+        true
+    }
+
+    pub fn loading_older_settled_thread(&self, thread: &str) -> bool {
+        self.state.older_settled.as_ref().is_some_and(|older| {
+            self.older_settled_requests.values().any(|read| {
+                matches!(read, Read::Family { snapshot, thread: id } if *snapshot == older.snapshot && id == thread)
+            })
+        })
+    }
+
+    pub(crate) fn fold_older_settled_replies(&mut self) -> bool {
+        // Reconcile after every shell event already in this drain. Search replies also continue
+        // to the caller, while the environment merger sees the fetched rows with their owner.
+        let landed: Vec<_> = self
+            .older_settled_requests
+            .keys()
+            .copied()
+            .filter(|id| self.replies.contains_key(id))
+            .collect();
+        let mut changed = false;
+        for id in landed {
+            let Some(read) = self.older_settled_requests.remove(&id) else {
+                continue;
+            };
+            match read {
+                Read::Shelf => {
+                    if let Some(reply) = self.replies.remove(&id) {
+                        changed |= self.state.older_settled_reply(id, reply);
+                    }
+                }
+                Read::Search { snapshot } => {
+                    if let Some(Ok(result)) = self.replies.get(&id) {
+                        changed |= self.state.merge_older_settled_rows(snapshot, result);
+                    }
+                }
+                Read::Family { snapshot, .. } => {
+                    if let Some(Ok(result)) = self.replies.remove(&id) {
+                        self.state.merge_older_settled_rows(snapshot, &result);
+                    }
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn load_older_settled(&mut self, project_ids: Option<Vec<String>>, retry: bool) -> bool {
         if !self.can_read_older_settled() {
             return false;
@@ -254,7 +373,7 @@ impl Net {
             older.status = PageStatus::Loading;
             older.page_request = Some(id);
         }
-        self.older_settled_requests.insert(id);
+        self.older_settled_requests.insert(id, Read::Shelf);
         true
     }
 
@@ -282,7 +401,7 @@ impl Net {
         if let Some(older) = self.state.older_settled.as_mut() {
             older.counts_request = Some(id);
         }
-        self.older_settled_requests.insert(id);
+        self.older_settled_requests.insert(id, Read::Shelf);
     }
 }
 
@@ -291,6 +410,23 @@ impl State {
         self.config
             .as_ref()
             .is_some_and(|c| c["shellOlderSettled"] == true)
+    }
+
+    fn merge_older_settled_rows(&mut self, snapshot: u64, result: &Value) -> bool {
+        let (Some(older), Some(sequence), Some(rows)) = (
+            &self.older_settled,
+            result["snapshotSequence"].as_u64(),
+            result["threads"].as_array(),
+        ) else {
+            return false;
+        };
+        if older.snapshot != snapshot
+            || !older.merge_rows(&mut self.threads, &self.archived, sequence, rows)
+        {
+            return false;
+        }
+        self.shell_revision += 1;
+        true
     }
 
     pub(crate) fn older_settled_reply(&mut self, id: u64, reply: Reply) -> bool {
@@ -428,6 +564,53 @@ mod tests {
             0
         );
         assert_eq!(older.frontier(None).unwrap().settled_at, CUT);
+    }
+
+    #[test]
+    fn search_and_direct_thread_reads_fill_trimmed_rows_without_moving_the_shelf_cursor() {
+        let mut net = Net::offline();
+        snapshot(net.state_mut(), 10, &[]);
+        net.state.config = Some(json!({"shellOlderSettled":true}));
+        net.state.conn = Conn::Open;
+        net.state.shell_ready = true;
+
+        let search = net.request(
+            "orchestration.searchThreads",
+            json!({"query":"archived work","limit":10}),
+        );
+        assert!(matches!(
+            net.older_settled_requests.get(&search),
+            Some(Read::Search { snapshot: 10 })
+        ));
+        let result = json!({"snapshotSequence":11, "threads":[row("match","p")], "matches":[{"threadId":"match"}]});
+        net.put_reply(search, Ok(result.clone()));
+        assert!(net.drain());
+        assert_eq!(net.take_reply(search), Some(Ok(result)));
+
+        assert!(net.read_older_settled_thread("route"));
+        assert!(net.read_older_settled_thread("route"));
+        let id = net.older_settled_requests.keys().copied().next().unwrap();
+        assert_eq!(net.older_settled_requests.len(), 1);
+        net.put_reply(
+            id,
+            Ok(json!({"snapshotSequence":12, "threads":[row("route","p")]})),
+        );
+        assert!(net.drain());
+        assert!(!net.loading_older_settled_thread("route"));
+        assert_eq!(
+            net.state.threads,
+            vec![row("match", "p"), row("route", "p")]
+        );
+        assert_eq!(
+            net.state
+                .older_settled
+                .as_ref()
+                .unwrap()
+                .frontier(None)
+                .unwrap()
+                .settled_at,
+            CUT
+        );
     }
 
     #[test]

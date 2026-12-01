@@ -1,7 +1,6 @@
 //! Where the app's server state comes from: a live `s5_net::Net`, or recorded fixtures for
 //! headless scenes (`fixtures/`, dumped from a real server), plus small readers over the rows.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use s5_net::{Conn, Net, State, ThreadView};
@@ -36,21 +35,7 @@ impl Source {
 }
 
 pub fn empty_state() -> State {
-    State {
-        conn: Conn::Connecting,
-        config: None,
-        projects: Vec::new(),
-        threads: Vec::new(),
-        archived: Vec::new(),
-        shell_ready: false,
-        shell_sequence: 0,
-        older_settled: None,
-        thread_views: HashMap::new(),
-        vcs: HashMap::new(),
-        shell_revision: 0,
-        keybindings_revision: 0,
-        conn_trace: None,
-    }
+    State::default()
 }
 
 /// `S5_FIXTURES`, else `fixtures/` next to the crate (where `cargo run` and the harness start).
@@ -72,6 +57,7 @@ pub fn fixture_state() -> State {
         state.projects = rows("projects");
         state.threads = rows("threads");
         state.archived = rows("archivedThreads");
+        state.older_settled = s5_net::older_settled::OlderSettled::from_snapshot(&shell["olderSettled"]);
         state.shell_ready = true;
     }
     state.config = read_json(&dir.join("config.json"));

@@ -97,7 +97,7 @@ pub struct Net {
     kept_only: HashSet<String>,
     /// Requests awaiting their reply: method and when it was sent (unix ms).
     awaiting: HashMap<u64, (String, i64)>,
-    older_settled_requests: HashSet<u64>,
+    older_settled_requests: HashMap<u64, older_settled::Read>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -170,7 +170,7 @@ impl Net {
             wake,
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
-            older_settled_requests: HashSet::new(),
+            older_settled_requests: HashMap::new(),
         }
     }
     /// A client with no worker, for tests: each request is answered at once that the worker stopped.
@@ -192,7 +192,7 @@ impl Net {
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
-            older_settled_requests: HashSet::new(),
+            older_settled_requests: HashMap::new(),
         }
     }
     /// A connection over an in-memory transport that drops what it is sent and never answers,
@@ -216,7 +216,7 @@ impl Net {
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
-            older_settled_requests: HashSet::new(),
+            older_settled_requests: HashMap::new(),
         }
     }
     /// [`Net::in_memory`] that keeps the requests it is sent, so a client test can check what
@@ -287,21 +287,7 @@ impl Net {
                 }
             }
         }
-        // Fold a batch of shell events before the page replies, and consume those replies here
-        // before the environment merger can hand replies to a different client.
-        let mut settled_replies = Vec::new();
-        self.older_settled_requests.retain(|id| {
-            if let Some(reply) = self.replies.remove(id) {
-                settled_replies.push((*id, reply));
-                false
-            } else {
-                true
-            }
-        });
-        for (id, reply) in settled_replies {
-            changed |= self.state.older_settled_reply(id, reply);
-        }
-        changed
+        changed | self.fold_older_settled_replies()
     }
     pub fn base_url(&self) -> &str {
         &self.base_url
@@ -488,8 +474,9 @@ impl Net {
         });
         id
     }
-    pub fn request(&mut self, tag: &str, payload: Value) -> u64 {
+    pub fn request(&mut self, tag: &str, mut payload: Value) -> u64 {
         let id = next_id();
+        self.prepare_older_settled_search(id, tag, &mut payload);
         if self
             .tx
             .send(Command::Request(id, tag.to_owned(), payload))

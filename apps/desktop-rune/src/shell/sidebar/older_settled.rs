@@ -1,28 +1,30 @@
 //! `useOlderSettledShelf`: page each environment to a common settle-time frontier.
 
-use s5_net::older_settled::{Cursor, PageStatus};
+use s5_net::older_settled::{Cursor, OlderSettled, PageStatus};
+use serde_json::Value;
 
-use super::{Model, Shelf, Ui, logic::Thread, settled_limit};
+use super::{Model, Shelf, Ui, logic, settled_limit, sidebar_threads};
 use crate::{App, data::iso_ms, env};
 
 #[derive(Default)]
 pub struct ShelfHistory {
-    pub frontier: Option<Cursor>,
+    frontier: Option<(i64, Option<String>)>,
     pub unloaded: usize,
     pub loading: bool,
     pub failed: bool,
 }
 
-struct SourceHistory {
+struct SourceHistory<'a> {
     key: String,
     projects: Option<Vec<String>>,
     frontier: Option<Cursor>,
     status: PageStatus,
-    unloaded: usize,
+    older: &'a OlderSettled,
+    rows: &'a [Value],
     connected: bool,
 }
 
-fn histories(s: &App) -> impl Iterator<Item = SourceHistory> + '_ {
+fn histories(s: &App) -> impl Iterator<Item = SourceHistory<'_>> {
     let scope = &s.ui.shell.sidebar.project_scope;
     env::sources(s).filter_map(move |(key, source)| {
         let state = source.state();
@@ -49,19 +51,19 @@ fn histories(s: &App) -> impl Iterator<Item = SourceHistory> + '_ {
         };
         let status = older.status(projects.as_deref());
         let frontier = older.frontier(projects.as_deref()).cloned();
-        let unloaded = older.unloaded_count(projects.as_deref(), &state.threads);
         Some(SourceHistory {
             key: key.to_owned(),
             projects,
             frontier,
             status,
-            unloaded,
+            older,
+            rows: &state.threads,
             connected: state.conn == s5_net::Conn::Open && state.shell_ready,
         })
     })
 }
 
-fn frontier(sources: &[SourceHistory]) -> Option<&Cursor> {
+fn frontier<'a>(sources: &'a [SourceHistory<'_>]) -> Option<&'a Cursor> {
     sources
         .iter()
         .filter(|source| source.connected && source.status != PageStatus::Failed)
@@ -83,8 +85,15 @@ impl ShelfHistory {
     pub fn build(s: &App) -> Self {
         let sources: Vec<_> = histories(s).collect();
         Self {
-            frontier: frontier(&sources).cloned(),
-            unloaded: sources.iter().map(|source| source.unloaded).sum(),
+            frontier: frontier(&sources).and_then(listed_cut),
+            unloaded: sources
+                .iter()
+                .map(|source| {
+                    source
+                        .older
+                        .unloaded_count(source.projects.as_deref(), source.rows)
+                })
+                .sum(),
             loading: sources
                 .iter()
                 .any(|source| source.connected && source.status == PageStatus::Loading),
@@ -94,20 +103,24 @@ impl ShelfHistory {
         }
     }
 
-    pub fn is_listed(&self, thread: &Thread) -> bool {
-        let Some(cursor) = &self.frontier else {
-            return true;
-        };
-        let (Some(at), Some(cut)) = (thread.settled_at, iso_ms(&cursor.settled_at)) else {
-            return true;
-        };
-        at > cut
-            || (at == cut
-                && cursor
-                    .thread_id
-                    .as_ref()
-                    .is_none_or(|id| thread.id.as_str() <= id.as_str()))
+    pub fn is_listed(&self, thread: &logic::Thread) -> bool {
+        is_listed(thread, self.frontier.as_ref())
     }
+}
+
+fn listed_cut(cursor: &Cursor) -> Option<(i64, Option<String>)> {
+    Some((iso_ms(&cursor.settled_at)?, cursor.thread_id.clone()))
+}
+
+fn is_listed(thread: &logic::Thread, cut: Option<&(i64, Option<String>)>) -> bool {
+    let (Some(at), Some((cut, id))) = (thread.settled_at, cut) else {
+        return true;
+    };
+    at > *cut
+        || (at == *cut
+            && id
+                .as_ref()
+                .is_none_or(|id| thread.id.as_str() <= id.as_str()))
 }
 
 pub(super) fn poll(s: &mut App) -> bool {
@@ -128,7 +141,29 @@ pub(super) fn poll(s: &mut App) -> bool {
         })
         .map(|source| (source.key.clone(), source.projects.clone()))
         .collect();
-    if wanted.is_empty() || Model::build(s).listed_settled_count() >= settled_limit(ui) {
+    if wanted.is_empty() {
+        return false;
+    }
+    let cut = listed_cut(highest);
+    let limit = settled_limit(ui);
+    let candidates = s.state().threads.iter().filter(|row| {
+        row["settledOverride"] == "settled"
+            || ui
+                .patches
+                .get(crate::data::s(row, "id"))
+                .is_some_and(|patch| patch.settled == Some(true))
+    });
+    let listed = sidebar_threads(s, candidates)
+        .filter(|thread| {
+            !thread.hidden
+                && !thread.archived
+                && thread.settled
+                && !thread.snoozed(s.now_ms)
+                && is_listed(thread, cut.as_ref())
+        })
+        .take(limit)
+        .count();
+    if listed == limit {
         return false;
     }
     let mut changed = false;

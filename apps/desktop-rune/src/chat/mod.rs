@@ -48,14 +48,32 @@ pub fn remember_route(s: &mut App) -> bool {
         return false;
     }
     if !s.ui.chat.route_restored {
-        s.ui.chat.route_restored = true;
-        let stored = s.client_settings.values.get(LAST_ROUTE).and_then(decode_route);
         if s.route == (Route::Home { project_id: None })
-            && let Some(route) = stored.filter(|r| route_exists(s, r))
+            && let Some(route) = s.client_settings.values.get(LAST_ROUTE).and_then(decode_route)
         {
-            s.navigate(route);
-            return true;
+            if route_exists(s, &route) {
+                s.ui.chat.route_restored = true;
+                s.navigate(route);
+                return true;
+            }
+            if let Route::Thread(id) = &route {
+                let keys: Vec<_> = crate::env::sources(s).map(|(key, _)| key.to_owned()).collect();
+                let mut waiting = false;
+                for key in keys {
+                    waiting |= crate::env::net_of(s, &key).is_some_and(|net| net.read_older_settled_thread(id));
+                }
+                if waiting {
+                    return false;
+                }
+            }
         }
+        s.ui.chat.route_restored = true;
+    }
+    if let Route::Thread(id) = s.frame_route().clone()
+        && !route_exists(s, &Route::Thread(id.clone()))
+        && let Some(net) = s.src.net()
+    {
+        net.read_older_settled_thread(&id);
     }
     let current = encode_route(s.frame_route());
     if current.is_some() && s.client_settings.values.get(LAST_ROUTE) != current.as_ref() {

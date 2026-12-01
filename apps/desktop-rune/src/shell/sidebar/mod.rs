@@ -482,23 +482,25 @@ pub fn env_keys(s: &App) -> std::collections::HashMap<String, String> {
     crate::env::keys(s).into_iter().filter_map(|key| crate::env::environment_id(s, &key).map(|id| (id, key))).collect()
 }
 
+fn sidebar_threads<'a>(s: &'a App, rows: impl Iterator<Item = &'a Value> + 'a) -> impl Iterator<Item = Thread> + 'a {
+    let ui = &s.ui.shell.sidebar;
+    let scope = &ui.project_scope;
+    let (hidden, _) = tag_hidden(s);
+    let requests = child_requests(s);
+    rows
+        .filter(move |v| scope.is_empty() || v["projectId"].as_str().is_some_and(|id| scope.iter().any(|p| p == id)))
+        .filter(move |v| hidden.is_empty() || !hidden.contains(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))))
+        .map(move |v| {
+            let request = requests.get(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))).copied();
+            patched(Thread::from_shell(v).with_child_request(request), &ui.patches)
+        })
+}
+
 impl Model {
     pub fn build(s: &App) -> Model {
         let state = s.state();
         let ui = &s.ui.shell.sidebar;
-        let scope = &ui.project_scope;
-        let (hidden, _) = tag_hidden(s);
-        let requests = child_requests(s);
-        let threads = state
-            .threads
-            .iter()
-            .filter(|v| hidden.is_empty() || !hidden.contains(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))))
-            .map(|v| {
-                let request = requests.get(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))).copied();
-                patched(Thread::from_shell(v).with_child_request(request), &ui.patches)
-            })
-            .filter(|t| scope.is_empty() || scope.contains(&t.project_id))
-            .collect::<Vec<_>>();
+        let threads = sidebar_threads(s, state.threads.iter()).collect::<Vec<_>>();
         let config = state.config.as_ref();
         let boring = boring(s);
         // The boring sidebar has no Working section.
