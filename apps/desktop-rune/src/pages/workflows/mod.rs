@@ -1,6 +1,8 @@
 //! WorkflowsPage, WorkflowRunsView and WorkflowRunFeed for the selected environment.
 
+mod definitions;
 mod runs;
+mod transcript;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, spacer, text};
 use serde_json::{Value, json};
@@ -20,6 +22,9 @@ const GET: &str = "workflows.get";
 pub struct Location {
     environment: Option<String>,
     run: Option<String>,
+    definitions: bool,
+    file: Option<String>,
+    transcript: Option<transcript::Target>,
 }
 
 #[derive(Default)]
@@ -30,6 +35,10 @@ pub struct Ui {
     error: Option<String>,
     counts: Value,
     run: Read,
+    about: Read,
+    definitions: definitions::Ui,
+    script: Read,
+    script_path: Option<String>,
     writes: Vec<Write>,
     write_error: Option<(String, String)>,
     filter: Option<runs::Filter>,
@@ -151,6 +160,7 @@ fn select_run(s: &mut App, env: &str, run: Option<&str>) {
     s.navigate(Route::Workflows(Location {
         environment: Some(env.to_owned()),
         run: run.map(str::to_owned),
+        ..Location::default()
     }));
 }
 
@@ -248,9 +258,16 @@ pub fn poll(s: &mut App) -> bool {
             .unwrap_or_else(|| json!(u.revision));
         (env, json!({"runId": id}), revision)
     });
-    changed |= read.sync(s, GET, target);
+    if !want.as_deref().is_some_and(|env| {
+        matches!(
+            crate::env::source(s, env),
+            Some(crate::data::Source::Fixture(_))
+        )
+    }) {
+        changed |= read.sync(s, GET, target);
+    }
     ui(s).run = read;
-    changed
+    changed | definitions::poll(s, route.as_ref()) | transcript::poll(s) | poll_about(s)
 }
 
 fn message(error: &Value, fallback: &str) -> String {
@@ -313,7 +330,7 @@ fn scroll(key: &str, body: El, t: &T) -> El {
     )
 }
 
-pub fn view(s: &App, location: &Location, t: &T, overlays: &mut Vec<El>) -> El {
+pub fn view(s: &App, location: &Location, width: f32, t: &T, overlays: &mut Vec<El>) -> El {
     let u = &s.ui.pages.workflows;
     let env = environment(s, location);
     let keys: Vec<_> = crate::env::keys(s)
@@ -351,7 +368,30 @@ pub fn view(s: &App, location: &Location, t: &T, overlays: &mut Vec<El>) -> El {
                 .build(&kit::theme(t), overlays),
         );
     }
+    if let Some(env) = &env {
+        if location.definitions {
+            let mut next = location.clone();
+            next.definitions = false;
+            next.file = None;
+            header = header.child(
+                button("Runs")
+                    .on_press(move |s| go(s, next.clone()))
+                    .build(t),
+            );
+        } else if available(s, env) {
+            let mut next = location.clone();
+            next.environment = Some(env.clone());
+            next.definitions = true;
+            header = header.child(
+                button("Definitions")
+                    .icon(&crate::icons::FILE_CODE_CORNER)
+                    .on_press(move |s| go(s, next.clone()))
+                    .build(t),
+            );
+        }
+    }
     let body = match env.as_deref() {
+        Some(env) if location.definitions => definitions::view(s, env, location, t),
         Some(env) if !connected(s, env) => {
             empty(format!("{} is not connected", crate::env::label(s, env)), t)
         }
@@ -359,7 +399,7 @@ pub fn view(s: &App, location: &Location, t: &T, overlays: &mut Vec<El>) -> El {
         Some(env) if !permissions::can_on(s, env, "orchestration:read") => {
             empty("Workflow runs need permission to read threads.", t)
         }
-        Some(env) => runs::view(s, env, location, t, overlays),
+        Some(env) => runs::view(s, env, location, width, t, overlays),
         None if crate::env::keys(s).iter().any(|env| connected(s, env)) => {
             empty("Turn on Workflows in Labs to see runs.", t)
         }
@@ -399,6 +439,7 @@ pub fn scene(s: &mut App) {
     s.route = Route::Workflows(Location {
         environment: Some(env.clone()),
         run: Some("review-301".into()),
+        ..Location::default()
     });
     let u = ui(s);
     u.watching = Some(env);
@@ -420,4 +461,88 @@ pub fn scene(s: &mut App) {
         {"name": "Read the issue", "kind": "step", "status": "completed"},
         {"name": "Draft a summary", "kind": "agent", "status": "completed", "said": "The issue has enough information to reproduce the problem."}
     ]})));
+}
+
+pub fn definition_scene(s: &mut App) {
+    definitions::scene(s);
+}
+
+pub(crate) use transcript::scene as transcript_scene;
+pub(crate) use transcript::watch_target as transcript_target;
+
+/// WorkflowsAbout on the focused pull request summary.
+fn poll_about(s: &mut App) -> bool {
+    let target = super::pr_detail::workflow_subject(s).filter(|(env, _)| readable(s, env));
+    let mut read = std::mem::take(&mut ui(s).about);
+    let changed = read.sync(
+        s,
+        "workflows.about",
+        target
+            .as_ref()
+            .map(|(env, payload)| (env.as_str(), payload.clone(), Value::Null)),
+    );
+    ui(s).about = read;
+    changed
+}
+
+pub(super) fn about(s: &App, t: &T) -> Option<El> {
+    let (env, payload) = super::pr_detail::workflow_subject(s)?;
+    if !readable(s, &env) {
+        return None;
+    }
+    let read = &s.ui.pages.workflows.about;
+    if !read
+        .asked
+        .as_ref()
+        .is_some_and(|(key, input, _)| key == &env && input == &payload)
+    {
+        return None;
+    }
+    let found = read.value()?;
+    let runs = runs::values(found, "runs");
+    if runs.is_empty() {
+        return None;
+    }
+    let mut body = col()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(4.0)
+        .child(note("Workflow runs", t));
+    for run in runs {
+        let location = Location {
+            environment: Some(env.clone()),
+            run: Some(field(run, "runId").to_owned()),
+            ..Location::default()
+        };
+        body = body.child(
+            button(field(run, "title"))
+                .variant("ghost")
+                .icon(&crate::icons::WORKFLOW)
+                .on_press(move |s| go(s, location.clone()))
+                .build(t),
+        );
+    }
+    Some(body)
+}
+
+pub(crate) fn from_step(s: &App, origin: &Value, t: &T) -> Option<El> {
+    let id = origin["environmentId"].as_str()?;
+    let env = crate::env::keys(s)
+        .into_iter()
+        .find(|key| crate::env::environment_id(s, key).as_deref() == Some(id))?;
+    let location = Location {
+        environment: Some(env),
+        run: Some(origin["runId"].as_str()?.to_owned()),
+        ..Location::default()
+    };
+    let title = format!("{} · {}", field(origin, "workflow"), field(origin, "step"));
+    Some(
+        button(title)
+            .variant("ghost")
+            .icon(&crate::icons::WORKFLOW)
+            .on_press(move |s| go(s, location.clone()))
+            .build(t)
+            .help("Open workflow run"),
+    )
 }

@@ -2003,6 +2003,18 @@ fn section(t: &T, key: &str, title: String, open: bool, toggle: fn(&mut App), ri
     out
 }
 
+/// WorkflowRunsAbout reads the owning server only while its pull request summary is showing.
+pub(super) fn workflow_subject(s: &App) -> Option<(String, Value)> {
+    let detail = &s.ui.pages.detail;
+    if detail.tab != 0 || (!matches!(s.frame_route(), Route::PullRequests) && crate::panel::active_pull_request(s).is_none()) {
+        return None;
+    }
+    let entry = detail.entry.as_ref()?;
+    let subject = detail.detail.as_ref()?["url"].as_str()?;
+    let env = entry[crate::env::TAG].as_str().unwrap_or(&s.ui.env.active);
+    Some((env.to_owned(), json!({"subject": subject, "pullRequest": reference(entry)})))
+}
+
 fn summary(s: &App, t: &T, d: &Value, overlays: &mut Vec<El>) -> El {
     let u = &s.ui.pages.detail;
     let activity = u.activity.as_ref();
@@ -2035,7 +2047,7 @@ fn summary(s: &App, t: &T, d: &Value, overlays: &mut Vec<El>) -> El {
         let labels_el = row().gap(4.0).center_y().child(labels_el).children(super::pr_meta::label_picker(s, t, d, overlays));
         meta = meta.child(meta_row(t, &i::TAG, "Labels", labels_el));
     }
-    let mut out = col().w_full().pb(48.0).child(meta).child(rule(t));
+    let mut out = col().w_full().pb(48.0).child(meta).children(super::workflows::about(s, t)).child(rule(t));
     let body = field(d, "body").trim().to_string();
     out = out.child(section(t, "description", "Description".into(), !u.description_closed, |s| ui(s).description_closed = !ui(s).description_closed, None, || {
         super::pr_edit::description(s, t, d, super::pr_media::view(s, t, if body.is_empty() { "_No description provided._" } else { &body }))

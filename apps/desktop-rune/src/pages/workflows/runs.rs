@@ -164,7 +164,14 @@ fn select_button(label: impl Into<String>, selected: bool) -> Button {
     button(label).variant(if selected { "secondary" } else { "ghost" })
 }
 
-pub(super) fn view(s: &App, env: &str, location: &Location, t: &T, overlays: &mut Vec<El>) -> El {
+pub(super) fn view(
+    s: &App,
+    env: &str,
+    location: &Location,
+    width: f32,
+    t: &T,
+    overlays: &mut Vec<El>,
+) -> El {
     let u = &s.ui.pages.workflows;
     if u.watching.as_deref() != Some(env) {
         return empty("Loading workflow runs…", t);
@@ -311,21 +318,30 @@ pub(super) fn view(s: &App, env: &str, location: &Location, t: &T, overlays: &mu
         Some(id) => feed(s, env, id, t),
         None => empty("Select a workflow run", t),
     };
+    let pane = location
+        .transcript
+        .as_ref()
+        .map(|target| transcript::view(s, target, t));
+    if width < 600.0 && pane.is_some() {
+        return body.children(pane);
+    }
     body.child(
         row()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(
+            .children((pane.is_none() || width >= 1030.0).then(|| {
                 col()
                     .w(272.0)
                     .shrink()
                     .min_h(0.0)
                     .child(toolbar)
-                    .child(scroll("workflow-runs", rows, t)),
-            )
-            .child(kit::vertical_separator(t))
-            .child(detail),
+                    .child(scroll("workflow-runs", rows, t))
+            }))
+            .children((pane.is_none() || width >= 1030.0).then(|| kit::vertical_separator(t)))
+            .child(detail)
+            .children(pane.as_ref().map(|_| kit::vertical_separator(t)))
+            .children(pane),
     )
 }
 
@@ -571,17 +587,11 @@ fn step_card(s: &App, env: &str, step: &Value, t: &T) -> El {
 }
 
 fn thread_button(s: &App, via: &str, thread: &Value, label: &str, t: &T) -> Option<El> {
-    let id = thread["threadId"].as_str()?.to_owned();
-    let env = match thread["environmentId"].as_str() {
-        Some(target) => crate::env::keys(s)
-            .into_iter()
-            .find(|key| crate::env::environment_id(s, key).as_deref() == Some(target))?,
-        None => via.to_owned(),
-    };
+    let target = transcript::target(s, via, thread)?;
     Some(
         button(label)
-            .disabled(!connected(s, &env))
-            .on_press(move |s| crate::shell::sidebar::open_environment_thread(s, &env, &id))
+            .disabled(!transcript::can_read(s, &target))
+            .on_press(move |s| transcript::show(s, target.clone()))
             .build(t),
     )
 }
@@ -638,7 +648,7 @@ fn question_card(s: &App, env: &str, question: &Value, t: &T) -> El {
     for link in values(request, "links") {
         body = body.children(web_link(field(link, "label"), &link["url"], t));
     }
-    let mut actions = row().w_full().gap(6.0);
+    let mut actions = row().w_full().gap(6.0).flex_wrap();
     for choice in values(request, "choices").iter().filter_map(Value::as_str) {
         let detail = choice_detail(question, choice);
         let (key, choice) = (key.clone(), choice.to_owned());

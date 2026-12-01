@@ -37,6 +37,7 @@ fn next_kept<'a>(threads: impl IntoIterator<Item = &'a Value>, previous: &HashSe
 
 pub fn poll(s: &mut App) {
     let keys = env::keys(s);
+    let transcript = crate::pages::workflows::transcript_target(s);
     s.ui.keep_alive.kept.retain(|key, _| keys.contains(key));
     for key in keys {
         let previous = s.ui.keep_alive.kept.remove(&key).unwrap_or_default();
@@ -48,7 +49,10 @@ pub fn poll(s: &mut App) {
         // The active environment also lists the others' rows (`env::merge`); each follows only its own.
         let own = |t: &&Value| t.get(env::TAG).is_none();
         let listed = |id: &str| state.threads.iter().chain(&state.archived).filter(own).any(|t| t["id"] == id);
-        let next = next_kept(state.threads.iter().filter(own), &previous, |id| detail_done(state.thread_views.get(id), listed(id)));
+        let mut next = next_kept(state.threads.iter().filter(own), &previous, |id| detail_done(state.thread_views.get(id), listed(id)));
+        if let Some((_, thread)) = transcript.as_ref().filter(|(env, _)| env == &key) {
+            next.insert(thread.clone());
+        }
         for id in previous.difference(&next) {
             net.release_thread(id);
         }

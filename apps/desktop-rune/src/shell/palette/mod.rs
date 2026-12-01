@@ -718,7 +718,9 @@ fn items_on(s: &App, page: &str) -> Vec<Item> {
         editor.fields = keywords(&["theme", "appearance", "colors", "palette", "customize"]);
         out.push(editor);
         if crate::pages::workflows::supported(s) {
-            out.push(item("Open workflows", "Actions", &icons::WORKFLOW, "", Action::Navigate(Route::Workflows(Default::default()))));
+            let mut workflows = item("Open workflows", "Actions", &icons::WORKFLOW, "", Action::Navigate(Route::Workflows(Default::default())));
+            workflows.fields = keywords(&["workflows", "workflow", "runs", "automation", "definitions", "schedule"]);
+            out.push(workflows);
         }
         if crate::pages::pull_requests::supported(s) {
             let mut prs = item("Open pull requests", "Actions", &icons::GIT_PULL_REQUEST_ARROW, "", Action::Navigate(Route::PullRequests));

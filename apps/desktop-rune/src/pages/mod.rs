@@ -226,6 +226,8 @@ fn light(s: &mut App) {
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("workflows", workflows::scene),
+    ("workflow-definition", workflows::definition_scene),
+    ("workflow-transcript", workflows::transcript_scene),
     ("pull-requests", |s| open_prs(s, |_| {})),
     ("pull-requests-empty", |s| open_prs(s, |r| r["entries"] = json!([]))),
     ("pull-requests-filtered", |s| {
