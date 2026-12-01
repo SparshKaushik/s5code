@@ -55,6 +55,7 @@ pub(crate) mod themes;
 mod vivid;
 pub use themes::apply as apply_theme;
 pub use snooze::sidebar_menu as snooze_menu;
+pub use snooze::presets as snooze_presets;
 
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, Appearance, Route, icons};

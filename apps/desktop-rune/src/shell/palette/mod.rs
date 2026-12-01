@@ -651,6 +651,9 @@ fn items_on(s: &App, page: &str) -> Vec<Item> {
     if page == "appearance" {
         out.extend(appearance_items(s));
     }
+    if page == actions::SNOOZE_PAGE || page == actions::AUTO_SETTLE_PAGE {
+        out.extend(actions::thread_submenu_items(s, page));
+    }
     let (actions_only, typed) = actions_filter(ui, page);
     if page.is_empty() {
         let project = match &s.route {
@@ -1146,6 +1149,7 @@ fn suggestions(s: &App, top: &[Item], query: &str) -> Vec<Item> {
             "projects" => project_items(s, true).into_iter().filter(|v| !matches!(v.action, Action::AddProject)).collect(),
             "themes" => theme_items(s),
             "appearance" => appearance_items(s),
+            page @ (actions::SNOOZE_PAGE | actions::AUTO_SETTLE_PAGE) => actions::thread_submenu_items(s, page),
             _ => continue,
         };
         let Some(prefix) = suggestion_prefix(&parent.title, query) else { continue };
@@ -2630,6 +2634,38 @@ mod tests {
         assert!(titles.iter().any(|t| t == "Open usage"), "FAILED: no appearance matches, so the root search answers: {titles:?}");
         set_query(&mut s, "");
         assert!(items(&s).iter().all(|v| v.group != "Actions"), "FAILED: an empty query lists the submenu");
+    }
+
+    #[test]
+    fn the_open_threads_snooze_and_auto_settle_submenus_join_the_palette() {
+        let mut s = App::new();
+        crate::scene_clock(&mut s);
+        let id = s.state().threads.iter().find(|t| t["title"] == "Replay showcase").map(|t| data::s(t, "id").to_owned()).expect("fixture thread");
+        s.navigate(Route::Thread(id.clone()));
+        let root = items_on(&s, "");
+        let snooze = root.iter().find(|v| v.title == "Snooze").expect("FAILED: Snooze is a submenu row");
+        assert!(matches!(snooze.action, Action::Page(actions::SNOOZE_PAGE)) && matches!(snooze.trailing, Trailing::Chevron));
+        assert!(!root.iter().any(|v| v.title == "Auto-settle behavior"), "FAILED: auto-settle needs the server capability");
+
+        let presets = items_on(&s, actions::SNOOZE_PAGE);
+        assert_eq!(presets.last().map(|v| v.title.as_str()), Some("Custom…"));
+        assert!(presets.len() > 1 && presets[0].description.is_some(), "FAILED: presets show their wake time");
+        assert!(matches!(presets[0].action, Action::Thread(crate::shell::sidebar::ThreadOp::SnoozeUntil(_), ref t) if *t == id));
+
+        if let data::Source::Fixture(state) = &mut s.src {
+            state.config.get_or_insert_with(|| serde_json::json!({}))["environment"]["capabilities"]["threadAutoSettleOptOut"] = serde_json::json!(true);
+            let row = state.threads.iter_mut().find(|t| t["id"] == id.as_str()).unwrap();
+            row["autoSettleDisabledAt"] = serde_json::json!("2026-11-01T00:00:00Z");
+        }
+        assert!(items_on(&s, "").iter().any(|v| v.title == "Auto-settle behavior"));
+        let choices = items_on(&s, actions::AUTO_SETTLE_PAGE);
+        let titles: Vec<_> = choices.iter().map(|v| v.title.as_str()).collect();
+        assert_eq!(titles, ["Follow settings", "Never"]);
+        assert!(matches!(choices[1].trailing, Trailing::Picked), "FAILED: an opted-out thread checks Never");
+        assert!(matches!(choices[0].action, Action::Thread(crate::shell::sidebar::ThreadOp::SetAutoSettle(true), _)));
+
+        set_query(&mut s, "never");
+        assert!(suggestions(&s, &items_on(&s, ""), "never").iter().any(|v| v.title == "Auto-settle behavior: Never"), "FAILED: root search lists submenu rows");
     }
 
     #[test]

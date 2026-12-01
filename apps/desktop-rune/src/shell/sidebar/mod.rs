@@ -1493,11 +1493,20 @@ pub enum ThreadOp {
     Unpin,
     Settle,
     Unsettle,
+    /// The Snooze submenu; the palette opens it as a page of `thread_snooze_ops`.
+    Snooze,
     Wake,
     RegenerateTitle,
     MarkUnread,
+    /// The "Auto-settle behavior" submenu (`thread_auto_settle_ops`).
+    AutoSettle,
     Archive,
     Delete,
+    /// A snooze preset's wake time.
+    SnoozeUntil(i64),
+    SnoozeCustom,
+    /// `thread.auto-settle.set`: follow settings (true) or never (false).
+    SetAutoSettle(bool),
 }
 
 impl ThreadOp {
@@ -1517,12 +1526,17 @@ pub fn thread_ops(s: &App) -> Option<(String, Vec<(ThreadOp, &'static str)>, boo
         ops.push(if th.settled { (ThreadOp::Unsettle, "Un-settle thread") } else { (ThreadOp::Settle, "Settle thread") });
         if th.snoozed(s.now_ms) {
             ops.push((ThreadOp::Wake, "Wake thread"));
+        } else {
+            ops.push((ThreadOp::Snooze, "Snooze"));
         }
         if !th.title_regenerating {
             ops.push((ThreadOp::RegenerateTitle, "Regenerate title"));
         }
     }
     ops.push((ThreadOp::MarkUnread, "Mark unread"));
+    if auto_settle_opt_out(s, &th) {
+        ops.push((ThreadOp::AutoSettle, "Auto-settle behavior"));
+    }
     if !th.running() {
         ops.push((ThreadOp::Archive, "Archive thread"));
     }
@@ -1531,8 +1545,40 @@ pub fn thread_ops(s: &App) -> Option<(String, Vec<(ThreadOp, &'static str)>, boo
     Some((th.id, ops, operate))
 }
 
+/// Whether the open thread can snooze now (`canSnoozeNow`); the Snooze row is disabled otherwise.
+pub fn can_snooze_shown(s: &App) -> bool {
+    shown_thread(s).is_some_and(|th| th.can_snooze(s.now_ms))
+}
+
+/// The Snooze submenu: the saved presets with their wake time as detail, then "Custom…".
+pub fn thread_snooze_ops(s: &App) -> Vec<(ThreadOp, String, Option<String>)> {
+    let mut out: Vec<_> = crate::settings::snooze_presets(s, s.now_ms, crate::data::Zone::Local)
+        .into_iter()
+        .map(|(label, when, at)| (ThreadOp::SnoozeUntil(at), label, Some(when)))
+        .collect();
+    out.push((ThreadOp::SnoozeCustom, "Custom…".into(), None));
+    out
+}
+
+/// The "Auto-settle behavior" submenu with the current choice checked.
+pub fn thread_auto_settle_ops(s: &App) -> Vec<(ThreadOp, &'static str, bool)> {
+    let Route::Thread(id) = &s.route else { return vec![] };
+    let enabled = s.state().threads.iter().find(|t| t["id"] == id.as_str()).is_none_or(|t| t["autoSettleDisabledAt"].is_null());
+    vec![(ThreadOp::SetAutoSettle(true), "Follow settings", enabled), (ThreadOp::SetAutoSettle(false), "Never", !enabled)]
+}
+
+/// `supports.autoSettleOptOut`: the thread's server lets a thread opt out of auto-settle.
+pub fn auto_settle_opt_out(s: &App, th: &Thread) -> bool {
+    config_of(s, th).is_some_and(|c| c["environment"]["capabilities"]["threadAutoSettleOptOut"] == true)
+}
+
 pub fn run_thread_op(s: &mut App, op: ThreadOp, id: &str) {
     match op {
+        // Submenus: the palette opens their pages instead.
+        ThreadOp::Snooze | ThreadOp::AutoSettle => {}
+        ThreadOp::SnoozeUntil(until) => snooze_picked(s, &[id.to_owned()], until),
+        ThreadOp::SnoozeCustom => custom_snooze(s, vec![id.to_owned()]),
+        ThreadOp::SetAutoSettle(on) => dispatch(s, "thread.auto-settle.set", id, json!({ "enabled": on })),
         ThreadOp::Pin => pin(s, id, None),
         ThreadOp::Unpin => request_unpin(s, id),
         ThreadOp::Settle => settle(s, id),
@@ -1906,6 +1952,8 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, overlays: &mut Vec<El>) -> El {
             }
         }
         share::dialog(s, t, overlays);
+        // The palette's Snooze > Custom… opens it with the sidebar hidden too.
+        snooze::dialog(s, t, overlays);
         return el().key("sidebar").w(0.0).h_full();
     }
     let model = Model::build(s);

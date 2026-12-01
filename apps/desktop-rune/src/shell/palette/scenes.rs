@@ -144,6 +144,19 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         open(s);
         push_page(s, "themes", "");
     }),
+    ("palette-thread-snooze", |s| {
+        open_thread(s);
+        open(s);
+        push_page(s, actions::SNOOZE_PAGE, "");
+    }),
+    ("palette-thread-auto-settle", |s| {
+        open_thread(s);
+        if let data::Source::Fixture(state) = &mut s.src {
+            state.config.get_or_insert_with(|| json!({}))["environment"]["capabilities"]["threadAutoSettleOptOut"] = json!(true);
+        }
+        open(s);
+        push_page(s, actions::AUTO_SETTLE_PAGE, "");
+    }),
     ("palette-thread-rows", |s| {
         open_thread(s);
         decorate_threads(s);
