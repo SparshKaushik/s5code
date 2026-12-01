@@ -1311,7 +1311,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                 (id, view)
             }
             Row::Thinking { id } => {
-                let preview = (visibility == rows::Visibility::Zen).then(|| rows::live_answer_preview(&view.projection)).flatten();
+                let preview = (visibility == rows::Visibility::Zen).then(|| work::live_answer_preview(&view.projection)).flatten();
                 (id, work::thinking_view(app, preview, t))
             }
             Row::Attempt { id, items } => {
@@ -1405,6 +1405,15 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
 /// A pending question's panel, docked on top of the composer.
 pub fn composer_requests(app: &App, t: &T) -> Option<El> {
     question::panel(app, t)
+}
+
+impl rows::Visibility {
+    /// The setting as the open thread applies it: a find in progress reads Zen as Hide all, so
+    /// the replies it matches stay reachable (MessagesTimeline `findActive`).
+    pub fn of(app: &crate::App) -> Self {
+        let chosen = Self::parse(crate::settings::value(app, "toolCallVisibility").as_str().unwrap_or(""));
+        if chosen == Self::Zen && find::active(app) { Self::HideAll } else { chosen }
+    }
 }
 
 #[cfg(test)]

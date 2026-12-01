@@ -26,10 +26,7 @@ pub enum Action {
 
 pub use super::rows::{groupable, item_active as active};
 
-/// `workEntryDisplayIndicatesToolFailure`, from the fields the wire keeps.
-pub fn failed(item: &Value) -> bool {
-    matches!(s(item, "status"), "failed" | "declined") || item["exitCode"].as_i64().is_some_and(|c| c != 0) || item["outputIndicatesFailure"] == true
-}
+pub use super::rows::failed;
 
 /// `toolGroupAction` + `classifyToolActivity`.
 pub fn action(item: &Value) -> Action {
@@ -650,6 +647,25 @@ pub fn steer_marker(help: &'static str, t: &T) -> El {
         .help(help)
         .child(icon(&icons::REDO_2, 12.0).color(t.c.muted_foreground))
         .child(text("Steer").font(theme::TEXT_XS).color(t.c.muted_foreground))
+}
+
+/// `liveAnswerPreview`: under Zen the thinking row reads the newest line the turn in flight
+/// has written, since its replies and reasoning stay hidden until the answer lands.
+pub fn live_answer_preview(p: &Value) -> Option<String> {
+    for item in rows::ordered(p).into_iter().rev() {
+        match s(item, "type") {
+            "user_message" if !rows::steers(item) => break,
+            "notification" => break,
+            "assistant_message" | "reasoning" => {
+                let line = thought_line(s(item, "text"));
+                if !line.is_empty() {
+                    return Some(line);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]

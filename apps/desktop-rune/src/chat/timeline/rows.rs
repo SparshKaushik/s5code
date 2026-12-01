@@ -33,13 +33,11 @@ impl Visibility {
             _ => Self::ShowAll,
         }
     }
+}
 
-    /// The setting as the open thread applies it: a find in progress reads Zen as Hide all, so
-    /// the replies it matches stay reachable (MessagesTimeline `findActive`).
-    pub fn of(app: &crate::App) -> Self {
-        let chosen = Self::parse(crate::settings::value(app, "toolCallVisibility").as_str().unwrap_or(""));
-        if chosen == Self::Zen && super::find::active(app) { Self::HideAll } else { chosen }
-    }
+/// `workEntryDisplayIndicatesToolFailure`, from the fields the wire keeps.
+pub fn failed(item: &Value) -> bool {
+    matches!(s(item, "status"), "failed" | "declined") || item["exitCode"].as_i64().is_some_and(|c| c != 0) || item["outputIndicatesFailure"] == true
 }
 
 /// `workEntryHiddenByToolCallVisibility`: hide successful keeps failures and calls in flight.
@@ -48,7 +46,7 @@ fn hidden_by(visibility: Visibility, item: &Value) -> bool {
     match visibility {
         Visibility::ShowAll => false,
         _ if !hideable => false,
-        Visibility::HideSuccessful => s(item, "status") == "completed" && !super::work::failed(item),
+        Visibility::HideSuccessful => s(item, "status") == "completed" && !failed(item),
         Visibility::HideAll | Visibility::Zen => true,
     }
 }
@@ -105,25 +103,6 @@ impl Zen<'_> {
             _ => !(work_entry(item) || groupable(item)),
         }
     }
-}
-
-/// `liveAnswerPreview`: under Zen the thinking row reads the newest line the turn in flight
-/// has written, since its replies and reasoning stay hidden until the answer lands.
-pub fn live_answer_preview(p: &Value) -> Option<String> {
-    for item in ordered(p).into_iter().rev() {
-        match s(item, "type") {
-            "user_message" if !steers(item) => break,
-            "notification" => break,
-            "assistant_message" | "reasoning" => {
-                let line = super::work::thought_line(s(item, "text"));
-                if !line.is_empty() {
-                    return Some(line);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 pub fn item_active(item: &Value) -> bool {
@@ -201,7 +180,7 @@ fn run_active(run: &Value) -> bool {
     matches!(s(run, "status"), "starting" | "running" | "waiting")
 }
 
-fn steers(item: &Value) -> bool {
+pub(super) fn steers(item: &Value) -> bool {
     matches!(s(item, "inputIntent"), "steer" | "promoted_queued_to_steer")
 }
 
@@ -382,7 +361,7 @@ fn rewindable(p: &Value) -> HashSet<i64> {
 }
 
 /// The projection's turn items in timeline order.
-fn ordered(p: &Value) -> Vec<&Value> {
+pub(super) fn ordered(p: &Value) -> Vec<&Value> {
     if p["visibleTurnItems"].is_array() {
         let mut visible: Vec<_> = array(p, "visibleTurnItems").iter().collect();
         visible.sort_by_key(|v| v["position"].as_i64().unwrap_or(0));
