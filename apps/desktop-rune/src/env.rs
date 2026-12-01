@@ -26,7 +26,7 @@ mod catalog;
 /// The key of this machine's own server in `active` and `parked`.
 pub const LOCAL: &str = "";
 /// Marks a row copied in from another environment, holding that environment's key.
-pub(crate) const TAG: &str = "_environment";
+pub(crate) const TAG: &str = s5_net::SHELL_ENVIRONMENT_TAG;
 /// The credential of a route reached through T3 Connect (web profile `authorization:
 /// "t3-connect"`): its socket mints a DPoP ticket per attempt instead of sending a bearer.
 pub const T3_CONNECT: &str = "t3-connect";
@@ -284,6 +284,12 @@ pub fn source<'a>(s: &'a App, key: &str) -> Option<&'a Source> {
         return Some(&s.src);
     }
     s.ui.env.parked.iter().find(|(k, _)| k == key).map(|(_, src)| src)
+}
+
+/// The environment sources, including the one carrying the merged shell.
+pub fn sources(s: &App) -> impl Iterator<Item = (&str, &Source)> {
+    std::iter::once((s.ui.env.active.as_str(), &s.src))
+        .chain(s.ui.env.parked.iter().map(|(key, source)| (key.as_str(), source)))
 }
 
 /// The environments connected off screen.
@@ -656,10 +662,15 @@ fn merge(s: &mut App) -> bool {
 
 /// Drains every environment, hands their replies to `App::src`, and refreshes the merged lists.
 pub fn drain(s: &mut App) -> bool {
-    let mut changed = s.src.net().is_some_and(|net| net.drain());
+    let drain = |net: &mut s5_net::Net| {
+        let changed = net.drain();
+        net.refresh_older_settled_counts();
+        changed
+    };
+    let mut changed = s.src.net().is_some_and(drain);
     for (_, src) in &mut s.ui.env.parked {
         if let Some(net) = src.net() {
-            changed |= net.drain();
+            changed |= drain(net);
             if let Source::Live(to) = &mut s.src {
                 net.hand_off(to);
             }

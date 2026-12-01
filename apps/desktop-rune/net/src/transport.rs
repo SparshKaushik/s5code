@@ -36,6 +36,7 @@ pub(crate) enum Incoming {
 struct Subscription {
     id: u64,
     sequence: Option<u64>,
+    omit_older_settled: bool,
     /// A thread the server refused, sent again on its own at this time.
     retry_at: Option<Instant>,
     /// Refusals in a row, for the retry's backoff.
@@ -68,6 +69,9 @@ fn subscribe(route: &Route, sub: &Subscription) -> Value {
             serde_json::from_str(payload).unwrap_or(json!({})),
         ),
     };
+    if *route == Route::Shell && sub.omit_older_settled {
+        payload["omitOlderSettled"] = json!(true);
+    }
     if matches!(route, Route::Shell | Route::Thread(_)) {
         if let Some(seq) = sub.sequence {
             payload["afterSequence"] = json!(seq);
@@ -179,7 +183,9 @@ pub(crate) fn run(
                 sub.retry_at = None;
                 next += 1;
             }
-            for (route, sub) in &subs {
+            // The config snapshot advertises the shell options for this connection.
+            let mut shell_started = false;
+            for (route, sub) in subs.iter().filter(|(route, _)| **route != Route::Shell) {
                 socket
                     .send(Message::Text(subscribe(route, sub).to_string()))
                     .map_err(|e| e.to_string())?;
@@ -287,6 +293,7 @@ pub(crate) fn run(
                                 {
                                     sub.refused = 0;
                                     if let Some(values) = frame["values"].as_array() {
+                                        let mut shell_omission = None;
                                         for item in values {
                                             if item["kind"] == "snapshot"
                                                 && item
@@ -303,7 +310,21 @@ pub(crate) fn run(
                                                 sub.sequence =
                                                     Some(sub.sequence.unwrap_or(0).max(seq));
                                             }
+                                            if *route == Route::Config && item["type"] == "snapshot" && !shell_started {
+                                                shell_omission = Some(item["config"]["shellOlderSettled"] == true);
+                                            }
                                             emit(Incoming::Item(route.clone(), item.clone()));
+                                        }
+                                        if let Some(omit) = shell_omission
+                                            && let Some(shell) = subs.get_mut(&Route::Shell)
+                                        {
+                                            shell_started = true;
+                                            if shell.omit_older_settled != omit {
+                                                shell.omit_older_settled = omit;
+                                                shell.sequence = None;
+                                            }
+                                            socket.send(Message::Text(subscribe(&Route::Shell, shell).to_string()))
+                                                .map_err(|e| e.to_string())?;
                                         }
                                     }
                                 }
@@ -448,6 +469,19 @@ mod socket_tests {
     fn read(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) -> Value {
         serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
     }
+    fn start_shell(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, config: Value) -> Value {
+        let request = read(ws);
+        assert_eq!(request["tag"], "subscribeServerConfig");
+        let id = &request["id"];
+        ws.send(Message::Text(json!({
+            "_tag":"Chunk", "requestId":id, "values":[{"type":"snapshot", "config":config}]
+        }).to_string())).unwrap();
+        assert_eq!(read(ws), json!({"_tag":"Ack", "requestId":id}));
+        let shell = read(ws);
+        assert_eq!(shell["tag"], "orchestration.subscribeShell");
+        shell
+    }
+
     #[test]
     fn a_thread_the_server_refuses_retries_alone_and_keeps_the_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -458,8 +492,9 @@ mod socket_tests {
         let (tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
-        let subscriptions = [read(&mut ws), read(&mut ws)];
-        let shell = subscriptions.iter().find(|r| r["tag"] == "orchestration.subscribeShell").unwrap()["id"].clone();
+        let shell = start_shell(&mut ws, json!({}));
+        assert!(shell["payload"].get("omitOlderSettled").is_none());
+        let shell = &shell["id"];
         tx.send(Command::Watch(Route::Thread("elsewhere".into()))).unwrap();
         let watch = read(&mut ws);
         assert_eq!(watch["payload"]["threadId"], "elsewhere");
@@ -506,23 +541,13 @@ mod socket_tests {
             },
         )
         .unwrap();
-        let subscriptions = [read(&mut ws), read(&mut ws)];
-        let shell = subscriptions
-            .iter()
-            .find(|r| r["tag"] == "orchestration.subscribeShell")
-            .unwrap()["id"]
-            .clone();
-        let config = subscriptions
-            .iter()
-            .find(|r| r["tag"] == "subscribeServerConfig")
-            .unwrap()["id"]
-            .clone();
-        ws.send(Message::Text(json!([
-            {"_tag":"Chunk","requestId":shell,"values":[{"kind":"snapshot","snapshot":{"snapshotSequence":42}},{"kind":"synchronized"}]},
-            {"_tag":"Chunk","requestId":config,"values":[{"type":"snapshot","config":{}}]}
-        ]).to_string())).unwrap();
+        let shell = start_shell(&mut ws, json!({"shellOlderSettled":true}));
+        assert_eq!(shell["payload"]["omitOlderSettled"], true);
+        let shell = &shell["id"];
+        ws.send(Message::Text(json!({
+            "_tag":"Chunk","requestId":shell,"values":[{"kind":"snapshot","snapshot":{"snapshotSequence":42}},{"kind":"synchronized"}]
+        }).to_string())).unwrap();
         assert_eq!(read(&mut ws), json!({"_tag":"Ack","requestId":shell}));
-        assert_eq!(read(&mut ws), json!({"_tag":"Ack","requestId":config}));
         tx.send(Command::Watch(Route::Thread("t".into()))).unwrap();
         let watch = read(&mut ws);
         assert_eq!(watch["payload"]["threadId"], "t");
@@ -593,12 +618,16 @@ mod socket_tests {
         let (tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
-        let subscriptions = [read(&mut ws), read(&mut ws)];
-        let shell = subscriptions
-            .iter()
-            .find(|r| r["tag"] == "orchestration.subscribeShell")
-            .unwrap();
+        let shell = start_shell(&mut ws, json!({"shellOlderSettled":true}));
         assert_eq!(shell["payload"]["afterSequence"], 42);
+        assert_eq!(shell["payload"]["omitOlderSettled"], true);
+        drop(ws);
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut ws = tungstenite::accept(tcp).unwrap();
+        let shell = start_shell(&mut ws, json!({}));
+        assert!(shell["payload"].get("afterSequence").is_none());
+        assert!(shell["payload"].get("omitOlderSettled").is_none());
         tx.send(Command::Stop).unwrap();
         worker.join().unwrap();
     }

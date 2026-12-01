@@ -17,7 +17,8 @@ pub fn missing_thread(s: &App, id: &str) -> bool {
     let st = s.state();
     let listed = st.threads.iter().chain(&st.archived).any(|t| data::s(t, "id") == id);
     let has_rows = st.thread_views.get(id).is_some_and(|v| v.synchronized) && !crate::chat::timeline::is_empty(s, id);
-    st.shell_ready && !listed && !has_rows
+    let reading_shell = s.src.net_ref().is_some_and(|net| net.loading_older_settled_thread(id));
+    st.shell_ready && !listed && !has_rows && !reading_shell
 }
 
 /// `NoActiveThreadState`: the header says so, and the body asks for a thread.
