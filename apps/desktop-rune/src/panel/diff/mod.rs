@@ -126,6 +126,10 @@ pub struct Ui {
     wrap: Option<bool>,
     ignore_ws: Option<bool>,
     menu_open: bool,
+    repository_menu: bool,
+    repository_path: Option<String>,
+    loaded_cwd: Option<String>,
+    repository_watch: Option<(String, String)>,
     sub: Option<Sub>,
     commits: Option<Result<(Vec<Commit>, bool), String>>,
     commits_pending: Option<u64>,
@@ -182,6 +186,10 @@ impl Default for Ui {
             wrap: None,
             ignore_ws: None,
             menu_open: false,
+            repository_menu: false,
+            repository_path: None,
+            loaded_cwd: None,
+            repository_watch: None,
             sub: None,
             commits: None,
             commits_pending: None,
@@ -243,6 +251,11 @@ pub(crate) fn set_hide_test_files(app: &mut App, hide: bool) {
 pub fn reset(app: &mut App, previous: &str) {
     let mut old = std::mem::take(&mut app.ui.panel.diff);
     remember(&mut old, previous);
+    if let Some((environment, cwd)) = old.repository_watch.take()
+        && let Some(net) = crate::env::net_of(app, &environment)
+    {
+        net.unwatch_vcs(&cwd);
+    }
     let ui = &mut app.ui.panel.diff;
     ui.tree_open = old.tree_open;
     ui.remembered = old.remembered;
@@ -266,6 +279,12 @@ fn recall(ui: &mut Ui, thread: &str, scope: &Scope) {
 /// The git card's "Changes" row (`openChangesFromThreadPanel` selects the branch scope).
 /// The panel loads it when it activates.
 pub fn open_changes(app: &mut App) {
+    app.ui.panel.diff.repository_path = None;
+    choose(app, Scope::Branch);
+}
+
+pub(super) fn open_repository(app: &mut App, path: String) {
+    app.ui.panel.diff.repository_path = Some(path);
     choose(app, Scope::Branch);
 }
 
@@ -301,9 +320,69 @@ fn select(app: &mut App, scope: Scope) {
     load(app);
 }
 
-pub(super) fn is_repo(app: &App) -> Option<bool> {
+fn thread_folder_is_repo(app: &App) -> Option<bool> {
+    if crate::workspaces::repositories::project_is_worktree(app) == Some(false) {
+        return Some(false);
+    }
     let (_, cwd) = super::diff_context(app)?;
     app.state().vcs.get(&cwd).and_then(|v| v["local"]["isRepo"].as_bool())
+}
+
+fn git_scope(scope: &Scope) -> bool {
+    matches!(scope, Scope::Branch | Scope::Unstaged | Scope::Commit(_))
+}
+
+fn selected_repository(app: &App) -> Option<crate::workspaces::repositories::Repository> {
+    if !git_scope(&app.ui.panel.diff.scope) {
+        return None;
+    }
+    let targets = crate::workspaces::repositories::diff_targets(app);
+    let requested = app.ui.panel.diff.repository_path.as_deref();
+    targets.iter().find(|repo| Some(repo.path.as_str()) == requested).cloned()
+        .or_else(|| (thread_folder_is_repo(app) == Some(false)).then(|| targets.into_iter().next()).flatten())
+}
+
+pub(super) fn repository_cwd(app: &App) -> Option<String> {
+    selected_repository(app).map(|repo| repo.cwd)
+}
+
+pub(super) fn is_repo(app: &App) -> Option<bool> {
+    if selected_repository(app).is_some() || (!git_scope(&app.ui.panel.diff.scope)
+        && !crate::workspaces::repositories::diff_targets(app).is_empty())
+    {
+        return Some(true);
+    }
+    thread_folder_is_repo(app)
+}
+
+fn context(app: &App) -> Option<(String, String)> {
+    let (thread, cwd) = super::diff_context(app)?;
+    Some((thread, repository_cwd(app).unwrap_or(cwd)))
+}
+
+fn release_repository_watch(app: &mut App) {
+    if let Some((environment, cwd)) = app.ui.panel.diff.repository_watch.take()
+        && let Some(net) = crate::env::net_of(app, &environment)
+    {
+        net.unwatch_vcs(&cwd);
+    }
+}
+
+fn sync_repository_watch(app: &mut App) {
+    let desired = if visible(app) { repository_cwd(app).map(|cwd| (app.ui.env.active.clone(), cwd)) } else { None };
+    if app.ui.panel.diff.repository_watch == desired {
+        return;
+    }
+    release_repository_watch(app);
+    if let Some((environment, cwd)) = &desired
+        && let Some(net) = crate::env::net_of(app, environment)
+    {
+        // Status watches the thread's root independently and may already own this path.
+        if !net.state().vcs.contains_key(cwd) {
+            net.watch_vcs(cwd);
+            app.ui.panel.diff.repository_watch = desired;
+        }
+    }
 }
 
 /// The thread's turns with a checkpoint, newest first, one per turn count.
@@ -368,7 +447,8 @@ fn signature(app: &App, scope: &Scope) -> u64 {
         Scope::Turn(_) => turn_of(scope, &turns(app)).hash(&mut h),
         Scope::ToolCall { .. } => {}
         _ => {
-            if let Some((_, cwd)) = super::diff_context(app) {
+            if let Some((_, cwd)) = context(app) {
+                cwd.hash(&mut h);
                 let local = app.state().vcs.get(&cwd).and_then(|v| v["local"].as_object().cloned()).unwrap_or_default();
                 for (k, v) in local.iter().filter(|(k, _)| !k.ends_with("At")) {
                     (k, v.to_string()).hash(&mut h);
@@ -381,8 +461,30 @@ fn signature(app: &App, scope: &Scope) -> u64 {
 
 pub fn load(app: &mut App) {
     sync_settings(app);
-    let Some((thread, cwd)) = super::diff_context(app) else { return };
+    let Some((thread, cwd)) = context(app) else { return };
     let scope = app.ui.panel.diff.scope.clone();
+    sync_repository_watch(app);
+    let previous = app.ui.panel.diff.loaded_cwd.as_deref();
+    if previous.is_some_and(|path| path != cwd) {
+        let ui = &mut app.ui.panel.diff;
+        ui.shown = None;
+        ui.pending = None;
+        ui.error = None;
+        ui.source = Source::default();
+        ui.files.clear();
+        ui.counts.clear();
+        ui.base_ref = None;
+        ui.refs_combo.open = false;
+        ui.commits = None;
+        ui.commits_pending = None;
+        ui.contents_pending.clear();
+        ui.folds.clear();
+        ui.touched = false;
+        ui.folded_dirs.clear();
+        ui.file_menu = file_menu::State::default();
+        apply(app);
+    }
+    app.ui.panel.diff.loaded_cwd = Some(cwd.clone());
     let ignore_ws = ignore_ws(app);
     let request = match &scope {
         Scope::Turn(_) => turn_of(&scope, &turns(app)).map(|n| {
@@ -437,7 +539,7 @@ fn load_refs(app: &mut App, cwd: &str) {
 }
 
 fn load_commits(app: &mut App) {
-    let Some((_, cwd)) = super::diff_context(app) else { return };
+    let Some((_, cwd)) = context(app) else { return };
     let mut req = json!({ "cwd": cwd });
     if let Some(base) = &app.ui.panel.diff.base_ref {
         req["baseRef"] = json!(base);
@@ -478,7 +580,7 @@ pub fn expand(app: &mut App, f: usize, h: usize, how: Expand) {
         sync_extras(app);
         return;
     }
-    let Some((_, cwd)) = super::diff_context(app) else { return };
+    let Some((_, cwd)) = context(app) else { return };
     let Some(scope) = ui.shown.clone() else { return };
     let change = match file.status {
         FileStatus::Added => "new",
@@ -570,7 +672,15 @@ fn visible(app: &App) -> bool {
 }
 
 pub fn poll(app: &mut App) -> bool {
+    sync_repository_watch(app);
     let mut changed = file_menu::poll(app);
+    if visible(app) && git_scope(&app.ui.panel.diff.scope)
+        && app.ui.panel.diff.loaded_cwd.is_some()
+        && context(app).map(|(_, cwd)| cwd) != app.ui.panel.diff.loaded_cwd
+    {
+        load(app);
+        changed = true;
+    }
     if let Some(id) = app.ui.panel.diff.commits_pending
         && let Some(reply) = take(app, id)
     {
@@ -878,7 +988,7 @@ fn retry_file(app: &mut App, path: &str) {
 
 /// Asks for each file's own patch, as web's lazy per-file loads do (`input.file`).
 fn fetch_files(app: &mut App, scope: &Scope, files: Vec<FileStat>) {
-    let Some((_, cwd)) = super::diff_context(app) else { return };
+    let Some((_, cwd)) = context(app) else { return };
     let ignore_ws = ignore_ws(app);
     let base = app.ui.panel.diff.base_ref.clone();
     let mut ids = vec![];
@@ -1067,7 +1177,16 @@ fn sha_link(app: &App, t: &T, sha: &str) -> El {
     let label = short(sha).to_string();
     let muted = t.c.muted_foreground;
     let identity = match &app.route {
-        crate::Route::Thread(id) => app.state().threads.iter().find(|v| v["id"] == *id).and_then(|thread| app.state().projects.iter().find(|p| p["id"] == thread["projectId"])).map(|p| &p["repositoryIdentity"]),
+        crate::Route::Thread(id) => {
+            let selected = selected_repository(app);
+            let project = app.state().threads.iter().find(|v| v["id"] == *id).and_then(|thread| app.state().projects.iter().find(|p| p["id"] == thread["projectId"]));
+            if let Some(repo) = &selected {
+                app.state().projects.iter().find(|p| (p["repositoryIdentity"]["rootPath"] == repo.path
+                    || p["workspaceRoot"] == repo.path) && crate::env::of(app, p) == app.ui.env.active)
+            } else {
+                project
+            }.map(|p| &p["repositoryIdentity"])
+        },
         _ => None,
     };
     let Some(url) = identity.and_then(|i| commit_url(i, sha)) else {
@@ -1367,7 +1486,7 @@ fn header(app: &App, t: &T, refs_w: Option<f32>) -> El {
     }
     let git_ok = is_repo(app) != Some(false);
     if ui.scope == Scope::Branch && git_ok {
-        let head = ui.source.head.clone().or_else(|| super::diff_context(app).and_then(|(_, cwd)| app.state().vcs.get(&cwd).and_then(|v| v["local"]["refName"].as_str().map(str::to_string)))).unwrap_or_else(|| "HEAD".into());
+        let head = ui.source.head.clone().or_else(|| context(app).and_then(|(_, cwd)| app.state().vcs.get(&cwd).and_then(|v| v["local"]["refName"].as_str().map(str::to_string)))).unwrap_or_else(|| "HEAD".into());
         let base = ui.source.base.clone().or(ui.base_ref.clone()).unwrap_or_else(|| "Automatic".into());
         let mut refs = row().min_w(0.0).shrink().gap(8.0).center_y().label(format!("Comparing {head} against {base}"));
         // Too narrow for both refs: keep the target readable and drop the head, the thread's own branch.
@@ -1795,8 +1914,63 @@ pub fn view(app: &App, t: &T, refs_w: Option<f32>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(header(app, t, refs_w))
+        .children(repository_picker(app, t))
         .child(el().h(1.0).w_full().fill(t.c.border.alpha_mul(0.6)))
         .child(body(app, t))
+}
+
+const REPOSITORY_PICKER: &str = "panel-diff-repository";
+
+fn repository_picker(app: &App, t: &T) -> Option<El> {
+    if !git_scope(&app.ui.panel.diff.scope) || crate::workspaces::repositories::diff_targets(app).is_empty() {
+        return None;
+    }
+    let name = selected_repository(app).map_or_else(|| "Thread folder".to_owned(), |repo| repo.name);
+    let button = kit::Button::new(name).variant("outline").size("xs").icon(&icons::FOLDER_GIT_2)
+        .on_press(|s: &mut App| {
+            s.ui.panel.diff.menu_open = false;
+            s.ui.panel.diff.refs_combo.open = false;
+            s.ui.panel.diff.repository_menu = !s.ui.panel.diff.repository_menu;
+        }).build(t).expanded(app.ui.panel.diff.repository_menu);
+    Some(row().w_full().px(8.0).pb(6.0).child(row().key(REPOSITORY_PICKER).child(button)))
+}
+
+fn repository_menu(app: &App, t: &T, layer: &mut Vec<El>) {
+    if !git_scope(&app.ui.panel.diff.scope) {
+        return;
+    }
+    let targets = crate::workspaces::repositories::diff_targets(app);
+    if targets.is_empty() {
+        return;
+    }
+    let selected = selected_repository(app);
+    let mut menu = kit::Menu::new("diff-repository-menu").anchor(REPOSITORY_PICKER).width(220.0).open(true)
+        .on_close(|s: &mut App| s.ui.panel.diff.repository_menu = false);
+    if thread_folder_is_repo(app) != Some(false) {
+        menu = menu.item(kit::MenuItem::new("Thread folder").radio(selected.is_none())
+            .on_select(|s: &mut App| select_repository(s, None)));
+    }
+    for repo in targets {
+        let path = repo.path;
+        let active = selected.as_ref().is_some_and(|repo| repo.path == path);
+        menu = menu.item(kit::MenuItem::new(repo.name).radio(active)
+            .on_select(move |s: &mut App| select_repository(s, Some(path.clone()))));
+    }
+    menu.overlay(&kit::theme(t), layer);
+}
+
+fn select_repository(app: &mut App, path: Option<String>) {
+    let ui = &mut app.ui.panel.diff;
+    ui.repository_path = path;
+    ui.repository_menu = false;
+    if matches!(ui.scope, Scope::Commit(_)) {
+        choose(app, Scope::Branch);
+    }
+    load(app);
+}
+
+pub(super) fn scene_repository_menu(app: &mut App) {
+    app.ui.panel.diff.repository_menu = true;
 }
 
 fn scope_menu(app: &App, t: &T, layer: &mut Vec<El>) {
@@ -1882,6 +2056,9 @@ pub fn overlays(app: &App, t: &T) -> Vec<El> {
     let ui = &app.ui.panel.diff;
     if ui.menu_open {
         scope_menu(app, t, &mut layer);
+    }
+    if ui.repository_menu {
+        repository_menu(app, t, &mut layer);
     }
     if ui.refs_combo.open && ui.scope == Scope::Branch {
         refs_combo(app, t, &mut layer);

@@ -117,7 +117,7 @@ fn label(names: &[String]) -> (String, String) {
 }
 
 /// Sends the draft to every picked model; false when the draft has no picks.
-pub(super) fn send(s: &mut App) -> bool {
+pub(super) fn send(s: &mut App, alternate: bool, background: bool, layout_checked: bool) -> bool {
     let Some(picks) = picks(s).cloned() else { return false };
     let key = draft_key(s, s.frame_route());
     if !supported(s) {
@@ -150,6 +150,9 @@ pub(super) fn send(s: &mut App) -> bool {
             return true;
         }
     };
+    if !layout_checked && super::check_worktree_layout(s, alternate, background, snapshot.clone()) {
+        return true;
+    }
     let (runtime, interaction) = (runtime_mode(s), interaction_mode(s));
     let mut workspace = json!({"type": "worktree", "baseRef": branch});
     if from_origin {

@@ -320,6 +320,11 @@ pub enum Shown {
     Popover,
 }
 
+pub(crate) fn shows_repository_rows(s: &App) -> bool {
+    items::visible(&s.client_settings.values, "gitActions")
+        && !s.ui.chat.details.closed.contains(&composer::draft_key(s, s.frame_route()))
+}
+
 pub fn shown(s: &App, w: f32, h: f32) -> Shown {
     if composer::ctx(s).project.is_none() {
         return Shown::None;
@@ -728,6 +733,13 @@ fn worktree_base(s: &App, run: &DraftRun) -> Option<String> {
 
 /// Takes the sending draft's run context: a new worktree (`prepareWorktree`) as the launch's
 /// `workspaceStrategy`, or `None` to run in the checkout.
+pub(crate) fn creates_worktree(s: &App) -> bool {
+    let Some(project) = composer::ctx(s).project else { return false };
+    let preset = s.ui.chat.home.workspace.as_ref().filter(|(id, _)| project["id"] == *id);
+    preset.is_none_or(|(_, strategy)| strategy == &json!({"type": "root"}))
+        && draft_run(s).is_some_and(|run| run.worktree && worktree_base(s, &run).is_some())
+}
+
 pub fn take_draft_workspace(s: &mut App) -> Option<Value> {
     let run = draft_run(s)?;
     let key = composer::draft_key(s, s.frame_route());
@@ -1407,7 +1419,9 @@ fn card(s: &App, t: &T, cap: f32) -> Option<El> {
 
     // A failed status stream still shows the section, with Commit disabled and +0 -0.
     let failed = (vcs(s).is_none() && git::status_error(s).is_some()).then(|| json!({"isRepo": true}));
-    if let Some(v) = vcs(s).map(|v| &v["local"]).or(failed.as_ref()).filter(|v| v["isRepo"] == true) {
+    if let Some(v) = vcs(s).map(|v| &v["local"]).or(failed.as_ref())
+        .filter(|v| v["isRepo"] == true && crate::workspaces::repositories::project_is_worktree(s) != Some(false))
+    {
         let mut rows: Vec<El> = vec![];
         if on("branch") {
             let branch = branch_label(s, v);
@@ -1446,6 +1460,12 @@ fn card(s: &App, t: &T, cap: f32) -> Option<El> {
             body = body.child(section.children(rows));
             divided = true;
         }
+    }
+    if on("gitActions")
+        && let Some(repositories) = crate::workspaces::repositories::details(s, t, divided)
+    {
+        body = body.child(repositories);
+        divided = true;
     }
     if let Some(id) = thread.map(|row| data::s(row, "id")) {
         if on("servers")
@@ -1770,6 +1790,7 @@ pub fn overlays(s: &App, t: &T) -> Vec<El> {
     composer::fanout::retry_dialog(s, t, &mut out);
     cleanup::dialog(s, t, &mut out);
     items::overlay(s, t, &mut out);
+    crate::workspaces::repositories::details_overlay(s, t, &mut out);
     child_work::overlay(s, t, &mut out);
     if let Some((name, (x, y))) = s.ui.chat.details.branch_copy.clone() {
         let copy = crate::kit::MenuItem::new("Copy branch name").icon(&icons::COPY).on_select_tx(move |s: &mut App, tx: &mut Tx| {

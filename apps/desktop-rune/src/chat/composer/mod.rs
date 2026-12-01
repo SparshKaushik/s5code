@@ -1193,7 +1193,8 @@ fn resume(s: &mut App) {
 pub(crate) fn send_busy(s: &App) -> bool {
     let key = active_key(s);
     let c = &s.ui.chat.composer;
-    (editing_run(s).is_some() && (c.queued_saves.iter().any(|(_, revision, _)| *revision == c.editing_revision)
+    crate::workspaces::approval::busy(s)
+        || (editing_run(s).is_some() && (c.queued_saves.iter().any(|(_, revision, _)| *revision == c.editing_revision)
         || c.queued_uploads.iter().any(|(revision, _)| *revision == c.editing_revision)))
         || c.uploads.iter().any(|u| u.outgoing.key == key) || c.sends.iter().any(|(r, o)| o.key == key && c.launches.iter().any(|(l, _)| l == r))
 }
@@ -1341,6 +1342,10 @@ fn attachment_block(s: &App) -> Option<&'static str> {
 /// without opening (composer.sendBackground), and a message to a thread opens a new draft in its
 /// project after sending (composer.sendAndNewThread).
 fn send_with(s: &mut App, alternate: bool, background: bool) {
+    send_after_layout_check(s, alternate, background, false);
+}
+
+fn send_after_layout_check(s: &mut App, alternate: bool, background: bool, layout_checked: bool) {
     // `/usage-limits` alone opens the panel instead of reaching the agent.
     if editing_run(s).is_none() && usage_limits::takes_prompt(s) {
         if usage_limits::open(s) {
@@ -1389,7 +1394,7 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         save_queued_edit(s, thread, &run);
         return;
     }
-    if crate::chat::details::run_on::holds_send(s) || fanout::send(s) {
+    if crate::chat::details::run_on::holds_send(s) || fanout::send(s, alternate, background, layout_checked) {
         return;
     }
     let mode = mode_for(s, alternate);
@@ -1471,6 +1476,11 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
         set_interaction_mode(s, "default");
     }
     if text.is_empty() && uploads.is_empty() && contexts.is_empty() {
+        return;
+    }
+    if !layout_checked && crate::chat::details::creates_worktree(s)
+        && check_worktree_layout(s, alternate, background, snapshot.clone())
+    {
         return;
     }
     let title = crate::chat::thread_title::seed(&text, &kept, &contexts);
@@ -1560,6 +1570,32 @@ fn send_with(s: &mut App, alternate: bool, background: bool) {
     if new_draft {
         crate::shell::sidebar::new_local(s);
     }
+}
+
+/// The confirmation can outlive the active draft. Resume only the original send.
+fn check_worktree_layout(s: &mut App, alternate: bool, background: bool, snapshot: Value) -> bool {
+    let Some(project) = ctx(s).project else { return false };
+    let checkout = crate::workspaces::Checkout::new(&s.ui.env.active, data::s(project, "id"));
+    let title = data::s(project, "title").to_owned();
+    let key = active_key(s);
+    let route_at_send = route(s);
+    let environment = checkout.environment.clone();
+    let models = fanout::picks(s).cloned();
+    let workspace = s.ui.chat.home.workspace.clone();
+    let base = crate::chat::details::draft_base(s);
+    crate::workspaces::approval::check(s, checkout, title, key.clone(), move |s| {
+        if s.ui.env.active != environment || route(s) != route_at_send || s.route.is_modal() || active_key(s) != key {
+            return;
+        }
+        if draft(s).map(stored_draft).as_ref() != Some(&snapshot)
+            || fanout::picks(s) != models.as_ref() || s.ui.chat.home.workspace != workspace
+            || crate::chat::details::draft_base(s) != base
+        {
+            crate::chat::timeline::error_banner::set_local(s, &key, Some("Draft changed while preparing this message. Review it and send again."));
+            return;
+        }
+        send_after_layout_check(s, alternate, background, true);
+    })
 }
 
 /// COMPACT_COMMAND_PATTERN: the message is itself a `/compact`.

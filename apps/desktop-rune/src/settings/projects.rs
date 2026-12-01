@@ -105,7 +105,8 @@ pub fn view(s: &App, cx: &mut rune::Cx<App>, t: &T) -> El {
         )
         .child(c::card(overview, t).key(super::title_key("Project overview")))
         .child(new_threads(s, cx, t))
-        .child(actions(s, t, project));
+        .child(actions(s, t, project))
+        .children(crate::workspaces::projects::sections(s, t, &members));
 
     let checkout = super::about::about_row(t, &environment, &root, super::checkout_grouping::trigger(s, t, project));
     let remove = (id.clone(), title.clone());
@@ -492,7 +493,7 @@ fn group_flag(s: &App, id: &str, field: &str, all: bool) -> bool {
     }
 }
 
-pub(super) fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
+pub(crate) fn group_members(s: &App, id: &str) -> Vec<(String, String)> {
     group_rows(s, id).map(|p| (crate::env::of(s, p), crate::data::s(p, "id").to_owned())).collect()
 }
 

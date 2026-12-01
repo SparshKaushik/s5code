@@ -195,7 +195,8 @@ pub(crate) fn workspace_path(app: &App, file_path: &str) -> Option<String> {
 }
 /// Diff is offered in Git repositories only; until the status arrives it stays available.
 fn diff_available(app: &App) -> bool {
-    diff_context(app).is_some() && diff::is_repo(app) != Some(false)
+    diff_context(app).is_some() && (diff::is_repo(app) != Some(false)
+        || crate::workspaces::repositories::may_have_targets(app))
 }
 /// The changed-files card's right-click menu: the diff file menu, outside the panel.
 pub fn file_menu(app: &mut App, path: String, at: (f32, f32)) {
@@ -331,6 +332,16 @@ fn activate(app: &mut App, surface: Surface) {
     }
 }
 /// The thread details card's "Changes" row (`openChangesFromThreadPanel`).
+pub(crate) fn repository_diff_open(app: &App) -> bool {
+    app.ui.shell.panel_open && app.ui.panel.active == Some(Surface::Diff)
+}
+
+pub(crate) fn open_repository_changes(app: &mut App, path: String) {
+    switch_thread(app);
+    diff::open_repository(app, path);
+    activate(app, Surface::Diff);
+}
+
 pub fn open_changes(app: &mut App) {
     diff::open_changes(app);
     activate(app, Surface::Diff);
@@ -1524,6 +1535,12 @@ fn browser_page_scene(app: &mut App, path: &str, title: &str) {
 }
 pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("panel-picker", |s| scene(s, None)),
+    ("panel-diff-task-repositories", |s| {
+        scene(s, Some(Surface::Diff));
+        crate::workspaces::repositories::scene(s);
+        diff::fixture(s);
+        diff::scene_repository_menu(s);
+    }),
     ("browser-annotation", |s| browser_scene(s, "annotation")),
     ("browser-rails", |s| browser_scene(s, "rails")),
     ("browser-device-narrow", |s| {
