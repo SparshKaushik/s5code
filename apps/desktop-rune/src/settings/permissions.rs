@@ -161,7 +161,9 @@ pub fn required(method: &str) -> Option<&'static str> {
     Some(match method {
         "preview.close" => "preview:operate",
         "preview.stopLocalServer" => "terminal:operate",
-        "server.runStorageCleanup" | "server.checkOtlpEndpoint" => "settings:write",
+        "server.runStorageCleanup" | "server.checkOtlpEndpoint" | "server.checkSecretSource" => "settings:write",
+        "server.reclaimDatabaseSpace" => "environment:maintain",
+        "provider.auth.removeMethod" => "providers:manage",
         "sourceControl.signInStart" | "sourceControl.signInWait" | "sourceControl.signInCancel" => "settings:write",
         "server.refreshProviders" => "orchestration:read",
         "pullRequests.runAction"
@@ -229,7 +231,7 @@ fn lock_message(can_write: bool, managed_by: Option<&str>, label: &dyn Fn() -> S
 
 /// Contracts `isManagedSettingPath`: the organization when `path` is locked, inside a locked
 /// setting, or contains one.
-fn locked_by<'a>(policy: Option<&'a Value>, path: &str) -> Option<&'a str> {
+pub(super) fn locked_by<'a>(policy: Option<&'a Value>, path: &str) -> Option<&'a str> {
     let policy = policy?;
     let locked = policy["lockedSettings"].as_array()?.iter().filter_map(Value::as_str).any(|locked| {
         locked == path || locked.strip_prefix(path).is_some_and(|r| r.starts_with('.')) || path.strip_prefix(locked).is_some_and(|r| r.starts_with('.'))

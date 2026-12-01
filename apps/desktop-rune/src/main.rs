@@ -252,6 +252,7 @@ fn poll_all(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     changed |= shell::lifecycle::poll(s);
     changed |= panel::poll(s, tx);
     changed |= settings::poll(s);
+    changed |= settings::connect_devices::poll(s);
     changed |= settings::browser_profiles::poll(s, tx);
     changed |= settings::pulse_tick(s, tx);
     settings::fonts::follow(s, tx);

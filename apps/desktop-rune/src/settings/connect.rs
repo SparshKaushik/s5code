@@ -610,6 +610,28 @@ pub fn rows(s: &App, t: &T) -> Vec<El> {
             Some(switch(hold, "Hold webhook requests while this environment is offline", Change::Hold)),
         ));
     }
+    // Older servers have no device approval, so the row stays hidden there.
+    if managed && let Some(required) = super::server_settings(s)["requireConnectDeviceApproval"].as_bool() {
+        let can_manage = super::permissions::can(s, "access:write");
+        let mut control = kit::Switch::new(required)
+            .label("Require approval for new T3 Connect devices")
+            .hide_label()
+            .disabled(!can_manage)
+            .on_toggle(move |s: &mut App| super::update(s, "requireConnectDeviceApproval", json!(!required)))
+            .build(&kit::theme(t));
+        if !can_manage {
+            control = super::permissions::inert("connect-device-approval", control, "Your session does not have permission to manage access.".to_owned());
+        }
+        out.push(setting_row(
+            "Require approval for new devices",
+            copy(
+                "Require approval for new devices",
+                "Devices that sign in to your T3 Connect account wait until someone already connected here approves them.",
+                t,
+            ),
+            Some(control),
+        ));
+    }
     out
 }
 

@@ -480,6 +480,14 @@
   ]
  },
  {
+  "id": "keep-awake-while-agents-work",
+  "title": "Keep awake while agents work",
+  "to": "maintenance",
+  "terms": [
+   "caffeinate sleep prevent stay awake power laptop lid inhibit"
+  ]
+ },
+ {
   "id": "new-threads",
   "title": "New threads",
   "to": "threads",
@@ -509,6 +517,14 @@
   "to": "threads",
   "terms": [
    "base directory folder browser path home"
+  ]
+ },
+ {
+  "id": "ghq-clone-layout",
+  "title": "Clone into host folders",
+  "to": "threads",
+  "terms": [
+   "ghq clone destination host owner repository root layout"
   ]
  },
  {
@@ -987,6 +1003,15 @@
   ]
  },
  {
+  "id": "preview-tunnel",
+  "title": "Preview tunnel",
+  "to": "access",
+  "target": "This machine",
+  "terms": [
+   "localhost loopback port forwarding open on this device browser tabs stream security"
+  ]
+ },
+ {
   "id": "tailscale-https",
   "title": "Tailscale HTTPS",
   "to": "access",
@@ -1050,6 +1075,15 @@
   "target": "Hold webhooks while offline",
   "terms": [
    "webhook automations offline queue mailbox t3 connect"
+  ]
+ },
+ {
+  "id": "connect-device-approval",
+  "title": "Require approval for new devices",
+  "to": "access",
+  "target": "This machine",
+  "terms": [
+   "t3 connect devices approve deny trust revoke pairing code security account"
   ]
  },
  {

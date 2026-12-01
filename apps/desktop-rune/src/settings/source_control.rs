@@ -399,7 +399,25 @@ fn item_row(s: &App, item: &Value, t: &T) -> El {
                 .expanded(expanded),
         );
     }
-    if !not_ready(item) {
+    if is_provider(item) {
+        // A provider's switch chooses whether the project pickers offer it; a VCS switch only reports.
+        let owned = kind.to_owned();
+        let offered = crate::shell::palette::add_project::offered(server_settings(s), kind);
+        line = line.child(
+            crate::kit::Switch::new(offered)
+                .label(format!("Offer {label} when adding or publishing a project"))
+                .hide_label()
+                .disabled(!super::permissions::can_write_settings(s))
+                .on_toggle(move |s: &mut App| {
+                    // The optimistic patch replaces the whole map, so send every host's choice.
+                    let mut hosts = server_settings(s)["offeredSourceControlProviders"].as_object().cloned().unwrap_or_default();
+                    hosts.insert(owned.clone(), json!(!offered));
+                    request(s, "server.updateSettings", json!({"patch": {"offeredSourceControlProviders": hosts}}));
+                })
+                .build(&crate::kit::theme(t))
+                .help("Offer when adding or publishing a project"),
+        );
+    } else if !not_ready(item) {
         line = line.child(
             crate::kit::Switch::new(enabled(item))
                 .label(format!("{label} availability"))
