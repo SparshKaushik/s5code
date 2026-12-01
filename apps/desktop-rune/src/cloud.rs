@@ -486,10 +486,27 @@ fn finish(s: &mut App) {
     spawn(s, move || {
         let mut clerk = client(&config);
         let result = clerk.finish_sign_in(&sign_in, &nonce).map_err(|f| f.message);
-        match &result {
-            Ok(identity) => store(&clerk, identity),
-            Err(_) => keep(&clerk),
+        let lost = match &result {
+            Ok(identity) => {
+                store(&clerk, identity);
+                // The browser rotated the client's token: unless Clerk handed back the new one,
+                // the saved token holds no session and the next launch would find it signed out.
+                let held = clerk.client().map(|reply| clerk::identity(&reply).is_some_and(|kept| kept.session == identity.session));
+                keep(&clerk);
+                matches!(held, Ok(false))
+            }
+            Err(_) => {
+                keep(&clerk);
+                false
+            }
+        };
+        if lost {
+            trace("sign-in: the saved client token holds no session");
+            let mut state = shared();
+            state.identity = None;
+            save(&state);
         }
+        let result = if lost { Err("Signed in, but this device could not keep the session. Try again.".into()) } else { result };
         Event::SignedIn { attempt, result }
     });
 }
