@@ -104,7 +104,7 @@ fn items(app: &App, thread: &str) -> Option<Rc<[Item]>> {
     if hit.is_some() {
         return hit;
     }
-    let rows = rows::derive(p, app.now_ms);
+    let rows = rows::derive(p, app.now_ms, rows::Visibility::of(app));
     let items: Rc<[Item]> = derive(&rows, &super::row_keys(&rows)).into();
     *cache.borrow_mut() = Some(((thread.to_owned(), counts, view.has_more_history), items.clone()));
     Some(items)

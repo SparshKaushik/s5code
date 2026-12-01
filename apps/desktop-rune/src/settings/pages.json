@@ -171,6 +171,23 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Activity",
+      "rows": [
+        {
+          "key": "toolCallVisibility",
+          "title": "Tool calls in chat",
+          "description": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+          "kind": "select",
+          "options": [
+            ["showAll", "Show all"],
+            ["hideSuccessful", "Hide successful"],
+            ["hideAll", "Hide all"],
+            ["zen", "Zen"]
+          ]
+        }
+      ]
     }
   ],
   "diffs": [

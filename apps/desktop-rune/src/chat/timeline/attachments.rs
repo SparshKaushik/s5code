@@ -112,7 +112,7 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
         .thread_views
         .get(thread)
         .into_iter()
-        .flat_map(|v| super::rows::derive(&v.projection, app.now_ms))
+        .flat_map(|v| super::rows::derive(&v.projection, app.now_ms, super::rows::Visibility::of(app)))
         .filter_map(|r| {
             if let super::rows::Row::User(v) = r {
                 Some(v)
@@ -439,7 +439,7 @@ pub(crate) fn panel_view(app: &App, id: &str, t: &T, viewer: Option<El>) -> El {
 fn siblings(app: &App, id: &str) -> Vec<String> {
     let crate::Route::Thread(thread) = app.frame_route() else { return Vec::new() };
     let Some(view) = app.state().thread_views.get(thread) else { return Vec::new() };
-    super::rows::derive(&view.projection, app.now_ms)
+    super::rows::derive(&view.projection, app.now_ms, super::rows::Visibility::of(app))
         .into_iter()
         .find_map(|row| {
             let super::rows::Row::User(message) = row else { return None };

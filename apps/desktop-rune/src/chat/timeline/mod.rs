@@ -984,7 +984,7 @@ fn request_view(app: &App, thread_id: &str, request: &Value, item: Option<&Value
 
 /// A loaded thread with nothing to show yet; the chat column shows the empty prompt instead.
 pub fn is_empty(app: &App, thread_id: &str) -> bool {
-    app.state().thread_views.get(thread_id).is_some_and(|v| v.synchronized && rows::derive(&v.projection, app.now_ms).is_empty())
+    app.state().thread_views.get(thread_id).is_some_and(|v| v.synchronized && rows::derive(&v.projection, app.now_ms, rows::Visibility::of(app)).is_empty())
 }
 
 /// The list's follow state and the clearance its floating composer needs (composer, banners):
@@ -1008,7 +1008,8 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
     };
     let (follow, composer_h, banner_h) = pane(app, cx, thread_id);
     app.ui.chat.timeline.reduced_motion.set(cx.is_reduced_motion());
-    let (mut rows, meta) = rows::derive_with_meta(&view.projection, app.now_ms);
+    let visibility = rows::Visibility::of(app);
+    let (mut rows, meta) = rows::derive_with_meta(&view.projection, app.now_ms, visibility);
     // Sent messages show at once, until the server's copy takes their place.
     rows.extend(pending::shown(app, thread_id, &view.projection).into_iter().map(Row::User));
     let targets = rows::revert_targets(&view.projection, view.has_more_history);
@@ -1275,7 +1276,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                     body = body.child(history::work_skeleton(t));
                 }
                 if expanded {
-                    let attempts = nested.get_or_insert_with(|| rows::fold_attempts(&view.projection));
+                    let attempts = nested.get_or_insert_with(|| rows::fold_attempts(&view.projection, visibility));
                     for part in work::nest(&items, attempts) {
                         let plain = match part {
                             work::Part::Attempt(fold, members) => {
@@ -1309,7 +1310,10 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
                 let view = work::group_view(app, &id, &items, t);
                 (id, view)
             }
-            Row::Thinking { id } => (id, work::thinking_view(app, t)),
+            Row::Thinking { id } => {
+                let preview = (visibility == rows::Visibility::Zen).then(|| rows::live_answer_preview(&view.projection)).flatten();
+                (id, work::thinking_view(app, preview, t))
+            }
             Row::Attempt { id, items } => {
                 let view = work::attempt_view(app, &id, &items, t);
                 (id, view)

@@ -12,6 +12,120 @@ pub fn groupable(item: &Value) -> bool {
         && crate::panel::mcp_app::reference(item).is_none()
 }
 
+/// Client setting `toolCallVisibility`: which tool calls the timeline shows. Prompts,
+/// approvals, questions and errors always show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Visibility {
+    #[default]
+    ShowAll,
+    HideSuccessful,
+    HideAll,
+    /// Only prompts and each turn's final answer (plus what still needs the user).
+    Zen,
+}
+
+impl Visibility {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "hideSuccessful" => Self::HideSuccessful,
+            "hideAll" => Self::HideAll,
+            "zen" => Self::Zen,
+            _ => Self::ShowAll,
+        }
+    }
+
+    /// The setting as the open thread applies it: a find in progress reads Zen as Hide all, so
+    /// the replies it matches stay reachable (MessagesTimeline `findActive`).
+    pub fn of(app: &crate::App) -> Self {
+        let chosen = Self::parse(crate::settings::value(app, "toolCallVisibility").as_str().unwrap_or(""));
+        if chosen == Self::Zen && super::find::active(app) { Self::HideAll } else { chosen }
+    }
+}
+
+/// `workEntryHiddenByToolCallVisibility`: hide successful keeps failures and calls in flight.
+fn hidden_by(visibility: Visibility, item: &Value) -> bool {
+    let hideable = matches!(s(item, "type"), "command_execution" | "file_change" | "file_search" | "web_search" | "dynamic_tool") && groupable(item);
+    match visibility {
+        Visibility::ShowAll => false,
+        _ if !hideable => false,
+        Visibility::HideSuccessful => s(item, "status") == "completed" && !super::work::failed(item),
+        Visibility::HideAll | Visibility::Zen => true,
+    }
+}
+
+/// `deriveInFlightSteerAnswerIds`: a reply that answered a steer and was followed by another
+/// reply, which Zen keeps beside the turn's final answer.
+fn steer_answers<'a>(items: &[&'a Value]) -> HashSet<&'a str> {
+    let (mut ids, mut awaiting, mut candidate) = (HashSet::new(), false, None);
+    for &item in items {
+        let kind = s(item, "type");
+        if kind == "reasoning" {
+            continue;
+        }
+        let reply = kind == "assistant_message";
+        if let Some(id) = candidate.take().filter(|_| reply) {
+            ids.insert(id);
+        }
+        if kind == "user_message" {
+            awaiting = steers(item);
+        } else if reply && awaiting {
+            candidate = Some(s(item, "id"));
+            awaiting = false;
+        }
+    }
+    ids
+}
+
+/// Zen's filter (`timelineRowEntries` + `workShownAsFinalAnswerOnly`): prompts, settled final
+/// answers, what waits on the user, notices, compactions and unfinished errors.
+struct Zen<'p> {
+    pending: &'p HashMap<&'p str, &'p Value>,
+    terminal: &'p HashMap<&'p str, &'p str>,
+    retained: HashSet<&'p str>,
+    steer_answers: HashSet<&'p str>,
+}
+
+impl Zen<'_> {
+    fn shows(&self, item: &Value, key: &str, live: bool) -> bool {
+        let id = s(item, "id");
+        if self.pending.contains_key(s(item, "requestId")) {
+            return true;
+        }
+        match s(item, "type") {
+            "assistant_message" => {
+                s(item, "phase") == "final_answer"
+                    || self.retained.contains(id)
+                    || self.steer_answers.contains(id)
+                    || (!live && self.terminal.get(key) == Some(&id))
+            }
+            "user_message" | "notification" => true,
+            "subagent" => false,
+            "error" => s(item, "status") != "completed",
+            "user_input_request" => !item["questionAnswer"].is_null(),
+            _ => !(work_entry(item) || groupable(item)),
+        }
+    }
+}
+
+/// `liveAnswerPreview`: under Zen the thinking row reads the newest line the turn in flight
+/// has written, since its replies and reasoning stay hidden until the answer lands.
+pub fn live_answer_preview(p: &Value) -> Option<String> {
+    for item in ordered(p).into_iter().rev() {
+        match s(item, "type") {
+            "user_message" if !steers(item) => break,
+            "notification" => break,
+            "assistant_message" | "reasoning" => {
+                let line = super::work::thought_line(s(item, "text"));
+                if !line.is_empty() {
+                    return Some(line);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn item_active(item: &Value) -> bool {
     matches!(s(item, "status"), "pending" | "running" | "waiting")
 }
@@ -282,19 +396,19 @@ fn ordered(p: &Value) -> Vec<&Value> {
 
 /// Superseded attempts' items, by id, with their attempt's id: a finished turn's open fold
 /// nests each attempt's work under its own "Superseded attempt" (deriveSupersededAttemptFolds).
-pub fn fold_attempts(p: &Value) -> HashMap<String, String> {
+pub fn fold_attempts(p: &Value, visibility: Visibility) -> HashMap<String, String> {
     let mut items = ordered(p);
-    items.retain(|i| !hidden(i));
+    items.retain(|i| !hidden(i) && !hidden_by(visibility, i));
     superseded(p, &items).0.into_iter().map(|(item, attempt)| (item.to_owned(), attempt.to_owned())).collect()
 }
 
-pub fn derive(p: &Value, now: i64) -> Vec<Row<'_>> {
-    derive_with_meta(p, now).0
+pub fn derive(p: &Value, now: i64, visibility: Visibility) -> Vec<Row<'_>> {
+    derive_with_meta(p, now, visibility).0
 }
 
 /// The rows, and the replies that show their meta (showAssistantMeta): each turn's last reply
 /// once the turn has settled. Other replies, such as a stopped turn's earlier ones, show none.
-pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
+pub fn derive_with_meta(p: &Value, now: i64, visibility: Visibility) -> (Vec<Row<'_>>, HashSet<&str>) {
     let mut items = ordered(p);
     if items.is_empty() && !p["visibleTurnItems"].is_array() && !array(p, "messages").is_empty() {
         let messages = array(p, "messages");
@@ -347,6 +461,20 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
             meta.insert(s(item, "id"));
         }
     }
+    let zen = visibility == Visibility::Zen;
+    let mut kept: Vec<String> = Vec::new();
+    if visibility != Visibility::ShowAll {
+        let shown: Vec<bool> = if zen {
+            let filter = Zen { pending: &pending, terminal: &terminal, retained: superseded(p, &items).1, steer_answers: steer_answers(&items) };
+            items.iter().zip(&keys).map(|(item, key)| filter.shows(item, key, active(s(item, "runId")))).collect()
+        } else {
+            items.iter().map(|item| !hidden_by(visibility, item)).collect()
+        };
+        let mut keep = shown.iter();
+        items.retain(|_| *keep.next().unwrap_or(&true));
+        kept = keys.iter().zip(&shown).filter(|(_, shown)| **shown).map(|(key, _)| key.clone()).collect();
+    }
+    let keys = if visibility == Visibility::ShowAll { &keys } else { &kept };
     let (cut, replies) = superseded(p, &items);
     let compacting: HashSet<&str> = items
         .iter()
@@ -368,7 +496,7 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
     let mut latest: HashMap<&str, &Value> = HashMap::new();
     // Turns past their terminal reply: a page rendered after it stays in view (deriveTurnFolds).
     let mut replied: HashSet<&str> = HashSet::new();
-    for (item, key) in items.drain(..).zip(&keys) {
+    for (item, key) in items.drain(..).zip(keys) {
         let kind = s(item, "type");
         let run_id = s(item, "runId");
         let after_reply = replied.contains(key.as_str());
@@ -376,7 +504,8 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
             replied.insert(key.as_str());
         }
         let live = !run_id.is_empty() && active(run_id);
-        let unfolded = live || interrupted.contains(run_id);
+        // Zen has no folds: what it keeps is the answer itself (deriveTurnFolds is skipped).
+        let unfolded = live || zen || interrupted.contains(run_id);
         if live && kind != "user_message" {
             latest.insert(run_id, item);
         }
@@ -494,7 +623,8 @@ pub fn derive_with_meta(p: &Value, now: i64) -> (Vec<Row<'_>>, HashSet<&str>) {
     if pending.is_empty() {
         for run in array(p, "runs").iter().filter(|r| run_active(r)) {
             let id = s(run, "id");
-            if compacting.contains(id) || latest.get(id).is_some_and(|i| item_active(i) || i["streaming"] == true) {
+            // Zen hides the work and the reply in progress, so the run thinks until its answer lands.
+            if compacting.contains(id) || (!zen && latest.get(id).is_some_and(|i| item_active(i) || i["streaming"] == true)) {
                 continue;
             }
             rows.push(Row::Thinking { id: format!("thinking:{id}") });
@@ -849,7 +979,7 @@ mod tests {
             {"id":"tool","type":"command_execution","runId":"r","ordinal":2},
             {"id":"commentary","type":"assistant_message","runId":"r","ordinal":3},
             {"id":"final","type":"assistant_message","runId":"r","ordinal":4}]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p, 0, Visibility::ShowAll);
         assert_eq!(rows.len(), 3);
         assert!(
             matches!(&rows[1],Row::Work { label,items,.. } if label == "Worked for 22s" && items.len()==2)
@@ -857,7 +987,7 @@ mod tests {
         assert!(matches!(&rows[2],Row::Assistant(v) if s(v,"id")=="final"));
         let mut stopped = p.clone();
         stopped["runs"][0]["status"] = json!("interrupted");
-        assert!(matches!(&derive(&stopped, 0)[1], Row::Work { label, .. } if label == "You stopped after 22s"));
+        assert!(matches!(&derive(&stopped, 0, Visibility::ShowAll)[1], Row::Work { label, .. } if label == "You stopped after 22s"));
     }
     #[test]
     fn a_page_rendered_after_the_final_reply_stays_out_of_the_fold() {
@@ -870,7 +1000,7 @@ mod tests {
             render("early", 2),
             {"id":"final","type":"assistant_message","runId":"r","ordinal":3},
             render("late", 4)]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p, 0, Visibility::ShowAll);
         assert!(matches!(&rows[1], Row::Work { items, .. } if items.len() == 1 && s(items[0], "id") == "early"));
         assert!(matches!(&rows[2], Row::Assistant(v) if s(v, "id") == "final"));
         assert!(matches!(rows.last(), Some(Row::Item(v)) if s(v, "id") == "late"));
@@ -883,7 +1013,7 @@ mod tests {
             {"id":"a","type":"approval_request","requestId":"q","ordinal":2},
             {"id":"e","type":"error","ordinal":3},{"id":"compact","type":"compaction","ordinal":4},
             {"id":"f","type":"fork","title":"Forked from conversation","ordinal":5}]});
-        let rows = derive(&p, 0);
+        let rows = derive(&p, 0, Visibility::ShowAll);
         assert!(matches!(
             rows.as_slice(),
             [
@@ -899,13 +1029,14 @@ mod tests {
     fn visible_projection_is_authoritative_and_position_orders_it() {
         let p = json!({"visibleTurnItems":[{"position":2,"item":{"id":"a","type":"assistant_message"}},{"position":0,"item":{"id":"u","type":"user_message"}}],"turnItems":[{"type":"error"}]});
         assert!(matches!(
-            derive(&p, 0).as_slice(),
+            derive(&p, 0, Visibility::ShowAll).as_slice(),
             [Row::User(_), Row::Assistant(_)]
         ));
         assert!(
             derive(
                 &json!({"visibleTurnItems":[],"messages":[{"role":"user"}]}),
-                0
+                0,
+                Visibility::ShowAll
             )
             .is_empty()
         );
@@ -913,17 +1044,17 @@ mod tests {
     #[test]
     fn empty_checkpoint_does_not_create_an_extra_fold_and_starting_runs_show_activity() {
         let p = json!({"turnItems":[{"type":"assistant_message","id":"a","ordinal":1},{"type":"checkpoint","id":"c","files":[],"ordinal":2}]});
-        assert!(matches!(derive(&p, 0).as_slice(), [Row::Assistant(_)]));
+        assert!(matches!(derive(&p, 0, Visibility::ShowAll).as_slice(), [Row::Assistant(_)]));
         let p =
             json!({"runs":[{"id":"r","status":"starting","requestedAt":"1970-01-01T00:00:00Z"}]});
-        assert!(matches!(derive(&p, 2000).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }]
+        assert!(matches!(derive(&p, 2000, Visibility::ShowAll).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }]
             if label == "Working for 2s"));
         let p = json!({"runs":[{"id":"r","status":"starting"}]});
-        assert!(matches!(derive(&p, 2000).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }] if label == "Working..."));
+        assert!(matches!(derive(&p, 2000, Visibility::ShowAll).as_slice(), [Row::Working { label, .. }, Row::Thinking { .. }] if label == "Working..."));
         // A compacting turn says so instead of thinking.
         let p = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],
             "turnItems":[{"id":"c","type":"compaction","runId":"r","status":"running","ordinal":1}]});
-        assert!(matches!(derive(&p, 3000).as_slice(), [Row::Item(_), Row::Working { label, compacting: true, .. }] if label == "Compacting for 3s"));
+        assert!(matches!(derive(&p, 3000, Visibility::ShowAll).as_slice(), [Row::Item(_), Row::Working { label, compacting: true, .. }] if label == "Compacting for 3s"));
     }
     #[test]
     fn a_live_turn_has_one_working_row_after_its_prompt_and_folds_once_it_ends() {
@@ -935,7 +1066,7 @@ mod tests {
             {"id":"t2","type":"file_change","runId":"r","ordinal":4},
             {"id":"a2","type":"assistant_message","runId":"r","ordinal":5}]);
         let live = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],"turnItems":items});
-        let rows = derive(&live, 5000);
+        let rows = derive(&live, 5000, Visibility::ShowAll);
         let ids: Vec<_> = rows
             .iter()
             .map(|r| match r {
@@ -947,14 +1078,14 @@ mod tests {
             .collect();
         assert_eq!(ids, ["fc", "u", "Working for 5s", "t1", "a1", "t2", "a2", "Thinking"]);
         let done = json!({"runs":[{"id":"r","status":"completed","startedAt":"1970-01-01T00:00:00Z","completedAt":"1970-01-01T00:00:09Z"}],"turnItems":items});
-        let rows = derive(&done, 60000);
+        let rows = derive(&done, 60000, Visibility::ShowAll);
         assert!(matches!(rows.as_slice(), [Row::Item(_), Row::User(_), Row::Work { id, label, items }, Row::Assistant(a)]
             if id == "work:r" && label == "Worked for 9s" && items.len() == 3 && s(a, "id") == "a2"));
         let stopped = json!({"runs":[{"id":"r","status":"interrupted"}],"turnItems":[
             {"id":"u","type":"user_message","runId":"r","ordinal":1},
             {"id":"t1","type":"command_execution","runId":"r","ordinal":2},
             {"id":"x","type":"run_interrupt_request","runId":"r","ordinal":3}]});
-        assert!(matches!(derive(&stopped, 0).as_slice(), [Row::User(_), Row::Item(_)]));
+        assert!(matches!(derive(&stopped, 0, Visibility::ShowAll).as_slice(), [Row::User(_), Row::Item(_)]));
     }
     #[test]
     fn live_tool_runs_group_and_thinking_shows_only_while_idle() {
@@ -966,15 +1097,15 @@ mod tests {
             {"id":"n","type":"error","runId":"r","ordinal":5},
             {"id":"t4","type":"command_execution","runId":"r","status":"running","ordinal":6}]);
         let p = json!({"runs":[{"id":"r","status":"running","startedAt":"1970-01-01T00:00:00Z"}],"turnItems":items});
-        assert!(matches!(derive(&p, 9500).as_slice(), [Row::User(_), Row::Working { .. }, Row::Tools { id, items }, Row::Item(e), Row::Item(t)]
+        assert!(matches!(derive(&p, 9500, Visibility::ShowAll).as_slice(), [Row::User(_), Row::Working { .. }, Row::Tools { id, items }, Row::Item(e), Row::Item(t)]
             if id == "tools:t1" && items.len() == 3 && s(e, "id") == "n" && s(t, "id") == "t4"));
         let mut idle = p.clone();
         idle["turnItems"][5]["status"] = json!("completed");
         idle["turnItems"][5]["completedAt"] = json!("1970-01-01T00:00:06Z");
-        assert!(matches!(derive(&idle, 9500).last(), Some(Row::Thinking { .. })));
+        assert!(matches!(derive(&idle, 9500, Visibility::ShowAll).last(), Some(Row::Thinking { .. })));
         let mut asked = idle.clone();
         asked["runtimeRequests"] = json!([{"id":"q","status":"pending"}]);
-        assert!(!derive(&asked, 9500).iter().any(|r| matches!(r, Row::Thinking { .. })));
+        assert!(!derive(&asked, 9500, Visibility::ShowAll).iter().any(|r| matches!(r, Row::Thinking { .. })));
     }
 
     #[test]
@@ -1029,7 +1160,7 @@ mod tests {
             {"id":"other","type":"command_execution","input":"ls","status":"pending","nativeItemRef":native("v"),"ordinal":3},
             {"id":"a","type":"approval_request","requestId":"q","nativeItemRef":native("w"),"status":"waiting","ordinal":4},
             {"id":"later","type":"user_message","inputIntent":"queued_turn","status":"pending","ordinal":5}]});
-        let ids: Vec<_> = derive(&p, 0)
+        let ids: Vec<_> = derive(&p, 0, Visibility::ShowAll)
             .iter()
             .map(|r| match r {
                 Row::Request { item: Some(i), .. } => s(i, "id").to_owned(),
@@ -1080,7 +1211,7 @@ mod tests {
             {"id":"t2","type":"command_execution","runId":"r","completedAt":at(20),"ordinal":5},
             {"id":"t3","type":"reasoning","runId":"r","completedAt":at(25),"ordinal":6},
             {"id":"a","type":"assistant_message","runId":"r","ordinal":7}]});
-        let shape: Vec<String> = derive(&p, 0)
+        let shape: Vec<String> = derive(&p, 0, Visibility::ShowAll)
             .iter()
             .map(|r| match r {
                 Row::User(v) | Row::Assistant(v) => s(v, "id").to_owned(),
@@ -1107,7 +1238,7 @@ mod tests {
                 {"id":"s","type":"user_message","runId":"r","inputIntent":"steer","nodeId":"n2","ordinal":4},
                 {"id":"t2","type":"command_execution","runId":"r","nodeId":"n2","status":"running","ordinal":5}]});
         let shape = |p: &Value| -> Vec<String> {
-            derive(p, 0)
+            derive(p, 0, Visibility::ShowAll)
                 .iter()
                 .map(|r| match r {
                     Row::User(v) | Row::Assistant(v) | Row::Item(v) => s(v, "id").to_owned(),
@@ -1121,11 +1252,11 @@ mod tests {
         let mut finished = p.clone();
         finished["turnItems"][2]["completedAt"] = json!("1970-01-01T00:00:05Z");
         assert_eq!(shape(&finished), ["u", "working", "t1", "m1", "s", "t2"]);
-        assert!(fold_attempts(&finished).is_empty());
+        assert!(fold_attempts(&finished, Visibility::ShowAll).is_empty());
         // Once the turn ends, its fold nests the attempt's work.
         let mut done = p.clone();
         done["runs"][0]["status"] = json!("completed");
-        let nested = fold_attempts(&done);
+        let nested = fold_attempts(&done, Visibility::ShowAll);
         assert_eq!(nested.get("t1").map(String::as_str), Some("a1"));
         assert_eq!(nested.get("m1").map(String::as_str), Some("a1"));
         assert!(!nested.contains_key("u") && !nested.contains_key("t2"));
@@ -1141,7 +1272,7 @@ mod tests {
             {"id":"n","type":"notification","runId":"r","ordinal":5},
             {"id":"x","type":"run_interrupt_result","runId":"r","ordinal":6}]);
         let shape = |p: &Value| -> Vec<String> {
-            derive(p, 0)
+            derive(p, 0, Visibility::ShowAll)
                 .iter()
                 .map(|r| match r {
                     Row::User(v) | Row::Assistant(v) | Row::Item(v) => s(v, "id").to_owned(),
@@ -1158,8 +1289,8 @@ mod tests {
         assert_eq!(shape(&quiet), ["u", "a", "n", "x"]);
         let mut live = stopped.clone();
         live["runs"][0]["status"] = json!("running");
-        assert!(!derive(&live, 0).iter().any(|r| matches!(r, Row::Meta { .. })));
-        assert!(derive_with_meta(&live, 0).1.is_empty());
+        assert!(!derive(&live, 0, Visibility::ShowAll).iter().any(|r| matches!(r, Row::Meta { .. })));
+        assert!(derive_with_meta(&live, 0, Visibility::ShowAll).1.is_empty());
     }
 
     #[test]
@@ -1168,7 +1299,7 @@ mod tests {
         let page = json!({"id":"page","type":"dynamic_tool","runId":"r","status":"completed","toolName":"mcp__t3-code__html_render","ordinal":2,
             "output":{"structuredContent":{"htmlRender":{"attachmentId":"a","title":"Page","height":200}}}});
         let p = json!({"runs":[{"id":"r","status":"running"}],"turnItems":[tool("t1", 1), page, tool("t2", 3)]});
-        assert!(matches!(derive(&p, 0).as_slice(),
+        assert!(matches!(derive(&p, 0, Visibility::ShowAll).as_slice(),
             [Row::Working { .. }, Row::Item(_), Row::Item(page), Row::Item(_), Row::Thinking { .. }] if s(page, "id") == "page"));
     }
 
@@ -1179,18 +1310,18 @@ mod tests {
             {"id":"u","type":"user_message","runId":"r","ordinal":1}, reply("a", 2),
             {"id":"t","type":"command_execution","runId":"r","ordinal":3}, reply("b", 4),
             {"id":"x","type":"run_interrupt_result","runId":"r","ordinal":5}]});
-        let (rows, meta) = derive_with_meta(&stopped, 0);
+        let (rows, meta) = derive_with_meta(&stopped, 0, Visibility::ShowAll);
         assert_eq!(rows.iter().filter(|r| matches!(r, Row::Assistant(_))).count(), 2);
         assert_eq!(meta, HashSet::from(["b"]));
         let legacy = json!({"messages":[{"id":"q","role":"user"},{"id":"m1","role":"assistant"},{"id":"m2","role":"assistant"},{"id":"q2","role":"user"}]});
-        assert_eq!(derive_with_meta(&legacy, 0).1, HashSet::from(["m2"]));
+        assert_eq!(derive_with_meta(&legacy, 0, Visibility::ShowAll).1, HashSet::from(["m2"]));
     }
 
     #[test]
     fn adjacent_subagents_of_one_provider_turn_group() {
         let agent = |id: &str, turn: &str| json!({"id":id,"type":"subagent","runId":"r","providerTurnId":turn,"status":"completed"});
         let p = json!({"turnItems":[agent("x","p1"), agent("y","p1"), agent("z","p1"), agent("w","p2")]});
-        assert!(matches!(derive(&p, 0).as_slice(), [Row::Subagents { id, items }, Row::Item(w)]
+        assert!(matches!(derive(&p, 0, Visibility::ShowAll).as_slice(), [Row::Subagents { id, items }, Row::Item(w)]
             if id == "x" && items.len() == 3 && s(w, "id") == "w"));
     }
 
@@ -1205,5 +1336,62 @@ mod tests {
         assert_eq!(label(&json!({"type":"dynamic_tool","toolName":"Skill","input":{"skill":"review"}})), "Skill: review");
         assert_eq!(label(&json!({"type":"dynamic_tool","toolName":"js","title":"js","input":{}})), "Run JavaScript");
         assert_eq!(label(&json!({"type":"dynamic_tool","toolName":"web_fetch","title":"fetch page completed"})), "Fetch page");
+    }
+
+    #[test]
+    fn tool_call_visibility_hides_calls_but_keeps_failures_prompts_and_answers() {
+        let p = json!({
+            "runs":[{"id":"r","status":"completed","ordinal":1}],
+            "turnItems":[
+                {"id":"u","type":"user_message","runId":"r","ordinal":1},
+                {"id":"ok","type":"command_execution","runId":"r","status":"completed","exitCode":0,"ordinal":2},
+                {"id":"bad","type":"command_execution","runId":"r","status":"completed","exitCode":1,"ordinal":3},
+                {"id":"think","type":"reasoning","runId":"r","status":"completed","ordinal":4},
+                {"id":"mid","type":"assistant_message","runId":"r","ordinal":5},
+                {"id":"err","type":"error","runId":"r","status":"failed","ordinal":6},
+                {"id":"a","type":"assistant_message","runId":"r","ordinal":7}
+            ]
+        });
+        let folded = |v: Visibility| -> Vec<String> {
+            derive(&p, 0, v)
+                .iter()
+                .flat_map(|r| match r {
+                    Row::Work { items, .. } => items.iter().map(|i| s(i, "id").to_owned()).collect(),
+                    Row::User(i) | Row::Assistant(i) | Row::Item(i) => vec![s(i, "id").to_owned()],
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        assert_eq!(folded(Visibility::ShowAll), ["u", "ok", "bad", "think", "mid", "err", "a"]);
+        assert_eq!(folded(Visibility::HideSuccessful), ["u", "bad", "think", "mid", "err", "a"]);
+        assert_eq!(folded(Visibility::HideAll), ["u", "think", "mid", "err", "a"]);
+        assert_eq!(folded(Visibility::Zen), ["u", "err", "a"]);
+        assert!(derive(&p, 0, Visibility::Zen).iter().all(|r| !matches!(r, Row::Work { .. })), "zen has no folds");
+        assert_eq!(Visibility::parse("zen"), Visibility::Zen);
+        assert_eq!(Visibility::parse("nonsense"), Visibility::ShowAll);
+    }
+
+    #[test]
+    fn zen_holds_the_live_reply_back_and_keeps_thinking_until_it_lands() {
+        let p = json!({
+            "runs":[{"id":"r","status":"running","ordinal":1}],
+            "turnItems":[
+                {"id":"u","type":"user_message","runId":"r","ordinal":1},
+                {"id":"c","type":"command_execution","runId":"r","status":"running","ordinal":2},
+                {"id":"a","type":"assistant_message","runId":"r","streaming":true,"ordinal":3}
+            ]
+        });
+        let rows = derive(&p, 0, Visibility::Zen);
+        assert!(matches!(rows.as_slice(), [Row::User(_), Row::Working { .. }, Row::Thinking { .. }]), "{rows:?}");
+    }
+
+    #[test]
+    fn zen_keeps_a_steer_answer_followed_by_more_replies() {
+        let u = json!({"id":"u","type":"user_message","runId":"r"});
+        let st = json!({"id":"st","type":"user_message","runId":"r","inputIntent":"steer"});
+        let a1 = json!({"id":"a1","type":"assistant_message","runId":"r"});
+        let a2 = json!({"id":"a2","type":"assistant_message","runId":"r"});
+        assert_eq!(steer_answers(&[&u, &st, &a1, &a2]), HashSet::from(["a1"]));
+        assert!(steer_answers(&[&u, &st, &a1]).is_empty());
     }
 }

@@ -615,16 +615,23 @@ pub fn working_view(app: &App, label: String, compacting: bool, background: Opti
 }
 
 /// The running turn's "Thinking" row while nothing else shows activity.
-pub fn thinking_view(app: &App, t: &T) -> El {
+/// Zen names it after the newest line the turn has written (`liveAnswerPreview`).
+pub fn thinking_view(app: &App, preview: Option<String>, t: &T) -> El {
+    // Web truncates the line to the row; the shimmer measures whole labels, so cap it here.
+    let label = match preview {
+        Some(line) if line.chars().count() > 120 => format!("{}…", line.chars().take(119).collect::<String>()),
+        Some(line) => line,
+        None => "Thinking".into(),
+    };
     row()
         .w_full()
         .gap(8.0)
         .py(4.0)
         .px(4.0)
         .center_y()
-        .label("Thinking")
+        .label(label.clone())
         .child(icon(&icons::BRAIN, 16.0).color(t.c.muted_foreground))
-        .child(shimmer(app, "Thinking".into(), t.c.muted_foreground, theme::TEXT_SM, t))
+        .child(shimmer(app, label, t.c.muted_foreground, theme::TEXT_SM, t).min_w(0.0))
 }
 
 /// UserMessageIntentMarker's tooltip for a message that steered a running turn.

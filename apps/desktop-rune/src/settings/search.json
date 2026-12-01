@@ -456,6 +456,14 @@
   ]
  },
  {
+  "id": "tool-call-visibility",
+  "title": "Tool calls in chat",
+  "to": "chat",
+  "terms": [
+   "hide tool calls commands edits searches work log activity quiet chat zen final answers only"
+  ]
+ },
+ {
   "id": "provider-update-checks",
   "title": "Provider update checks",
   "to": "maintenance",

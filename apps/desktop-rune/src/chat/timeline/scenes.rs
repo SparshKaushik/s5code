@@ -16,6 +16,11 @@ fn thread(app: &mut App, title: &str) {
 fn showcase(app: &mut App) {
     thread(app, "Replay showcase");
 }
+/// The showcase under a `toolCallVisibility` other than Show all.
+fn showcase_visibility(app: &mut App, visibility: &str) {
+    showcase(app);
+    app.client_settings.values.insert("toolCallVisibility".into(), serde_json::json!(visibility));
+}
 fn todo(app: &mut App) {
     thread(app, "Todo list replay");
 }
@@ -39,7 +44,7 @@ fn expanded(app: &mut App) {
             .thread_views
             .get(id)
             .map(|v| {
-                rows::derive(&v.projection, app.now_ms)
+                rows::derive(&v.projection, app.now_ms, rows::Visibility::of(app))
                     .iter()
                     .filter_map(|r| {
                         if let Row::Work { id, .. } = r {
@@ -194,6 +199,8 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("timeline-system-notification", system_notification),
     ("timeline-working", working),
     ("timeline-showcase", showcase),
+    ("timeline-showcase-hide-all", |app| showcase_visibility(app, "hideAll")),
+    ("timeline-showcase-zen", |app| showcase_visibility(app, "zen")),
     ("timeline-todo", todo),
     ("timeline-approval", approval),
     ("timeline-opencode-idempotency", idempotency),
@@ -1148,7 +1155,7 @@ fn deferred_work(app: &mut App) -> Option<String> {
     showcase(app);
     let Route::Thread(thread) = app.route.clone() else { return None };
     let (fold, anchor) = app.state().thread_views.get(&thread).and_then(|v| {
-        rows::derive(&v.projection, app.now_ms).into_iter().find_map(|r| match r {
+        rows::derive(&v.projection, app.now_ms, rows::Visibility::of(app)).into_iter().find_map(|r| match r {
             Row::Work { id, items, .. } => items.first().map(|i| (id, crate::data::s(i, "id").to_owned())),
             _ => None,
         })
@@ -1232,7 +1239,7 @@ fn lifecycle_rows(app: &mut App) {
         .state()
         .thread_views
         .get(&id)
-        .map(|v| rows::derive(&v.projection, app.now_ms).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
+        .map(|v| rows::derive(&v.projection, app.now_ms, rows::Visibility::of(app)).iter().filter_map(|r| if let Row::Work { id, .. } = r { Some(id.clone()) } else { None }).collect::<Vec<_>>())
         .unwrap_or_default();
     app.ui.chat.timeline.expanded.extend(folds);
 }

@@ -56,6 +56,7 @@ fn poll_pages(app: &mut App, tx: &mut rune::Tx) -> bool {
         return false;
     }
     let now = app.now_ms;
+    let visibility = super::rows::Visibility::of(app);
     let Some(net) = app.src.net() else { return false };
     let state = &mut app.ui.chat.timeline.history;
     let mut changed = false;
@@ -66,7 +67,7 @@ fn poll_pages(app: &mut App, tx: &mut rune::Tx) -> bool {
             Ok(page) => {
                 // Rows already shown hold their place on screen as the page lands above them.
                 // Any mounted one anchors the rest; the reader is near the top, by the control.
-                let held = net.state().thread_views.get(thread.as_str()).map(|v| super::row_keys(&super::rows::derive(&v.projection, now))).unwrap_or_default();
+                let held = net.state().thread_views.get(thread.as_str()).map(|v| super::row_keys(&super::rows::derive(&v.projection, now, visibility))).unwrap_or_default();
                 net.state_mut().merge_history(thread, cursor, &page);
                 for key in held.into_iter().take(ANCHORS) {
                     tx.keep_on_screen(key);
