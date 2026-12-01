@@ -593,6 +593,11 @@ pub fn net_for<'a>(s: &'a mut App, id: &str) -> Option<&'a mut s5_net::Net> {
     s.ui.env.parked.iter_mut().find(|(k, _)| *k == key).and_then(|(_, src)| src.net())
 }
 
+/// Changes whenever `merge` rewrote the active rows from the parked environments.
+pub fn merge_stamp(s: &App) -> (usize, u64) {
+    (s.ui.env.foreign, s.ui.env.merged.values().fold(0, |sum, revision| sum.wrapping_add(*revision)))
+}
+
 fn state_mut(src: &mut Source) -> &mut s5_net::State {
     match src {
         Source::Live(net) => net.state_mut(),

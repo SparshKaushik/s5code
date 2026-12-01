@@ -57,25 +57,49 @@ pub fn draft_project(s: &App) -> Option<&Value> {
     default_project(s)
 }
 
+thread_local! {
+    /// The last answer by the rows it read: the composer, the details pane and their polls ask
+    /// several times a frame, and a scan over every thread is the app's costliest call.
+    static DEFAULT: std::cell::RefCell<Option<(Stamp, Option<String>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `default_project` read: the live rows by address and revision, and the rows `env::merge`
+/// copied in from other environments, which don't bump the revision.
+type Stamp = (usize, u64, usize, usize, (usize, u64));
+
 /// The project a bare new-thread draft opens in: the most recently active one.
 pub fn default_project(s: &App) -> Option<&Value> {
     let st = s.state();
-    // sortScopedProjectsForSidebar by "updated_at": a project with threads ranks by its latest
-    // user message, else by its own timestamps; ties go by title.
+    // Fixture rows change in place without a revision, so only live rows are remembered.
+    let stamp = matches!(s.src, data::Source::Live(_)).then(|| (std::ptr::from_ref(st) as usize, st.shell_revision, st.projects.len(), st.threads.len(), crate::env::merge_stamp(s)));
+    if let Some(stamp) = stamp
+        && let Some(id) = DEFAULT.with_borrow(|d| d.as_ref().filter(|(at, _)| *at == stamp).map(|(_, id)| id.clone()))
+    {
+        return id.and_then(|id| st.projects.iter().find(|p| data::s(p, "id") == id));
+    }
+    let found = most_active(st);
+    if let Some(stamp) = stamp {
+        DEFAULT.set(Some((stamp, found.map(|p| data::s(p, "id").to_owned()))));
+    }
+    found
+}
+
+/// sortScopedProjectsForSidebar by "updated_at": a project with threads ranks by its latest user
+/// message, else by its own timestamps; ties go by title.
+fn most_active(st: &s5_net::State) -> Option<&Value> {
     let thread_ts = |t: &Value| data::ts(t, "latestUserMessageAt").or_else(|| data::ts(t, "updatedAt")).or_else(|| data::ts(t, "createdAt")).unwrap_or(i64::MIN);
-    let activity = |p: &Value| {
-        let id = data::s(p, "id");
-        let mut threads = st.threads.iter().filter(|t| data::s(t, "projectId") == id && t["archivedAt"].is_null()).peekable();
-        if threads.peek().is_some() {
-            threads.map(thread_ts).max().unwrap_or(i64::MIN)
-        } else {
-            data::ts(p, "updatedAt").or_else(|| data::ts(p, "createdAt")).unwrap_or(i64::MIN)
-        }
-    };
+    let mut latest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    for t in st.threads.iter().filter(|t| t["archivedAt"].is_null()) {
+        let at = latest.entry(data::s(t, "projectId")).or_insert(i64::MIN);
+        *at = (*at).max(thread_ts(t));
+    }
+    let activity = |p: &Value| latest.get(data::s(p, "id")).copied().unwrap_or_else(|| data::ts(p, "updatedAt").or_else(|| data::ts(p, "createdAt")).unwrap_or(i64::MIN));
     st.projects
         .iter()
         .filter(|p| p["archivedAt"].is_null())
-        .max_by(|a, b| activity(a).cmp(&activity(b)).then_with(|| data::s(b, "title").cmp(data::s(a, "title"))))
+        .map(|p| (activity(p), p))
+        .max_by(|(a, pa), (b, pb)| a.cmp(b).then_with(|| data::s(pb, "title").cmp(data::s(pa, "title"))))
+        .map(|(_, p)| p)
 }
 
 /// What the draft hero asks (DraftHeroHeadline).
@@ -281,6 +305,29 @@ mod tests {
         let key = crate::chat::composer::draft_key(&s, &s.route);
         s.ui.chat.composer.drafts.get_mut(&key).unwrap().edit.clear();
         assert!(!triage_draft(&s), "a cleared draft asks what to work on");
+    }
+
+    #[test]
+    fn a_bare_draft_opens_in_the_project_with_the_latest_user_message() {
+        use serde_json::json;
+        let mut st = crate::data::empty_state();
+        st.projects = vec![
+            json!({"id": "a", "title": "alpha", "updatedAt": "2026-01-05T00:00:00Z"}),
+            json!({"id": "b", "title": "beta", "updatedAt": "2026-01-01T00:00:00Z"}),
+            json!({"id": "c", "title": "gamma", "updatedAt": "2026-01-09T00:00:00Z", "archivedAt": "2026-01-10T00:00:00Z"}),
+        ];
+        st.threads = vec![
+            json!({"id": "t1", "projectId": "a", "latestUserMessageAt": "2026-01-02T00:00:00Z"}),
+            json!({"id": "t2", "projectId": "b", "latestUserMessageAt": "2026-01-03T00:00:00Z"}),
+            json!({"id": "t3", "projectId": "a", "latestUserMessageAt": "2026-01-08T00:00:00Z", "archivedAt": "2026-01-08T00:00:00Z"}),
+        ];
+        let id = |st: &s5_net::State| super::most_active(st).map(|p| crate::data::s(p, "id").to_owned());
+        assert_eq!(id(&st).as_deref(), Some("b"), "a project's threads, not its own timestamps, rank it; archived threads don't count");
+        st.threads.retain(|t| t["projectId"] != "a");
+        assert_eq!(id(&st).as_deref(), Some("a"), "without threads its own updatedAt ranks it");
+        st.projects[1]["updatedAt"] = json!("2026-01-05T00:00:00Z");
+        st.threads.clear();
+        assert_eq!(id(&st).as_deref(), Some("a"), "ties go to the title that sorts first");
     }
 
     #[test]
