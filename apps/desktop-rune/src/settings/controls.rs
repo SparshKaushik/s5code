@@ -297,6 +297,10 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             return Some(text.to_owned());
         }
         let text = match (key, value(s, key).as_str()) {
+            ("agentFeedback.mode", Some("on-request")) => {
+                "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve."
+            }
+            ("agentFeedback.mode", Some("auto")) => "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed.",
             ("responseStreamingMode", Some("turn")) => "Text appears once the agent finishes its turn.",
             ("responseStreamingMode", _) => "Each paragraph or code block appears as soon as it is complete.",
             ("sourceControlWritingStyle.mode", Some("conventional_commits")) => {
@@ -351,6 +355,9 @@ pub fn setting_row(s: &App, cx: &rune::Cx<App>, t: &T, spec: &Value) -> El {
             | "guestSharingEnabled"
             | "linkedEnvironmentsEnabled"
             | "simlockDeviceHostsEnabled"
+            | "promptSuggestionsEnabled"
+            | "fastWorktreeCheckout"
+            | "agentFeedback.mode"
             | "planModeEnabled"
             | "contextWindowMeterEnabled"
     );

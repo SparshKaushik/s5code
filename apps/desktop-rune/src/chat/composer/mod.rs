@@ -18,6 +18,7 @@ mod prepare;
 pub mod provider_icons;
 mod search;
 mod stash;
+pub(crate) mod suggestion;
 pub(crate) mod system_banners;
 pub(crate) mod usage_limits;
 
@@ -100,6 +101,7 @@ impl Default for Draft {
 #[derive(Default)]
 pub struct Ui {
     pub drafts: HashMap<String, Draft>,
+    pub suggestion: suggestion::State,
     mention_drop_rect: Option<(String, [f32; 4])>,
     /// Highlighted row in the open @ or / menu.
     pub menu_active: usize,
@@ -1984,7 +1986,7 @@ pub fn poll(s: &mut App) -> bool {
     if s.src.net().is_none() {
         return local;
     }
-    let mut changed = local | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s) | watch_queued_edit(s) | poll_answer_uploads(s);
+    let mut changed = local | suggestion::poll(s) | persist(s) | stash::persist(s) | usage_limits::poll(s) | imports::poll(s) | watch_queued_edit(s) | poll_answer_uploads(s);
     let Some(net) = s.src.net() else { return false };
     let composer = &mut s.ui.chat.composer;
     let mut queued_results = Vec::new();
@@ -2317,8 +2319,19 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    let thread = ctx(s).thread.map(|t| data::s(t, "id").to_owned());
     let plain = !e.mods.shift && !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.logo;
+    // Escape dismisses the suggestion so Tab moves focus again; Tab takes it (composerCommandKey).
+    if !answering && bound.is_none() && suggestion::shown(s).is_some() {
+        match e.key {
+            Key::Escape => {
+                suggestion::dismiss(s);
+                return true;
+            }
+            Key::Tab if plain && !tx.key_repeat() => return suggestion::accept(s),
+            _ => {}
+        }
+    }
+    let thread = ctx(s).thread.map(|t| data::s(t, "id").to_owned());
     if tx.key_repeat() && bound.is_some() {
         return true;
     }
@@ -2483,6 +2496,11 @@ fn chords(s: &mut App, e: &KeyEvent) -> bool {
     stash::on_key(s, e)
 }
 
+/// The prompt shows `PLACEHOLDER`, so a prompt suggestion may stand in for it.
+fn placeholder_is_default(s: &App) -> bool {
+    question_editor(s).is_none() && placeholder(s) == PLACEHOLDER
+}
+
 /// While an approval waits, the prompt says a message declines it (ChatComposer).
 fn placeholder(s: &App) -> &'static str {
     let pending = approvals(s);
@@ -2514,6 +2532,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
     let empty = Draft::default();
     let d = draft(s).unwrap_or(&empty);
     let at = drawing(s);
+    let suggested = suggestion::shown(s);
     // A pending question takes the editor for its own answer (ChatComposer's pending input).
     let field = if let Some(q) = question_editor(s).filter(|q| q.choice_only) {
         // The web disables the field; with nothing to type into, digits pick the options.
@@ -2537,7 +2556,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
             .key("composer-editor")
             .w_full()
             .color(t.c.foreground)
-            .placeholder(placeholder(s), t.c.placeholder)
+            .placeholder(suggested.clone().unwrap_or_else(|| placeholder(s).to_owned()), t.c.placeholder)
             .pill_style({
                 let (contexts, notes) = (d.contexts.clone(), thread_notes(s, &d.contexts));
                 move |id| chips::pill_style(id, &contexts, &notes)
@@ -2565,7 +2584,24 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
             }))
     };
     let code = code_block::header(s, t, d).filter(|_| rich_text(s) && question_editor(s).is_none() && !project_required(s));
-    let mut editor = col().w_full().px(16.0).pt(if code.is_some() { 4.0 } else { 16.0 }).child(auto_grow(field, 2, 8));
+    let mut editor = col().w_full().px(16.0).pt(if code.is_some() { 4.0 } else { 16.0 }).child(match &suggested {
+        // The hint takes the suggestion with a click, as Tab does.
+        Some(_) => row()
+            .w_full()
+            .gap(8.0)
+            .child(auto_grow(field, 2, 8).grow(1.0).min_w(0.0))
+            .child(
+                crate::kit::kbd("\u{21e5} Tab", t)
+                    .key(keyed(s, "composer-suggestion-hint"))
+                    .role("button")
+                    .label("Use suggested prompt")
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut App| {
+                        suggestion::accept(s);
+                    }),
+            ),
+        None => auto_grow(field, 2, 8),
+    });
     if let Some(message) = length_error(s) {
         editor = editor.child(text(message).font(theme::TEXT_XS).color(t.c.destructive).wrap().w_full().pt(8.0).role("alert"));
     }

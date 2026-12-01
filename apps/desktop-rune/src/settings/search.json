@@ -318,6 +318,22 @@
   ]
  },
  {
+  "id": "worktree-fast-checkout",
+  "title": "Fast worktree checkout",
+  "to": "labs",
+  "terms": [
+   "beta fast worktree checkout clone apfs copy-on-write cache macos speed"
+  ]
+ },
+ {
+  "id": "agent-feedback",
+  "title": "Agent feedback",
+  "to": "labs",
+  "terms": [
+   "report bug problem t3 team send feedback agents tools automatic when i ask"
+  ]
+ },
+ {
   "id": "auto-settle-inactive-threads",
   "title": "Auto-settle inactive threads",
   "to": "threads",
@@ -1050,6 +1066,14 @@
   "to": "connections",
   "terms": [
    "link peer another machine vps agents work there handoff pairing code"
+  ]
+ },
+ {
+  "id": "prompt-suggestions-beta",
+  "title": "Suggest next prompt",
+  "to": "labs",
+  "terms": [
+   "beta tab autocomplete predict next message claude codex ghost text"
   ]
  },
  {

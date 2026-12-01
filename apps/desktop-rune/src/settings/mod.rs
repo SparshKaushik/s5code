@@ -243,7 +243,7 @@ const AUTO_SETTLE_DAYS: &str = "sidebarAutoSettleAfterDays";
 
 /// Rows for one field of an object setting, written as `parent.field`.
 pub fn nested(key: &str) -> Option<(&'static str, &str)> {
-    ["storageCleanup", "sourceControlWritingStyle"].into_iter().find_map(|parent| {
+    ["storageCleanup", "sourceControlWritingStyle", "agentFeedback"].into_iter().find_map(|parent| {
         key.strip_prefix(parent)
             .and_then(|rest| rest.strip_prefix('.'))
             .map(|field| (parent, field))
@@ -2344,10 +2344,18 @@ mod reveal_tests {
     /// Web settings this client doesn't draw yet; their results open the page without scrolling.
     const UNBUILT: &[&str] = &[];
     /// Drawn only in other states: the desktop CLI row, the managed host's local environment,
-    /// Linked environments behind its Labs flag, Cursor's keychain usage on macOS, and T3 Connect's
-    /// rows while signed in.
-    const HIDDEN_HERE: &[&str] =
-        &["Cursor account usage", "Hold webhooks while offline", "Linked environments", "Local environment", "Publish agent activity", "t3 command"];
+    /// Linked environments behind its Labs flag, Cursor's keychain usage on macOS, T3 Connect's
+    /// rows while signed in, and Labs rows behind a server capability.
+    const HIDDEN_HERE: &[&str] = &[
+        "Agent feedback",
+        "Cursor account usage",
+        "Fast worktree checkout",
+        "Hold webhooks while offline",
+        "Linked environments",
+        "Local environment",
+        "Publish agent activity",
+        "t3 command",
+    ];
 
     #[test]
     fn every_search_result_has_a_keyed_setting_to_scroll_to() {

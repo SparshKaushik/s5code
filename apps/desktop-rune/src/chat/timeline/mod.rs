@@ -27,6 +27,7 @@ mod math;
 mod katex;
 mod inline;
 mod announcer;
+pub(crate) use announcer::announced_run;
 pub(crate) mod citation;
 pub mod media;
 mod work;

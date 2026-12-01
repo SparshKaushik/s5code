@@ -360,7 +360,7 @@ fn next(previous: Option<&Memory>, next: Snapshot) -> (Memory, Option<&'static s
 
 /// announcedRun: a queued message cancelled before it started may be the activity run, but the
 /// turn ended however the last run that did run ended.
-fn announced_run(projection: &Value) -> Option<&Value> {
+pub(crate) fn announced_run(projection: &Value) -> Option<&Value> {
     let run = super::error_banner::activity_run(projection)?;
     if s(run, "status") != "cancelled" || !run["startedAt"].is_null() {
         return Some(run);

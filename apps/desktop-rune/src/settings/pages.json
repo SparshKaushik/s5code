@@ -664,11 +664,38 @@
           "options": []
         },
         {
+          "key": "promptSuggestionsEnabled",
+          "title": "Suggest next prompt",
+          "description": "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+          "kind": "switch",
+          "options": []
+        },
+        {
           "key": "simlockDeviceHostsEnabled",
           "title": "Simlock device hosts (alpha)",
           "description": "Let the Device panel lease simulators and emulators from your own [Simlock](https://incubator.callstack.com/simlock/) pool, added in [Devices](/settings/devices). An alpha that may change or break. T3 Code never installs Simlock.",
           "kind": "switch",
           "options": []
+        },
+        {
+          "key": "fastWorktreeCheckout",
+          "title": "Fast worktree checkout",
+          "description": "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
+          "kind": "switch",
+          "options": [],
+          "capability": "fastWorktreeCheckout"
+        },
+        {
+          "key": "agentFeedback.mode",
+          "title": "Agent feedback",
+          "description": "Agents send no feedback to the T3 team.",
+          "kind": "select",
+          "options": [
+            ["off", "Off"],
+            ["on-request", "When I ask"],
+            ["auto", "Automatic"]
+          ],
+          "capability": "agentFeedback"
         }
       ]
     },
