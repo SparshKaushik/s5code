@@ -1,6 +1,6 @@
 use super::{controls as c, request};
 use crate::{
-    App,
+    App, env,
     theme::{self, AlphaMul, T},
 };
 use rune::{El, col, row, text};
@@ -446,7 +446,14 @@ fn ask_remove(s: &mut App, id: &str, title: &str) {
     let project = s.state().projects.iter().find(|p| p["id"] == id);
     let root = project.map(|p| crate::data::s(p, "workspaceRoot")).unwrap_or("");
     let environment = s.state().config.as_ref().and_then(|c| c["environment"]["label"].as_str());
-    let threads = s.state().threads.iter().filter(|thread| thread["projectId"] == id && listed(thread)).count();
+    let unloaded = project
+        .and_then(|row| env::source(s, &env::of(s, row)))
+        .and_then(|source| {
+            let state = source.state();
+            Some(state.older_settled.as_ref()?.unloaded_count(Some(&[id.to_owned()]), &state.threads))
+        })
+        .unwrap_or_default();
+    let threads = unloaded + s.state().threads.iter().filter(|thread| thread["projectId"] == id && listed(thread)).count();
     let (question, details) = removal_message(title, root, environment, threads);
     let id = id.to_owned();
     crate::shell::confirm::request(s, format!("{question}\n{details}"), true, move |s: &mut App| {

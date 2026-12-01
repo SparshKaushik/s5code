@@ -1161,7 +1161,7 @@ pub fn list(s: &App, cx: &mut Cx<App>, model: &Model, t: &T) -> El {
                         let (shelf, count) = match m {
                             Marker::WorkingHeader => (Shelf::Working, s_.working.len()),
                             Marker::SnoozedHeader => (Shelf::Snoozed, s_.snoozed.len()),
-                            _ => (Shelf::Settled, s_.settled.len()),
+                            _ => (Shelf::Settled, s_.settled.len() + model.history.unloaded),
                         };
                         let auto = match shelf {
                             Shelf::Working => true,
@@ -1188,9 +1188,16 @@ pub fn list(s: &App, cx: &mut Cx<App>, model: &Model, t: &T) -> El {
         };
         content = content.child(child);
     }
-    let hidden = s_.settled.len().saturating_sub(super::settled_limit(ui));
-    if ui.expanded.contains(&Shelf::Settled) && hidden > 0 && drag.is_none() {
-        let label = format!("Show {} more", hidden.min(25));
+    let hidden = super::older_settled::hidden_count(model, ui);
+    let history = &model.history;
+    if ui.expanded.contains(&Shelf::Settled) && (hidden > 0 || history.loading || history.failed) && drag.is_none() {
+        let label = if history.loading {
+            "Loading".to_owned()
+        } else if history.failed {
+            "Could not load older threads. Retry".to_owned()
+        } else {
+            format!("Show {} more", hidden.min(s5_net::older_settled::PAGE_SIZE))
+        };
         content = content.child(
             row()
                 .key("sb-settled-more")
@@ -1209,7 +1216,8 @@ pub fn list(s: &App, cx: &mut Cx<App>, model: &Model, t: &T) -> El {
                 .focus_ring(2.0, -2.0, t.sb.ring)
                 .child(icon(&i::CHEVRON_DOWN, 12.0).color(t.sb.muted_foreground))
                 .child(text(label).font(theme::TEXT_XS).color(t.sb.muted_foreground))
-                .on_press(|s: &mut App| s.ui.shell.sidebar.settled_pages += 1)
+                .disabled(history.loading)
+                .on_press(super::older_settled::show_more)
                 .on_key(|s: &mut App, e: &rune::KeyEvent, tx: &mut Tx| {
                     let plain = !(e.mods.shift || e.mods.ctrl || e.mods.alt || e.mods.logo || e.mods.cmd);
                     if plain && e.key == rune::Key::Left {

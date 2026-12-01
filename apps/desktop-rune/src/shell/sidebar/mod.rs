@@ -11,6 +11,7 @@ pub mod favicon;
 pub(crate) mod folders;
 pub mod logic;
 mod menu;
+mod older_settled;
 pub(crate) mod row;
 pub mod share;
 mod snooze;
@@ -287,6 +288,18 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         }
         s.ui.shell.sidebar.expanded.extend([Shelf::Snoozed, Shelf::Settled]);
     }),
+    ("sidebar-older-settled-loading", |s| {
+        scene_home(s);
+        let network = older_settled::scene_network(s, false);
+        s.src = crate::data::Source::Live(network);
+        s.ui.shell.sidebar.expanded.insert(Shelf::Settled);
+    }),
+    ("sidebar-older-settled-retry", |s| {
+        scene_home(s);
+        let network = older_settled::scene_network(s, true);
+        s.src = crate::data::Source::Live(network);
+        s.ui.shell.sidebar.expanded.insert(Shelf::Settled);
+    }),
     ("sidebar-child-approval", |s| {
         scene_home(s);
         scene_child_approval(s);
@@ -418,13 +431,14 @@ pub struct Model {
     pub now: i64,
     pub working_shelf: bool,
     pub updates: usize,
+    pub history: older_settled::ShelfHistory,
     /// The boring sidebar's project folders, which hold the Active rows; empty otherwise.
     pub folders: Vec<folders::Folder>,
 }
 
 /// The expanded Settled shelf shows 10 rows, then 25 more per "Show more".
 pub fn settled_limit(ui: &Ui) -> usize {
-    10 + 25 * ui.settled_pages
+    10 + s5_net::older_settled::PAGE_SIZE * ui.settled_pages
 }
 
 /// Opens or closes the project scope picker, freezing its order: open groups, pinned first.
@@ -507,6 +521,7 @@ impl Model {
             vec![]
         };
         Model {
+            history: older_settled::ShelfHistory::build(s),
             folders,
             sections,
             threads,
@@ -563,12 +578,21 @@ impl Model {
         items.push(Item::Marker(Marker::SettledHeader));
         items.push(Item::Marker(Marker::SettledPlaceholder));
         let limit = settled_limit(ui);
-        for (n, i) in s.settled.iter().enumerate() {
-            if (ui.expanded.contains(&Shelf::Settled) && n < limit) || self.route.as_deref() == Some(self.threads[*i].id.as_str()) {
+        let mut listed = 0;
+        for i in &s.settled {
+            let visible = listed < limit && self.history.is_listed(&self.threads[*i]);
+            if visible {
+                listed += 1;
+            }
+            if (ui.expanded.contains(&Shelf::Settled) && visible) || self.route.as_deref() == Some(self.threads[*i].id.as_str()) {
                 items.push(row(i, Section::Settled));
             }
         }
         items
+    }
+
+    fn listed_settled_count(&self) -> usize {
+        self.sections.settled.iter().filter(|&&i| self.history.is_listed(&self.threads[i])).count()
     }
 
     /// Every row's id in section order, collapsed shelves included (`orderedThreadKeys`).
@@ -1203,7 +1227,7 @@ pub fn poll(s: &mut App) -> bool {
         commit_rename(s);
         return true;
     }
-    searched
+    searched | older_settled::poll(s)
 }
 
 /// Asks every environment which threads' messages match the search, 200ms after typing stops, as
@@ -2097,6 +2121,7 @@ mod tests {
             now: 0,
             working_shelf: false,
             updates: 0,
+            history: Default::default(),
             folders: vec![folders::Folder { group, rows: vec![1, 2] }],
         };
         let mut ui = Ui::default();

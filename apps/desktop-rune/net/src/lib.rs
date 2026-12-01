@@ -48,6 +48,7 @@ pub struct State {
     pub shell_ready: bool,
     /// Last authoritative shell snapshot or row sequence (enrichment does not advance it).
     pub shell_sequence: u64,
+    pub older_settled: Option<older_settled::OlderSettled>,
     pub thread_views: HashMap<String, ThreadView>,
     /// `subscribeVcsStatus` state per cwd: the latest merged snapshot.
     pub vcs: HashMap<String, Value>,
@@ -67,6 +68,7 @@ pub type Reply = Result<Value, Value>;
 
 mod auth;
 pub mod cloud;
+pub mod older_settled;
 mod pairing;
 mod projection;
 pub use pairing::{fetch_descriptor, resolve_pairing};
@@ -95,6 +97,7 @@ pub struct Net {
     kept_only: HashSet<String>,
     /// Requests awaiting their reply: method and when it was sent (unix ms).
     awaiting: HashMap<u64, (String, i64)>,
+    older_settled_requests: HashSet<u64>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -106,6 +109,7 @@ impl Default for State {
             archived: vec![],
             shell_ready: false,
             shell_sequence: 0,
+            older_settled: None,
             thread_views: HashMap::new(),
             vcs: HashMap::new(),
             shell_revision: 0,
@@ -166,6 +170,7 @@ impl Net {
             wake,
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
+            older_settled_requests: HashSet::new(),
         }
     }
     /// A client with no worker, for tests: each request is answered at once that the worker stopped.
@@ -187,6 +192,7 @@ impl Net {
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
+            older_settled_requests: HashSet::new(),
         }
     }
     /// A connection over an in-memory transport that drops what it is sent and never answers,
@@ -210,6 +216,7 @@ impl Net {
             wake: Arc::new(|| {}),
             kept_only: HashSet::new(),
             awaiting: HashMap::new(),
+            older_settled_requests: HashSet::new(),
         }
     }
     /// [`Net::in_memory`] that keeps the requests it is sent, so a client test can check what
@@ -279,6 +286,20 @@ impl Net {
                     changed = true;
                 }
             }
+        }
+        // Fold a batch of shell events before the page replies, and consume those replies here
+        // before the environment merger can hand replies to a different client.
+        let mut settled_replies = Vec::new();
+        self.older_settled_requests.retain(|id| {
+            if let Some(reply) = self.replies.remove(id) {
+                settled_replies.push((*id, reply));
+                false
+            } else {
+                true
+            }
+        });
+        for (id, reply) in settled_replies {
+            changed |= self.state.older_settled_reply(id, reply);
         }
         changed
     }
@@ -839,6 +860,7 @@ impl State {
                         self.projects = projects;
                         self.threads = projection::rows(s, "threads").to_vec();
                         self.archived = projection::rows(s, "archivedThreads").to_vec();
+                        self.older_settled = older_settled::OlderSettled::from_snapshot(&s["olderSettled"]);
                         self.shell_sequence = s["snapshotSequence"].as_u64().unwrap_or(0);
                         self.shell_ready = false;
                     }
@@ -851,21 +873,35 @@ impl State {
                     "project.removed" => self.projects.retain(|p| p["id"] != item["projectId"]),
                     "thread.updated" => {
                         let row = item["thread"].clone();
-                        if item["location"] == "archive" {
-                            self.threads.retain(|t| t["id"] != row["id"]);
-                            projection::upsert(&mut self.archived, row);
+                        let active = item["location"] != "archive";
+                        if let Some(older) = &mut self.older_settled {
+                            let prior = self.threads.iter().find(|t| local_shell_row(t) && t["id"] == row["id"]);
+                            older.thread_updated(prior, &row, active, self.shell_sequence);
+                        }
+                        let (remove, upsert) = if active {
+                            (&mut self.archived, &mut self.threads)
                         } else {
-                            self.archived.retain(|t| t["id"] != row["id"]);
-                            projection::upsert(&mut self.threads, row);
+                            (&mut self.threads, &mut self.archived)
+                        };
+                        remove.retain(|t| !local_shell_row(t) || t["id"] != row["id"]);
+                        if let Some(previous) = upsert.iter_mut().find(|t| local_shell_row(t) && t["id"] == row["id"]) {
+                            *previous = row;
+                        } else {
+                            upsert.push(row);
                         }
                     }
                     "thread.removed" => {
                         let rows = if item["location"] == "archive" {
                             &mut self.archived
                         } else {
+                            if let Some(older) = &mut self.older_settled
+                                && let Some(id) = item["threadId"].as_str()
+                            {
+                                older.thread_removed(id, self.shell_sequence);
+                            }
                             &mut self.threads
                         };
-                        rows.retain(|t| t["id"] != item["threadId"]);
+                        rows.retain(|t| !local_shell_row(t) || t["id"] != item["threadId"]);
                     }
                     _ => {}
                 }
@@ -924,6 +960,13 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+
+/// Reserved client-only field on shell rows copied out of parked environments.
+pub const SHELL_ENVIRONMENT_TAG: &str = "_environment";
+
+fn local_shell_row(row: &Value) -> bool {
+    row.get(SHELL_ENVIRONMENT_TAG).is_none()
+}
 
 fn retain_identity(previous: &[Value], project: &mut Value) {
     if project["repositoryIdentity"].is_null() {

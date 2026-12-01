@@ -44,6 +44,7 @@ pub fn empty_state() -> State {
         archived: Vec::new(),
         shell_ready: false,
         shell_sequence: 0,
+        older_settled: None,
         thread_views: HashMap::new(),
         vcs: HashMap::new(),
         shell_revision: 0,
