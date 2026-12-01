@@ -165,11 +165,35 @@ pub fn reveal_window() {
     }
 }
 
+/// Windows clicks arrive as `click_link` launches instead.
+#[cfg_attr(windows, allow(dead_code))]
 fn clicked(id: String) {
     if let Some(app) = WINDOW.lock().ok().and_then(|window| window.clone()) {
         app.activate(String::new());
         app.update(move |s, _| s.ui.notify.clicked = Some(id.clone()));
     }
+}
+
+/// The link a Windows toast launches when clicked, `s5code://notification?target=<id>`: Windows
+/// hands it to the registered protocol handler, so a click from Action Center reaches this app
+/// however long ago the toast showed, even after a restart.
+pub fn click_link(id: &str) -> String {
+    let target: String = s5_net::url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+    format!("s5code://notification?target={target}")
+}
+
+/// A notification link's target, the id the notification was posted with.
+pub fn link_target(url: &str) -> Option<String> {
+    let parsed = s5_net::url::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "s5code" || parsed.host_str() != Some("notification") || !matches!(parsed.path(), "" | "/") {
+        return None;
+    }
+    parsed.query_pairs().find(|(k, _)| k == "target").map(|(_, v)| v.into_owned()).filter(|v| !v.is_empty())
+}
+
+/// A clicked notification's link: open its target once its environment is ready.
+pub fn open_link_target(s: &mut App, id: String) {
+    s.ui.notify.clicked = Some(id);
 }
 
 fn open_target(s: &mut App, id: &str) {
@@ -391,7 +415,7 @@ fn toast(s: &mut App, environment: &str, id: &str, title: &'static str, descript
 
 /// Desktop notifications and the unread badge. macOS posts through Notification Center when the
 /// app runs from its bundle (else `osascript`, which can't report clicks) and badges the Dock tile;
-/// Linux uses the D-Bus session; Windows shows a PowerShell toast and
+/// Linux uses the D-Bus session; Windows shows a PowerShell toast that launches `click_link`, and
 /// the taskbar button's overlay icon.
 mod os {
     /// macOS hands a clicked notification's thread back from any thread.
@@ -422,22 +446,18 @@ mod os {
 
     #[cfg(not(target_os = "linux"))]
     pub fn notify(title: &str, body: &str, thread: &str) {
-        // The toast's PowerShell stays to hear a click, which Windows raises only in the process that
-        // showed it; with no app id of our own, a later click in Action Center opens nothing.
+        // A click launches the toast's protocol link rather than an event in the PowerShell that
+        // showed it, so it still opens the thread from Action Center after that process is gone.
         if cfg!(target_os = "windows") {
-            use std::io::BufRead;
-            let (title, body, thread) = (title.to_owned(), body.to_owned(), thread.to_owned());
+            let (title, body, launch) = (title.to_owned(), body.to_owned(), super::click_link(thread));
             std::thread::spawn(move || {
                 let mut command = std::process::Command::new("powershell");
-                command.args(["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST]).env("S5_TOAST_TITLE", &title).env("S5_TOAST_BODY", &body);
-                command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+                command.args(["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST]).env("S5_TOAST_TITLE", &title).env("S5_TOAST_BODY", &body).env("S5_TOAST_LAUNCH", &launch);
+                command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
                 #[cfg(windows)]
                 std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-                let Ok(mut child) = command.spawn() else { return };
-                let clicked = child.stdout.take().is_some_and(|out| std::io::BufReader::new(out).lines().map_while(Result::ok).any(|line| line.trim() == "activated"));
-                let _ = child.wait();
-                if clicked {
-                    super::clicked(thread);
+                if let Ok(mut child) = command.spawn() {
+                    let _ = child.wait();
                 }
             });
             return;
@@ -492,20 +512,15 @@ mod os {
     }
 
     /// The toast template, filled from the environment so no text is parsed as script. It posts as
-    /// PowerShell, the one app id Windows accepts unregistered, then prints `activated` if it is
-    /// clicked within ten minutes. Moving to Action Center (a `TimedOut` dismissal) keeps waiting.
+    /// PowerShell, the one app id Windows accepts unregistered, with protocol activation: a click
+    /// opens `S5_TOAST_LAUNCH` through the app's registered `s5code:` handler.
     pub(super) const WINDOWS_TOAST: &str = "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime];\
         $x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
         $t=$x.GetElementsByTagName('text');[void]$t.Item(0).AppendChild($x.CreateTextNode($env:S5_TOAST_TITLE));\
         [void]$t.Item(1).AppendChild($x.CreateTextNode($env:S5_TOAST_BODY));\
+        $r=$x.GetElementsByTagName('toast').Item(0);$r.SetAttribute('activationType','protocol');$r.SetAttribute('launch',$env:S5_TOAST_LAUNCH);\
         $n=[Windows.UI.Notifications.ToastNotification]::new($x);\
-        [void](Register-ObjectEvent -InputObject $n -EventName Activated -SourceIdentifier a);\
-        [void](Register-ObjectEvent -InputObject $n -EventName Dismissed -SourceIdentifier d);\
-        [void](Register-ObjectEvent -InputObject $n -EventName Failed -SourceIdentifier f);\
-        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n);\
-        $end=(Get-Date).AddMinutes(10);\
-        while(($left=[int]($end-(Get-Date)).TotalSeconds) -gt 0){$e=Wait-Event -Timeout $left;if(-not $e){break};Remove-Event -EventIdentifier $e.EventIdentifier;\
-        if($e.SourceIdentifier -eq 'a'){'activated';break};if($e.SourceIdentifier -ne 'd' -or [int]$e.SourceEventArgs.Reason -ne 2){break}}";
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n)";
 
     pub fn shutdown() {
         #[cfg(target_os = "linux")]
@@ -745,6 +760,18 @@ mod tests {
         let disc_top_stored_near_the_end = 40 + (side - 4) * side * 4 + 16 * 4;
         assert_eq!(icon[disc_top_stored_near_the_end..][..4], [0x4d, 0x48, 0xe5, 255], "rows bottom-up, BGRA");
         assert!(icon[40 + side * side * 4..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn a_toast_click_link_carries_the_notification_target_back() {
+        for id in ["thread-1", "box\u{1f}thread-2", "pull-request-guide:https://github.com/acme/app/pull/7?x=1&y=2"] {
+            let link = click_link(id);
+            assert!(link.starts_with("s5code://notification?target="), "{link}");
+            assert_eq!(link_target(&link).as_deref(), Some(id));
+        }
+        assert_eq!(link_target("s5code://notification"), None);
+        assert_eq!(link_target("s5code://new?target=x"), None);
+        assert_eq!(link_target("https://notification?target=x"), None);
     }
 
     #[cfg(windows)]

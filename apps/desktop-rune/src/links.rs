@@ -224,7 +224,7 @@ fn is_web_page_file(path: &str) -> bool {
 /// Prompt, pairing, ChatGPT handoff and sign-in return links: what a second launch hands to
 /// the running app.
 pub fn is_app_link(url: &str) -> bool {
-    parse(url).is_some() || thread_link(url).is_some() || pairing_link(url).is_some() || codex_callback::read_handoff(url).is_some() || s5_net::cloud::clerk::callback(url).is_some() || resume_route(url).is_some()
+    parse(url).is_some() || thread_link(url).is_some() || pairing_link(url).is_some() || crate::notify::link_target(url).is_some() || codex_callback::read_handoff(url).is_some() || s5_net::cloud::clerk::callback(url).is_some() || resume_route(url).is_some()
 }
 
 /// Where an app link lands: the app's home, or a Settings page with the scope its query keeps
@@ -419,6 +419,11 @@ pub fn open(s: &mut App, url: &str) -> bool {
     }
     if let Some(route) = resume_route(url) {
         open_app_route(s, route);
+        return true;
+    }
+    // A Windows toast's click (`notify::click_link`).
+    if let Some(target) = crate::notify::link_target(url) {
+        crate::notify::open_link_target(s, target);
         return true;
     }
     if let Some(pairing_url) = pairing_link(url) {
