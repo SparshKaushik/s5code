@@ -133,7 +133,24 @@ struct Shared {
     opt_out: Vec<String>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
+/// Read from the saved file the first time anything asks: environments connect over the relay
+/// from their own threads at launch, and a DPoP key minted before the file was read used to
+/// save an empty state over the signed-in session.
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| {
+    let file = if live() { std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()) } else { None };
+    Mutex::new(file.as_ref().map(from_file).unwrap_or_default())
+});
+
+fn from_file(file: &Value) -> Shared {
+    use base64::Engine;
+    Shared {
+        client_jwt: file["clientJwt"].as_str().map(str::to_owned),
+        identity: identity_of(&file["identity"]),
+        opt_out: file["onboardingOptOut"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
+        key: file["dpopKey"].as_str().and_then(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).and_then(|k| Key::from_pkcs8(&k).ok()).map(Arc::new),
+        ..Shared::default()
+    }
+}
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -149,11 +166,8 @@ fn path() -> std::path::PathBuf {
 }
 
 /// The Clerk client token and the DPoP key are credentials: the file is the user's alone.
-fn save(state: &Shared) {
+fn file_of(state: &Shared) -> Value {
     use base64::Engine;
-    if !live() {
-        return;
-    }
     let mut file = json!({"version": 1});
     if let Some(key) = &state.key {
         file["dpopKey"] = json!(base64::engine::general_purpose::STANDARD.encode(key.pkcs8()));
@@ -167,6 +181,14 @@ fn save(state: &Shared) {
     if !state.opt_out.is_empty() {
         file["onboardingOptOut"] = json!(state.opt_out);
     }
+    file
+}
+
+fn save(state: &Shared) {
+    if !live() {
+        return;
+    }
+    let file = file_of(state);
     let path = path();
     let write = || -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
@@ -196,19 +218,12 @@ pub fn start(s: &mut App) {
         return;
     }
     let Some(config) = config() else { return };
-    let file: Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let identity = identity_of(&file["identity"]);
-    {
-        use base64::Engine;
-        let mut state = shared();
-        state.client_jwt = file["clientJwt"].as_str().map(str::to_owned);
-        state.identity = identity.clone();
-        state.opt_out = file["onboardingOptOut"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect();
-        state.key = file["dpopKey"].as_str().and_then(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).and_then(|k| Key::from_pkcs8(&k).ok()).map(Arc::new);
-    }
+    let (identity, saved) = {
+        let state = shared();
+        (state.identity.clone(), state.client_jwt.as_deref().map(clerk::fingerprint))
+    };
     s.ui.cloud.identity = identity.clone();
     let _ = clerk::TRACE.set(trace);
-    let saved = file["clientJwt"].as_str().map(clerk::fingerprint);
     trace(&format!("launch: saved client {}, session {}", saved.as_deref().unwrap_or("none"), identity.as_ref().map_or("none", |i| i.session.as_str())));
     let check = config.clone();
     spawn(s, move || {
@@ -1155,6 +1170,15 @@ mod tests {
 
     fn pending(sign_in: Option<&str>) -> Ui {
         Ui { signing_in: Some(SignIn { attempt: "a-1".into(), sign_in: sign_in.map(str::to_owned), nonce: None, finishing: false }), ..Ui::default() }
+    }
+
+    #[test]
+    fn the_saved_session_reads_back_whole() {
+        let identity = Identity { session: "sess_1".into(), user: "user_1".into(), email: "a@example.com".into(), name: "A".into() };
+        let state = Shared { client_jwt: Some("jwt".into()), identity: Some(identity.clone()), key: Some(Arc::new(Key::generate().unwrap())), opt_out: vec!["user_1".into()], ..Shared::default() };
+        let back = from_file(&file_of(&state));
+        assert_eq!((back.client_jwt.as_deref(), back.identity.as_ref(), back.opt_out.as_slice()), (Some("jwt"), Some(&identity), ["user_1".to_owned()].as_slice()));
+        assert_eq!(back.key.map(|k| k.pkcs8().to_vec()), state.key.map(|k| k.pkcs8().to_vec()), "FAILED: the DPoP key changes across a launch");
     }
 
     #[test]

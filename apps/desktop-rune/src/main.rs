@@ -150,8 +150,8 @@ impl App {
 
 fn setup(s: &mut App, waker: Waker) {
     s.ui.panel.waker = Some(waker.clone());
-    env::start(s);
     cloud::start(s);
+    env::start(s);
     prompt_link::start(s);
     s.host = host::start(move || waker());
 }
