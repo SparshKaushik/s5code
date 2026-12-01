@@ -436,7 +436,7 @@ fn empty(label: impl Into<String>, t: &T) -> El {
         .w_full()
         .grow(1.0)
         .center()
-        .p(16.0)
+        .padding(16.0)
         .child(note(label, t))
 }
 

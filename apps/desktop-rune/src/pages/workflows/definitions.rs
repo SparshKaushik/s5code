@@ -283,7 +283,7 @@ pub(super) fn view(s: &App, env: &str, location: &Location, t: &T) -> El {
             t,
         );
     };
-    let mut body = col().w_full().max_w(960.0).p(16.0).gap(12.0);
+    let mut body = col().w_full().max_w(960.0).padding(16.0).gap(12.0);
     if !online {
         let status = if connected(s, env) {
             "has Workflows turned off"

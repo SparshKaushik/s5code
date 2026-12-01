@@ -136,7 +136,7 @@ pub(super) fn view(s: &App, target: &Target, t: &T) -> El {
         .iter()
         .filter_map(|agent| agent["workflow"]["runHandles"]["scriptPath"].as_str())
         .collect();
-    let mut body = col().w_full().p(10.0).gap(10.0);
+    let mut body = col().w_full().padding(10.0).gap(10.0);
     for path in paths {
         let path = path.to_owned();
         let shown = u.script_path.as_deref() == Some(path.as_str());

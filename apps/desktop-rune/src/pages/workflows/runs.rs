@@ -246,7 +246,7 @@ pub(super) fn view(
         .collect();
     workflows.sort_unstable();
     workflows.dedup();
-    let mut toolbar = col().w_full().gap(6.0).p(8.0).child(tabs);
+    let mut toolbar = col().w_full().gap(6.0).padding(8.0).child(tabs);
     if !workflows.is_empty() {
         workflows.insert(0, "");
         toolbar = toolbar.child(
@@ -271,7 +271,7 @@ pub(super) fn view(
                 .as_deref()
                 .is_none_or(|workflow| entry.workflows.contains(workflow))
     };
-    let mut rows = col().w_full().p(8.0).gap(3.0).virtualize(34.0);
+    let mut rows = col().w_full().padding(8.0).gap(3.0).virtualize(34.0);
     for entry in listed.iter().filter(|entry| matches(entry)) {
         let run = entry.root;
         let id = field(run, "runId").to_owned();
@@ -316,7 +316,7 @@ pub(super) fn view(
     let mut body = col().w_full().grow(1.0).min_h(0.0);
     if let Some(problem) = snapshot["definition"]["problem"].as_str() {
         body = body
-            .child(col().w_full().p(10.0).child(note(problem, t)))
+            .child(col().w_full().padding(10.0).child(note(problem, t)))
             .child(kit::separator(t));
     }
     if values(snapshot, "runs").is_empty() && selected.is_none() {
@@ -375,7 +375,7 @@ fn card(t: &T) -> El {
     col()
         .w_full()
         .gap(8.0)
-        .p(12.0)
+        .padding(12.0)
         .radius(theme::radius::LG)
         .border(1.0, t.c.border)
 }
@@ -431,7 +431,7 @@ fn feed(s: &App, env: &str, id: &str, t: &T) -> El {
     }
     let mut feed = col()
         .w_full()
-        .p(16.0)
+        .padding(16.0)
         .gap(12.0)
         .child(top)
         .child(
