@@ -2396,7 +2396,7 @@ fn group_view(s: &App, t: &T, result: &Value, group: Group, entries: &[Value], o
     out.child(rows)
 }
 
-fn mix(a: Color, b: Color, k: f32) -> Color {
+pub(super) fn mix(a: Color, b: Color, k: f32) -> Color {
     Color { r: a.r * k + b.r * (1.0 - k), g: a.g * k + b.g * (1.0 - k), b: a.b * k + b.b * (1.0 - k), a: a.a * k + b.a * (1.0 - k) }
 }
 
@@ -2422,7 +2422,7 @@ fn state_label(e: &Value) -> &'static str {
     }
 }
 
-fn success(t: &T) -> Color {
+pub(super) fn success(t: &T) -> Color {
     if t.dark { tw::EMERALD_300.alpha_mul(0.9) } else { tw::EMERALD_600 }
 }
 
@@ -2704,7 +2704,7 @@ const TITLE_W: [f32; 7] = [0.6, 0.4, 0.5, 0.667, 0.4, 0.6, 0.5];
 const META_W: [f32; 7] = [0.4, 0.333, 0.4, 0.25, 0.333, 0.4, 0.333];
 
 /// PullRequestGhosts: static placeholder rows while the first page loads or a search travels.
-fn ghost(t: &T, count: usize, caption: Option<String>) -> El {
+pub(super) fn ghost(t: &T, count: usize, caption: Option<String>) -> El {
     let bar = t.c.muted_foreground.alpha_mul(0.15);
     let mut rows = col().w_full().gap(2.0).role("status").label(caption.clone().unwrap_or_else(|| "Loading pull requests".into()));
     if let Some(caption) = caption {
@@ -2729,7 +2729,7 @@ fn ghost(t: &T, count: usize, caption: Option<String>) -> El {
 }
 
 /// The stacked-card media the web's `Empty` shows above a title.
-fn media(t: &T, glyph: &'static rune::Icon) -> El {
+pub(super) fn media(t: &T, glyph: &'static rune::Icon) -> El {
     let card = |rot: f32, x: f32| {
         el().absolute(x, 0.0).size(36.0, 36.0).radius(radius::MD).border(1.0, t.c.border).fill(t.c.card).opacity(0.6).scale(0.84).rotate(rot)
     };
@@ -2740,7 +2740,7 @@ fn media(t: &T, glyph: &'static rune::Icon) -> El {
         .child(el().absolute(0.0, 0.0).size(36.0, 36.0).radius(radius::MD).border(1.0, t.c.border).fill(t.c.card).center().child(icon(glyph, 18.0).color(t.c.foreground)))
 }
 
-fn state_block(t: &T, top: El, title: &str, description: &str, actions: El) -> El {
+pub(super) fn state_block(t: &T, top: El, title: &str, description: &str, actions: El) -> El {
     col()
         .w_full()
         .grow(1.0)

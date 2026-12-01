@@ -47,13 +47,14 @@ pub enum Appearance {
 }
 
 /// The web client's routes: `/` (new thread draft), `/$environmentId/$threadId`, `/settings/*`,
-/// `/pull-requests` and `/usage`.
+/// `/pull-requests`, `/issues` and `/usage`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Route {
     Home { project_id: Option<String> },
     Thread(String),
     Settings(String),
     PullRequests,
+    Issues,
     Usage,
 }
 

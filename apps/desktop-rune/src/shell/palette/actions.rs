@@ -126,9 +126,9 @@ pub fn thread_items(s: &App) -> Vec<Item> {
         let mut link = item("Link pull request to thread", "Actions", &icons::LINK_2, "", Action::LinkPr(data::s(thread, "id").to_owned()));
         link.fields = keywords(&["link", "pull request", "pr", "attach", "stack"]);
         out.push(link);
-        let mut show = item("Show linked pull requests", "Actions", &icons::LINK_2, "", Action::ShowPrs);
-        show.disabled = visible_pull_requests(thread).is_empty();
-        show.fields = keywords(&["pull requests", "linked", "stack", "prs"]);
+        let mut show = item("Show linked items", "Actions", &icons::LINK_2, "", Action::ShowPrs);
+        show.disabled = visible_pull_requests(thread).is_empty() && thread["issues"].as_array().is_none_or(Vec::is_empty);
+        show.fields = keywords(&["pull requests", "issues", "linked", "stack", "prs"]);
         out.push(show);
     }
     if crate::shell::sidebar::share::can_share_with_guest(s) {
@@ -313,7 +313,7 @@ pub fn copy_thread(s: &mut App, tx: &mut Tx) -> bool {
     toast(s, title, Some(&description));
     true
 }
-/// "Show linked pull requests": the right panel's list.
+/// "Show linked items": the right panel's list.
 pub fn show_pull_requests(s: &mut App) {
     crate::panel::show_pull_requests(s);
 }

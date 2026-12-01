@@ -2,6 +2,8 @@
 //! tools and hosting integrations found on the server. The Repositories and Writing & review
 //! sections around it are ordinary `pages.json` rows.
 
+mod issue_trackers;
+
 use super::{controls as c, request, server_settings};
 use crate::{
     App, icons,
@@ -24,6 +26,7 @@ pub struct Ui {
     app_revealed: bool,
     /// Hosts whose signed-in account is shown (`RedactedAccount`).
     accounts: HashSet<String>,
+    issue_trackers: issue_trackers::Ui,
 }
 
 /// Web `SourceControlAppSignInSettings`'s state: GitHub's device flow, run by the server.
@@ -66,8 +69,16 @@ fn app_reply(state: &AppSignIn, id: u64, reply: Result<Value, Value>) -> Option<
     }
 }
 
-/// Settles the device flow's start and wait replies; a finished sign-in rescans.
 pub fn poll(s: &mut App) -> bool {
+    issue_trackers::poll(s) | poll_sign_in(s)
+}
+
+pub fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
+    issue_trackers::overlays(s, t, layers);
+}
+
+/// Settles the device flow's start and wait replies; a finished sign-in rescans.
+fn poll_sign_in(s: &mut App) -> bool {
     let pending = match &s.ui.settings.source_control.app {
         AppSignIn::Starting(id) => *id,
         AppSignIn::Waiting { wait, .. } if *wait != 0 => *wait,
@@ -914,8 +925,14 @@ fn rescan(pending: bool, t: &T) -> El {
     super::permissions::tip("source-control-rescan", button, "Rescan Git and hosting integrations".into())
 }
 
-/// The scan sections, in web order after Repositories.
+/// The scan sections, then the issue trackers, in web order after Repositories.
 pub fn view(s: &App, t: &T) -> Vec<El> {
+    let mut out = scan_view(s, t);
+    out.extend(issue_trackers::view(s, t));
+    out
+}
+
+fn scan_view(s: &App, t: &T) -> Vec<El> {
     let pending = s.ui.settings.pending.values().any(|m| m == DISCOVERY);
     if let Some(error) = s.ui.settings.results.get(DISCOVERY).and_then(|r| r[super::LOAD_ERROR].as_str()) {
         // `EmptySourceControlDiscovery` with an error.

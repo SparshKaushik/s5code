@@ -1,0 +1,61 @@
+{
+  "trackers": [
+    {
+      "tracker": "linear",
+      "displayName": "Linear",
+      "host": "linear.app",
+      "scopeNoun": "team",
+      "credential": {
+        "label": "Personal API key",
+        "helpUrl": "https://linear.app/settings/account/security"
+      },
+      "connected": true,
+      "account": "mona@acme.dev",
+      "detail": null,
+      "workspace": "Acme",
+      "scopes": [
+        {
+          "key": "ENG",
+          "name": "Engineering"
+        },
+        {
+          "key": "DES",
+          "name": "Design"
+        }
+      ]
+    },
+    {
+      "tracker": "jira",
+      "displayName": "Jira",
+      "host": "atlassian.net",
+      "scopeNoun": "project",
+      "credential": {
+        "label": "API token",
+        "helpUrl": "https://id.atlassian.com/manage-profile/security/api-tokens",
+        "fields": [
+          {
+            "key": "site",
+            "label": "Site",
+            "placeholder": "acme.atlassian.net"
+          },
+          {
+            "key": "email",
+            "label": "Email",
+            "placeholder": "you@acme.dev"
+          }
+        ]
+      },
+      "connected": false,
+      "account": null,
+      "detail": null,
+      "scopes": []
+    }
+  ],
+  "accounts": [],
+  "bindings": {
+    "0e9e5638-99b2-407d-923a-9490119364dd": {
+      "tracker": "linear",
+      "scope": "ENG"
+    }
+  }
+}

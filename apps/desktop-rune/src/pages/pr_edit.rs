@@ -17,7 +17,7 @@ use crate::theme::{self, AlphaMul, T, radius};
 
 /// PULL_REQUEST_REACTION_ORDER, with each reaction's emoji and name. Each emoji carries U+FE0F,
 /// which routes it to the system's colour emoji font ahead of text fonts with a plain glyph.
-const REACTIONS: [(&str, &str, &str); 8] = [
+pub(super) const REACTIONS: [(&str, &str, &str); 8] = [
     ("thumbs-up", "\u{1F44D}\u{FE0F}", "thumbs up"),
     ("thumbs-down", "\u{1F44E}\u{FE0F}", "thumbs down"),
     ("laugh", "\u{1F604}\u{FE0F}", "laugh"),

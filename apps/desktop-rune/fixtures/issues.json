@@ -1,0 +1,205 @@
+{
+  "viewers": {
+    "github.com": "octo",
+    "linear.app": "mona"
+  },
+  "trackers": [
+    {
+      "tracker": "github",
+      "host": "github.com",
+      "projectCount": 1,
+      "capabilities": null,
+      "configured": true,
+      "detail": null
+    },
+    {
+      "tracker": "linear",
+      "host": "linear.app",
+      "projectCount": 1,
+      "capabilities": null,
+      "configured": true,
+      "detail": null
+    }
+  ],
+  "entries": [
+    {
+      "tracker": "github",
+      "host": "github.com",
+      "scope": "acme/s5code",
+      "key": "2490",
+      "displayKey": "#2490",
+      "title": "Sidebar loses scroll position after archiving a thread",
+      "url": "https://github.com/acme/s5code/issues/2490",
+      "author": {
+        "login": "octo",
+        "name": "Octo Cat",
+        "avatarUrl": null
+      },
+      "state": {
+        "category": "open",
+        "name": "Open"
+      },
+      "createdAt": "2026-11-05T08:12:00.000Z",
+      "updatedAt": "2026-11-06T09:40:00.000Z",
+      "closedAt": null,
+      "assignees": [
+        {
+          "login": "octo",
+          "name": "Octo Cat",
+          "avatarUrl": null
+        }
+      ],
+      "labels": [
+        {
+          "name": "bug",
+          "color": "d73a4a"
+        },
+        {
+          "name": "desktop",
+          "color": "1d76db"
+        }
+      ],
+      "commentCount": 4,
+      "projectId": "7b60eb1e-933f-470d-b2e1-b9eeadaf3a8f",
+      "projectTitle": "s5code"
+    },
+    {
+      "tracker": "github",
+      "host": "github.com",
+      "scope": "acme/s5code",
+      "key": "2487",
+      "displayKey": "#2487",
+      "title": "Diff panel spikes CPU on 10k-line files",
+      "url": "https://github.com/acme/s5code/issues/2487",
+      "author": {
+        "login": "mona",
+        "name": "Mona Lisa",
+        "avatarUrl": null
+      },
+      "state": {
+        "category": "open",
+        "name": "Open"
+      },
+      "createdAt": "2026-11-04T15:30:00.000Z",
+      "updatedAt": "2026-11-06T07:02:00.000Z",
+      "closedAt": null,
+      "assignees": [],
+      "labels": [
+        {
+          "name": "performance",
+          "color": "fbca04"
+        }
+      ],
+      "commentCount": 2,
+      "projectId": "7b60eb1e-933f-470d-b2e1-b9eeadaf3a8f",
+      "projectTitle": "s5code"
+    },
+    {
+      "tracker": "github",
+      "host": "github.com",
+      "scope": "acme/s5code",
+      "key": "2479",
+      "displayKey": "#2479",
+      "title": "Pairing link expires before the QR code renders",
+      "url": "https://github.com/acme/s5code/issues/2479",
+      "author": {
+        "login": "octo",
+        "name": "Octo Cat",
+        "avatarUrl": null
+      },
+      "state": {
+        "category": "open",
+        "name": "Open"
+      },
+      "createdAt": "2026-11-02T10:00:00.000Z",
+      "updatedAt": "2026-11-05T18:21:00.000Z",
+      "closedAt": null,
+      "assignees": [
+        {
+          "login": "mona",
+          "name": "Mona Lisa",
+          "avatarUrl": null
+        },
+        {
+          "login": "octo",
+          "name": "Octo Cat",
+          "avatarUrl": null
+        }
+      ],
+      "labels": [
+        {
+          "name": "bug",
+          "color": "d73a4a"
+        }
+      ],
+      "commentCount": 7,
+      "projectId": "7b60eb1e-933f-470d-b2e1-b9eeadaf3a8f",
+      "projectTitle": "s5code"
+    },
+    {
+      "tracker": "linear",
+      "host": "linear.app",
+      "scope": "ENG",
+      "key": "ENG-412",
+      "displayKey": "ENG-412",
+      "title": "Retry failed invoice webhooks with backoff",
+      "url": "https://linear.app/acme/issue/ENG-412",
+      "author": {
+        "login": "mona",
+        "name": "Mona Lisa",
+        "avatarUrl": null
+      },
+      "state": {
+        "category": "open",
+        "name": "In Progress"
+      },
+      "createdAt": "2026-11-03T09:00:00.000Z",
+      "updatedAt": "2026-11-06T08:15:00.000Z",
+      "closedAt": null,
+      "assignees": [
+        {
+          "login": "mona",
+          "name": "Mona Lisa",
+          "avatarUrl": null
+        }
+      ],
+      "labels": [
+        {
+          "name": "Backend",
+          "color": "5e6ad2"
+        }
+      ],
+      "commentCount": 3,
+      "projectId": "0e9e5638-99b2-407d-923a-9490119364dd",
+      "projectTitle": "billing-api"
+    },
+    {
+      "tracker": "linear",
+      "host": "linear.app",
+      "scope": "ENG",
+      "key": "ENG-405",
+      "displayKey": "ENG-405",
+      "title": "Prorate seat changes mid-cycle",
+      "url": "https://linear.app/acme/issue/ENG-405",
+      "author": {
+        "login": "mona",
+        "name": "Mona Lisa",
+        "avatarUrl": null
+      },
+      "state": {
+        "category": "open",
+        "name": "Todo"
+      },
+      "createdAt": "2026-10-30T12:00:00.000Z",
+      "updatedAt": "2026-11-04T11:45:00.000Z",
+      "closedAt": null,
+      "assignees": [],
+      "labels": [],
+      "commentCount": 0,
+      "projectId": "0e9e5638-99b2-407d-923a-9490119364dd",
+      "projectTitle": "billing-api"
+    }
+  ],
+  "errors": [],
+  "nextCursors": {}
+}

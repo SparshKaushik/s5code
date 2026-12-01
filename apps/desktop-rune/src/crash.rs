@@ -98,6 +98,7 @@ fn path(s: &App) -> String {
         Route::Thread(id) => format!("/{}/{id}", s.ui.env.active),
         Route::Settings(page) => format!("/settings/{page}"),
         Route::PullRequests => "/pull-requests".into(),
+        Route::Issues => "/issues".into(),
         Route::Usage => "/usage".into(),
     }
 }
