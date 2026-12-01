@@ -171,8 +171,12 @@ fn open_target(app: &mut App, path: Target, at: (f32, f32)) {
     (ui.at, ui.sub) = (Some((path, at)), false);
 }
 
+pub(super) fn dismiss(ui: &mut State) {
+    ui.at = None;
+}
+
 fn close(app: &mut App) {
-    app.ui.panel.diff.file_menu.at = None;
+    dismiss(&mut app.ui.panel.diff.file_menu);
 }
 
 fn run(app: &mut App, path: &Target, action: Action) {

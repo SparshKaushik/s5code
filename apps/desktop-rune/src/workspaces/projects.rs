@@ -4,12 +4,14 @@ use super::{Checkout, Read, error, error_message, refresh, request, rows, scratc
 use crate::{
     App, Route, data, env, kit,
     settings::{about::about_row, controls::section},
-    shell::palette,
+    shell::palette::{self, add_project},
     theme::{self, T},
 };
 use rune::{El, TextEdit, col, row, text};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+const TRACKED_FOLDERS_MAX: usize = 128;
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -25,7 +27,7 @@ struct Add {
 
 impl Add {
     fn browse(&self) -> Read {
-        let directory = crate::shell::palette::add_project::directory(self.path.text.trim());
+        let directory = add_project::directory(self.path.text.trim());
         Read::Browse(self.checkout.clone(), self.root.clone(), directory)
     }
 }
@@ -205,7 +207,7 @@ fn checkout_repositories(s: &App, t: &T, c: &Checkout, project: &Value, out: &mu
     let scanned = rows(value(s, &Read::Scan(c.clone(), root.into())), "folders");
     let disabled =
         !c.can(s, "orchestration:operate") || !env::connected(s, &c.environment) || busy(s, &read);
-    let full = folders.len() >= 128;
+    let full = folders.len() >= TRACKED_FOLDERS_MAX;
     let (checkout, add_root) = (c.clone(), root.to_owned());
     out.push(about_row(
         t,
@@ -216,7 +218,8 @@ fn checkout_repositories(s: &App, t: &T, c: &Checkout, project: &Value, out: &mu
                 checkout: checkout.clone(),
                 root: add_root.clone(),
                 path: TextEdit::new(
-                    crate::shell::palette::add_project::directory(&add_root).as_str(),
+                    &add_project::parent(&add_root)
+                        .unwrap_or_else(|| add_project::ensure_directory(&add_root)),
                 ),
             });
         }),
@@ -458,7 +461,16 @@ pub fn dialog(s: &App, t: &T, out: &mut Vec<El>) {
         .on_edit(|s: &mut App| &mut s.ui.workspaces.projects.add.as_mut().unwrap().path)
         .on_submit(|s: &mut App, _| submit_add(s))
         .build(t);
-    let mut content = col().gap(6.0).child(input);
+    let mut choices = col().gap(3.0);
+    if let Read::Browse(_, _, directory) = &read
+        && let Some(parent) = add_project::parent(directory)
+    {
+        choices = choices.child(button(t, "..", disabled, move |s| {
+            if let Some(add) = &mut s.ui.workspaces.projects.add {
+                add.path = TextEdit::new(parent.as_str());
+            }
+        }));
+    }
     let tail = add
         .path
         .text
@@ -473,14 +485,32 @@ pub fn dialog(s: &App, t: &T, out: &mut Vec<El>) {
         .take(100)
     {
         let path = data::s(entry, "fullPath").to_owned();
-        content = content.child(button(t, data::s(entry, "name"), disabled, move |s| {
+        choices = choices.child(button(t, data::s(entry, "name"), disabled, move |s| {
             if let Some(add) = &mut s.ui.workspaces.projects.add {
-                let sep = if path.contains('\\') { '\\' } else { '/' };
-                add.path = TextEdit::new(&format!("{}{sep}", path.trim_end_matches(['/', '\\'])));
+                add.path = TextEdit::new(&add_project::ensure_directory(&path));
             }
         }));
     }
-    content = content.child(
+    if let Some(message) = error(s, &read) {
+        choices = choices.child(note(t, &message));
+    } else if !add.checkout.can(s, "filesystem:read") {
+        choices = choices.child(note(
+            t,
+            "This connection cannot browse folders. Enter an absolute path.",
+        ));
+    }
+    let browsing = kit::scroll_area(
+        "project-folder-picker-list",
+        col()
+            .w_full()
+            .h(180.0)
+            .child(choices)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            }),
+        t,
+    );
+    let content = col().gap(8.0).child(input).child(browsing).child(
         row()
             .gap(8.0)
             .justify_end()
@@ -497,7 +527,6 @@ pub fn dialog(s: &App, t: &T, out: &mut Vec<El>) {
     kit::Dialog::new("project-add-folder", "Add folder")
         .open(true)
         .width(500.0)
-        .scroll_all()
         .description("Track a repository or folder anywhere on this project's machine.")
         .child(content)
         .on_close(|s: &mut App| s.ui.workspaces.projects.add = None)

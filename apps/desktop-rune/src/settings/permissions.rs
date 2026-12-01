@@ -160,7 +160,7 @@ pub fn grants(session: &Value, scope: &str) -> bool {
 pub fn required(method: &str) -> Option<&'static str> {
     Some(match method {
         "preview.close" => "preview:operate",
-        "preview.stopLocalServer" => "terminal:operate",
+        "preview.stopLocalServer" | "workspace.approveLayoutCommands" => "terminal:operate",
         "server.runStorageCleanup" | "server.checkOtlpEndpoint" => "settings:write",
         "sourceControl.signInStart" | "sourceControl.signInWait" | "sourceControl.signInCancel" => "settings:write",
         "server.refreshProviders" => "orchestration:read",
@@ -186,6 +186,7 @@ pub fn required(method: &str) -> Option<&'static str> {
         | "git.preparePullRequestThread"
         | "vcs.createWorktree"
         | "vcs.removeWorktree"
+        | "workspace.addTaskFolderRepository"
         | "vcs.createRef"
         | "vcs.switchRef"
         | "vcs.init" => "source-control:write",

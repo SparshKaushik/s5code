@@ -336,10 +336,14 @@ fn selected_repository(app: &App) -> Option<crate::workspaces::repositories::Rep
     if !git_scope(&app.ui.panel.diff.scope) {
         return None;
     }
-    let targets = crate::workspaces::repositories::diff_targets(app);
     let requested = app.ui.panel.diff.repository_path.as_deref();
+    let plain = thread_folder_is_repo(app) == Some(false);
+    if requested.is_none() && !plain {
+        return None;
+    }
+    let targets = crate::workspaces::repositories::diff_targets(app);
     targets.iter().find(|repo| Some(repo.path.as_str()) == requested).cloned()
-        .or_else(|| (thread_folder_is_repo(app) == Some(false)).then(|| targets.into_iter().next()).flatten())
+        .or_else(|| plain.then(|| targets.into_iter().next()).flatten())
 }
 
 pub(super) fn repository_cwd(app: &App) -> Option<String> {
@@ -353,6 +357,13 @@ pub(super) fn is_repo(app: &App) -> Option<bool> {
         return Some(true);
     }
     thread_folder_is_repo(app)
+}
+
+fn repository_file(app: &App, file: &str) -> Option<String> {
+    let cwd = repository_cwd(app)?;
+    let root = app.state().vcs.get(&cwd).and_then(|v| v["local"]["workingTree"]["rootPath"].as_str()).unwrap_or(&cwd);
+    let relative = file_menu::resolve_diff_path(file, Some(root), None)?;
+    Some(format!("{}/{relative}", root.trim_end_matches(['/', '\\'])))
 }
 
 fn context(app: &App) -> Option<(String, String)> {
@@ -481,7 +492,7 @@ pub fn load(app: &mut App) {
         ui.folds.clear();
         ui.touched = false;
         ui.folded_dirs.clear();
-        ui.file_menu = file_menu::State::default();
+        file_menu::dismiss(&mut ui.file_menu);
         apply(app);
     }
     app.ui.panel.diff.loaded_cwd = Some(cwd.clone());
@@ -2248,6 +2259,28 @@ mod tests {
         // The thread's own branch isn't a base; its remote twin still is.
         let labels: Vec<String> = base_choices(&refs, Some("main")).into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["wip", "upstream/main", "origin/main", "origin/release"]);
+    }
+
+    #[test]
+    fn git_requests_use_the_worktree_of_the_selected_repository() {
+        let mut app = App::new();
+        (crate::shell::SCENES[1].1)(&mut app);
+        crate::workspaces::repositories::scene(&mut app);
+        let targets = crate::workspaces::repositories::diff_targets(&app);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(selected_repository(&app).unwrap().cwd, targets[0].cwd);
+        let (mut net, sent) = s5_net::Net::in_memory_sent("http://local.test");
+        *net.state_mut() = app.state().clone();
+        app.src = crate::data::Source::Live(net);
+
+        app.ui.panel.diff.scope = Scope::Unstaged;
+        select_repository(&mut app, Some(targets[1].path.clone()));
+        let (_, method, parameters) = sent.requests().pop().unwrap();
+        assert_eq!(method, "review.getDiffPreview");
+        assert_eq!(parameters["cwd"], targets[1].cwd);
+        assert_eq!(parameters["sourceKind"], "working-tree");
+        assert_eq!(repository_file(&app, "src/main.rs"), Some(format!("{}/src/main.rs", targets[1].cwd)));
+        assert_eq!(repository_file(&app, "../outside.rs"), None);
     }
 
     #[test]

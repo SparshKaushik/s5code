@@ -731,8 +731,7 @@ fn worktree_base(s: &App, run: &DraftRun) -> Option<String> {
     run.base.clone().or_else(|| vcs(s).and_then(|v| v["local"]["refName"].as_str()).map(str::to_string))
 }
 
-/// Takes the sending draft's run context: a new worktree (`prepareWorktree`) as the launch's
-/// `workspaceStrategy`, or `None` to run in the checkout.
+/// Whether the sending draft's chosen strategy creates a worktree.
 pub(crate) fn creates_worktree(s: &App) -> bool {
     let Some(project) = composer::ctx(s).project else { return false };
     let preset = s.ui.chat.home.workspace.as_ref().filter(|(id, _)| project["id"] == *id);
@@ -740,6 +739,8 @@ pub(crate) fn creates_worktree(s: &App) -> bool {
         && draft_run(s).is_some_and(|run| run.worktree && worktree_base(s, &run).is_some())
 }
 
+/// Takes the sending draft's run context: a new worktree (`prepareWorktree`) as the launch's
+/// `workspaceStrategy`, or `None` to run in the checkout.
 pub fn take_draft_workspace(s: &mut App) -> Option<Value> {
     let run = draft_run(s)?;
     let key = composer::draft_key(s, s.frame_route());

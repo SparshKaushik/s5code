@@ -271,6 +271,61 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_waits_for_the_exact_approval_to_be_saved() {
+        let mut app = App::new();
+        let (mut net, sent) = s5_net::Net::in_memory_sent("http://local.test");
+        net.state_mut().conn = s5_net::Conn::Open;
+        net.state_mut().shell_ready = true;
+        app.src = crate::data::Source::Live(net);
+        let environment = app.ui.env.active.clone();
+        crate::settings::permissions::set_session(
+            &mut app,
+            &environment,
+            json!({
+                "authenticated": true,
+                "permissions": ["filesystem:read", "terminal:operate"]
+            }),
+        );
+        let project = Checkout::new(&environment, "project");
+        let draft = crate::chat::composer::draft_key(&app, app.frame_route());
+        assert!(check(&mut app, project, "Project".into(), draft, |app| {
+            app.ui.shell.panel_open = true
+        }));
+        let (id, method, input) = sent.requests().pop().unwrap();
+        assert_eq!(method, "workspace.layoutCommands");
+        assert_eq!(input, json!({"projectId": "project"}));
+
+        app.src.net().unwrap().put_reply(
+            id,
+            Ok(json!({"commands": [
+                {"kind": "create", "command": "  setup\npath  ", "approved": false},
+                {"kind": "remove", "command": "remove", "approved": true}
+            ]})),
+        );
+        assert!(poll(&mut app));
+        assert!(sent.requests().is_empty());
+        assert!(!app.ui.shell.panel_open);
+
+        respond(&mut app, id, true);
+        let (save_id, method, input) = sent.requests().pop().unwrap();
+        assert_eq!(method, "workspace.approveLayoutCommands");
+        assert_eq!(
+            input,
+            json!({"projectId": "project", "approvals": [
+                {"kind": "create", "command": "  setup\npath  "}
+            ]})
+        );
+        assert!(!app.ui.shell.panel_open);
+        app.src
+            .net()
+            .unwrap()
+            .put_reply(save_id, Ok(json!({"commands": []})));
+        assert!(poll(&mut app));
+        assert!(app.ui.shell.panel_open);
+        assert!(!busy(&app));
+    }
+
+    #[test]
     fn a_stale_answer_cannot_approve_or_cancel_a_later_request() {
         let mut app = App::new();
         scene(&mut app);

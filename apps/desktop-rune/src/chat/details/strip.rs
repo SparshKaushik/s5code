@@ -17,7 +17,9 @@ pub(super) const BRANCH: &str = "strip-branch";
 
 /// The checkout's local status while it is a repository (`isGitRepo`).
 fn repo(s: &App) -> Option<&Value> {
-    vcs(s).map(|v| &v["local"]).filter(|v| v["isRepo"] == true)
+    vcs(s).map(|v| &v["local"]).filter(|v| {
+        v["isRepo"] == true && crate::workspaces::repositories::project_is_worktree(s) != Some(false)
+    })
 }
 
 /// shouldShowEnvironmentIndicator: a choice of machines, or a project away from this one.
