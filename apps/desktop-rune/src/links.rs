@@ -227,15 +227,82 @@ pub fn is_app_link(url: &str) -> bool {
     parse(url).is_some() || thread_link(url).is_some() || pairing_link(url).is_some() || codex_callback::read_handoff(url).is_some() || s5_net::cloud::clerk::callback(url).is_some() || resume_route(url).is_some()
 }
 
-/// `resumeProviderAuth`: a sign-in page sending the person back to the app's settings.
-fn resume_route(url: &str) -> Option<Route> {
+/// Where an app link lands: the app's home, or a Settings page with the scope its query keeps
+/// (`project`, `machine` or `environmentId`, the provider `instanceId`) and the setting its
+/// anchor names.
+#[derive(Debug, PartialEq, Clone)]
+enum AppRoute {
+    Home,
+    Settings { page: String, project: Option<String>, machine: Option<String>, instance: Option<String>, anchor: Option<String> },
+}
+
+/// `resumeProviderAuth`: a sign-in page sending the person back to the app's settings, and the
+/// `/projects/$projectKey` route, which opens Settings > Projects scoped to that project.
+fn resume_route(url: &str) -> Option<AppRoute> {
+    if let Some(key) = project_route(url) {
+        return Some(AppRoute::Settings { page: "projects".into(), project: Some(key), machine: None, instance: None, anchor: None });
+    }
     let sanitized = codex_callback::return_url(url)?;
+    let parsed = s5_net::url::Url::parse(&sanitized).ok()?;
     let path = sanitized.strip_prefix("s5code://app")?.split(['?', '#']).next().unwrap_or("");
-    Some(match path.strip_prefix("/settings").map(|p| p.trim_start_matches('/')) {
-        Some("") => Route::Settings("general".into()),
-        Some(page) => Route::Settings(page.split('/').next().unwrap_or(page).into()),
-        None => Route::Home { project_id: None },
+    let page = match path.strip_prefix("/settings").map(|p| p.trim_start_matches('/')) {
+        Some("") => "general",
+        Some(page) => page.split('/').next().unwrap_or(page),
+        None => return Some(AppRoute::Home),
+    };
+    let param = |k: &str| parsed.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.trim().to_owned()).filter(|v| !v.is_empty());
+    // The sign-in sanitizer drops every anchor; one naming a setting on this page is kept.
+    let hash = s5_net::url::Url::parse(url.trim()).ok().and_then(|u| u.fragment().map(str::to_owned));
+    let anchor = hash.and_then(|id| crate::settings::search::anchor(&id)).filter(|(to, _)| *to == crate::settings::canonical(page)).map(|(_, title)| title.to_owned());
+    Some(AppRoute::Settings {
+        page: page.to_owned(),
+        project: param("project"),
+        machine: param("machine").or_else(|| param("environmentId")),
+        instance: param("instanceId"),
+        anchor,
     })
+}
+
+/// `/projects/$projectKey` on the app's own origin: the project key, decoded.
+fn project_route(url: &str) -> Option<String> {
+    let parsed = s5_net::url::Url::parse(url.trim()).ok()?;
+    if parsed.scheme() != "s5code" || parsed.host_str() != Some("app") || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let key = parsed.path().strip_prefix("/projects/")?.trim_end_matches('/');
+    let key = crate::chat::timeline::md_links::percent_decode(key);
+    (!key.is_empty() && !key.contains('/')).then_some(key)
+}
+
+/// A settings link's project: its id, else the project whose sidebar group has that key (web's
+/// `projectKey`), this machine's first. An unknown key stays, so Settings says it is gone.
+fn settings_project(s: &App, key: &str) -> String {
+    let projects = &s.state().projects;
+    if projects.iter().any(|p| p["id"] == key) {
+        return key.to_owned();
+    }
+    let grouping = crate::shell::sidebar::folders::Grouping::read(s);
+    let mut members: Vec<&serde_json::Value> = projects.iter().filter(|p| grouping.key(p) == key).collect();
+    members.sort_by_key(|p| crate::env::of(s, p) != crate::env::LOCAL);
+    members.first().map_or_else(|| key.to_owned(), |p| data::s(p, "id").to_owned())
+}
+
+fn open_app_route(s: &mut App, route: AppRoute) {
+    let AppRoute::Settings { page, project, machine, instance, anchor } = route else {
+        s.navigate(Route::Home { project_id: None });
+        return;
+    };
+    match anchor {
+        Some(title) => crate::settings::open_setting(s, &page, &title),
+        None => s.navigate(Route::Settings(page)),
+    }
+    if project.is_some() || machine.is_some() {
+        let project = project.map(|key| settings_project(s, &key));
+        crate::settings::scope::select(s, project, machine);
+    }
+    if let Some(instance) = instance {
+        s.ui.settings.provider = Some(instance);
+    }
 }
 
 /// `promptLinkAppPath` + `parseNewThreadLink` for new-thread and pull-request links. `None` when
@@ -351,7 +418,7 @@ pub fn open(s: &mut App, url: &str) -> bool {
         return true;
     }
     if let Some(route) = resume_route(url) {
-        s.navigate(route);
+        open_app_route(s, route);
         return true;
     }
     if let Some(pairing_url) = pairing_link(url) {
@@ -1002,15 +1069,47 @@ mod tests {
         assert_eq!(model(&s), Some(("opencode".into(), "opencode/beam-free".into())), "FAILED: a provider not ready here leaves the model alone");
     }
 
+    fn settings(page: &str) -> AppRoute {
+        AppRoute::Settings { page: page.into(), project: None, machine: None, instance: None, anchor: None }
+    }
+
     #[test]
     fn sign_in_return_links_resume_in_settings() {
-        assert_eq!(resume_route("s5code://app/settings/providers?instanceId=work"), Some(Route::Settings("providers".into())));
-        assert_eq!(resume_route("s5code://app/settings"), Some(Route::Settings("general".into())));
-        assert_eq!(resume_route("s5code://app/welcome#agents:env-1"), Some(Route::Home { project_id: None }));
+        let providers = AppRoute::Settings { instance: Some("work".into()), ..settings("providers") };
+        assert_eq!(resume_route("s5code://app/settings/providers?instanceId=work"), Some(providers));
+        assert_eq!(resume_route("s5code://app/settings"), Some(settings("general")));
+        assert_eq!(resume_route("s5code://app/welcome#agents:env-1"), Some(AppRoute::Home));
         for other in ["t3code://app/settings", "s5code://app/threads/1", "https://app.t3.codes/settings", "s5code://new?prompt=x"] {
             assert_eq!(resume_route(other), None, "{other}");
         }
         assert!(is_app_link("s5code://app/settings/providers"));
+    }
+
+    #[test]
+    fn settings_links_keep_their_scope_and_anchor_and_projects_links_scope_settings() {
+        let scoped = resume_route("s5code://app/settings/worktrees?project=p1&machine=box&secret=1#storage-worktrees");
+        let expected = AppRoute::Settings { project: Some("p1".into()), machine: Some("box".into()), anchor: Some("Worktree cleanup".into()), ..settings("worktrees") };
+        assert_eq!(scoped, Some(expected));
+        assert_eq!(resume_route("s5code://app/settings/general#storage-worktrees"), Some(settings("general")), "FAILED: an anchor on another page is dropped");
+        assert_eq!(resume_route("s5code://app/settings/general#nope"), Some(settings("general")));
+        let project = AppRoute::Settings { project: Some("github.com/acme/api".into()), ..settings("projects") };
+        assert_eq!(resume_route("s5code://app/projects/github.com%2Facme%2Fapi"), Some(project));
+        for other in ["s5code://app/projects/", "s5code://app/projects/a/b", "s5code://other/projects/a", "https://app.t3.codes/projects/a"] {
+            assert_eq!(resume_route(other), None, "{other}");
+        }
+        assert!(is_app_link("s5code://app/projects/p1"));
+    }
+
+    #[test]
+    fn a_projects_link_opens_project_settings_on_that_project() {
+        use serde_json::json;
+        let mut s = ready(vec![json!({"id": "p1", "title": "api", "workspaceRoot": "/home/me/api"})], vec![]);
+        assert!(open(&mut s, "s5code://app/projects/p1"));
+        assert_eq!(s.route, Route::Settings("projects".into()));
+        assert_eq!(s.ui.settings.project.as_deref(), Some("p1"));
+        assert!(open(&mut s, "s5code://app/settings/providers?instanceId=codex_work"));
+        assert_eq!(s.ui.settings.provider.as_deref(), Some("codex_work"));
+        assert_eq!(s.ui.settings.project.as_deref(), Some("p1"), "FAILED: a link without a scope leaves the current one");
     }
 
     #[test]
