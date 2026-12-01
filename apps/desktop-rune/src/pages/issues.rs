@@ -1299,7 +1299,7 @@ mod tests {
         assert_eq!(keys, ["2", "1"], "newest first, the repeat replaced in place");
         assert_eq!(field(&page.entries[1], "title"), "Renamed");
         assert_eq!(page.cursors.keys().collect::<Vec<_>>(), ["linear.app ENG"], "only the asked cursor moved");
-        assert_eq!((page.errors.len(), page.more_failure), (1, None));
+        assert_eq!((page.errors.len(), page.more_failure.clone()), (1, None));
         let retried = continue_page(&page, Ok(json!({"entries": [], "errors": [], "nextCursors": {}})), &asked);
         assert!(retried.errors.is_empty(), "a retry that works takes the earlier continuation's error away");
     }
