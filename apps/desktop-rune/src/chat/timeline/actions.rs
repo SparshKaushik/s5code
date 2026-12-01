@@ -203,6 +203,13 @@ pub(super) fn stamp(app: &App, iso: &str, t: &T) -> El {
     text(timestamp(iso, app.now_ms, Zone::Local, h12)).font(theme::TEXT_XS).color(t.c.muted_foreground).help(full_timestamp(iso, Zone::Local, h12))
 }
 
+/// What the rows under prompts and replies read of the rewinds and forks in flight, for the
+/// timeline rows' memo versions.
+pub(super) fn memo_state(app: &App, thread: &str) -> (bool, bool, bool, bool) {
+    let state = &app.ui.chat.timeline.actions;
+    (running(app, thread), rewinding(app, thread), state.forks.is_empty(), state.landing.is_empty())
+}
+
 fn running(app: &App, thread: &str) -> bool {
     app.state().thread_views.get(thread).is_some_and(|v| {
         rows::array(&v.projection, "runs").iter().any(|r| matches!(s(r, "status"), "preparing" | "queued" | "starting" | "running" | "waiting"))

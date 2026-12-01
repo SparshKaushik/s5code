@@ -82,6 +82,11 @@ pub fn shown<'a>(app: &'a App, thread: &str, p: &Value) -> Vec<&'a Value> {
     messages.iter().filter(|(t, m)| t == thread && !echoed(p, s(m, "id"))).map(|(_, m)| m).collect()
 }
 
+/// The sent message `id`, while it waits for its echo.
+pub(super) fn sent<'a>(app: &'a App, id: &str) -> Option<&'a Value> {
+    app.ui.chat.timeline.pending.messages.iter().map(|(_, m)| m).find(|m| s(m, "id") == id)
+}
+
 /// The message `thread`'s new turn anchors on.
 pub fn anchor<'a>(app: &'a App, thread: &str) -> Option<&'a str> {
     app.ui.chat.timeline.pending.anchor.as_ref().filter(|(t, _)| t == thread).map(|(_, id)| id.as_str())

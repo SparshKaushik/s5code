@@ -96,7 +96,7 @@ pub fn targets(app: &App) -> Vec<String> {
     let (Some(q), Route::Thread(id)) = (query(app), app.frame_route()) else { return Vec::new() };
     let Some(view) = app.state().thread_views.get(id) else { return Vec::new() };
     let mut out = Vec::new();
-    let rows = rows::derive(&view.projection, app.now_ms);
+    let rows = rows::derive(&view.projection);
     for (row, key) in rows.iter().zip(super::row_keys(&rows)) {
         let n = row_matches(row, q);
         out.extend(std::iter::repeat_n(key, n));
@@ -113,19 +113,27 @@ pub struct Marks<'a> {
     dark: bool,
 }
 
+/// Each row's first match index for the open bar, None for a row without matches; None at all
+/// while the bar has no query.
+pub fn starts<'r>(app: &App, rows: impl Iterator<Item = Row<'r>>) -> Option<Vec<Option<usize>>> {
+    let q = query(app)?;
+    let mut base = 0;
+    Some(
+        rows.map(|row| {
+            let n = row_matches(&row, q);
+            let start = (n > 0).then_some(base);
+            base += n;
+            start
+        })
+        .collect(),
+    )
+}
+
 impl<'a> Marks<'a> {
-    /// Per-row marks for the open bar, with each row's starting index.
-    pub fn for_rows(app: &'a App, rows: &[Row], dark: bool) -> Vec<Option<Marks<'a>>> {
-        let Some(q) = query(app) else { return rows.iter().map(|_| None).collect() };
-        let mut base = 0;
-        rows.iter()
-            .map(|row| {
-                let n = row_matches(row, q);
-                let marks = (n > 0).then(|| Marks { query: q, active: app.ui.chat.timeline.find.active, next: Cell::new(base), dark });
-                base += n;
-                marks
-            })
-            .collect()
+    /// A row's marks, numbered from `base` (`starts`); None once the bar has no query.
+    pub fn at(app: &'a App, base: usize, dark: bool) -> Option<Marks<'a>> {
+        let q = query(app)?;
+        Some(Marks { query: q, active: app.ui.chat.timeline.find.active, next: Cell::new(base), dark })
     }
 
     fn take(&self) -> usize {
@@ -180,7 +188,7 @@ pub fn offset(app: &App) -> f32 {
 fn reveal(app: &mut App, tx: &mut Tx) {
     let active = app.ui.chat.timeline.find.active;
     let fold = match (query(app), app.frame_route()) {
-        (Some(q), Route::Thread(id)) => app.state().thread_views.get(id).and_then(|v| fold_at(&rows::derive(&v.projection, app.now_ms), q, active)),
+        (Some(q), Route::Thread(id)) => app.state().thread_views.get(id).and_then(|v| fold_at(&rows::derive(&v.projection), q, active)),
         _ => None,
     };
     if let Some(fold) = fold {

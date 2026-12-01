@@ -51,8 +51,11 @@ pub struct State {
     rail_focused: bool,
     cache: RefCell<Option<(Stamp, Rc<[Item]>)>>,
     /// The items whose prompts are in the timeline's viewport, by thread; set from the list's
-    /// visible rows only when it changes.
+    /// visible rows without a view run.
     pub(super) in_view: Option<(String, Range<usize>)>,
+    /// Each strip's in-view brightness, set as the list scrolls so the rail repaints without a
+    /// view run.
+    lit: RefCell<Vec<rune::Live<f32>>>,
 }
 
 /// isAttachmentOnlyBootstrapPrompt, `Ultrathink:` prefix allowed.
@@ -104,7 +107,7 @@ fn items(app: &App, thread: &str) -> Option<Rc<[Item]>> {
     if hit.is_some() {
         return hit;
     }
-    let rows = rows::derive(p, app.now_ms);
+    let rows = rows::derive(p);
     let items: Rc<[Item]> = derive(&rows, &super::row_keys(&rows)).into();
     *cache.borrow_mut() = Some(((thread.to_owned(), counts, view.has_more_history), items.clone()));
     Some(items)
@@ -205,17 +208,41 @@ fn reading(in_view: &Range<usize>) -> Option<usize> {
     if in_view.is_empty() { in_view.start.checked_sub(1) } else { Some(in_view.start) }
 }
 
+/// Whether Previous turn and Next turn have somewhere to go, which the view draws.
+fn reach(in_view: &Range<usize>, n: usize) -> (bool, bool) {
+    let current = reading(in_view).filter(|&i| i < n);
+    (current.is_some_and(|c| c > 0), current.is_some_and(|c| c + 1 < n))
+}
+
+/// Brightens the strips of the prompts in view.
+fn light(lit: &[rune::Live<f32>], in_view: &Range<usize>) {
+    for (index, strip) in lit.iter().enumerate() {
+        strip.set(if in_view.contains(&index) { 1.0 } else { 0.0 });
+    }
+}
+
 /// The routed timeline's visible rows (its `on_visible_rows`, as timeline row indexes): keeps
-/// the prompts in view, asking for a view run only when they change.
+/// the prompts in view and lights their strips, asking for a view run only when Previous or
+/// Next turn starts or stops having somewhere to go.
 pub(super) fn seen(app: &mut App, thread: &str, rows: Range<usize>) -> bool {
     let Some(items) = items(app, thread) else { return false };
     let range = visible_items(&items, rows);
     let state = &mut app.ui.chat.timeline.minimap;
+    let before = state.in_view.as_ref().filter(|(at, _)| at == thread).map(|(_, r)| reach(r, items.len()));
     if state.in_view.as_ref().is_some_and(|(at, r)| at == thread && *r == range) {
         return false;
     }
+    light(&state.lit.borrow(), &range);
+    let after = reach(&range, items.len());
     state.in_view = Some((thread.to_owned(), range));
-    true
+    before != Some(after)
+}
+
+/// The turn being read in `thread` now, which handlers ask as they run: the list scrolls
+/// without running the view.
+fn current_in(app: &App, thread: &str, n: usize) -> Option<usize> {
+    let state = &app.ui.chat.timeline.minimap;
+    state.in_view.as_ref().filter(|(at, _)| at == thread).and_then(|(_, r)| reading(r)).filter(|&i| i < n)
 }
 
 fn jump(app: &mut App, tx: &mut Tx, list: &str, items: &[Item], fallback: Option<usize>) {
@@ -242,7 +269,15 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
     let active = app.ui.chat.timeline.minimap.active.filter(|&i| i < n);
     let list = format!("timeline-{thread}");
     let in_view = app.ui.chat.timeline.minimap.in_view.as_ref().filter(|(at, _)| at == thread).map_or(0..0, |(_, r)| r.clone());
-    let current = reading(&in_view).filter(|&i| i < n);
+    let (has_previous, has_next) = reach(&in_view, n);
+    let lit = {
+        let mut lit = app.ui.chat.timeline.minimap.lit.borrow_mut();
+        if lit.len() != n {
+            lit.resize_with(n, || rune::Live::new(0.0));
+            light(&lit, &in_view);
+        }
+        lit.clone()
+    };
 
     let mut strips = el().w(hit).h(rail_h).child(el().absolute(STRIP_LEFT, 0.0).w(1.0).h(rail_h).fill(t.c.border.alpha_mul(0.15)));
     for index in 0..n {
@@ -255,9 +290,9 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
         };
         let tone = if distance == Some(0) { 0.6 } else { 0.25 };
         let strip = el().absolute(0.0, top(index, n, rail_h) - 1.0).w(w).h(2.0).radius(radius::FULL).fill(t.c.muted_foreground.alpha_mul(tone));
-        // A prompt in view brightens its strip (`data-in-view`).
-        let lit = in_view.contains(&index).then(|| el().w_full().h_full().radius(radius::FULL).fill(t.c.foreground.alpha_mul(0.55)));
-        strips = strips.child(strip.children(lit));
+        // A prompt in view brightens its strip (`data-in-view`), as the list scrolls.
+        let bright = el().w_full().h_full().radius(radius::FULL).fill(t.c.foreground.alpha_mul(0.55)).live_opacity(&lit[index]);
+        strips = strips.child(strip.child(bright));
     }
     if !persistent && active.is_none() {
         strips = strips.group_opacity(0.0, 1.0);
@@ -284,18 +319,23 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
                 state.active = index;
             }
         })
-        .on_focus_change(move |app: &mut App, focused, _: &mut Tx| {
-            let state = &mut app.ui.chat.timeline.minimap;
-            state.rail_focused = focused;
-            state.active = focused.then(|| state.active.unwrap_or(current.unwrap_or(0)));
+        .on_focus_change({
+            let thread = thread.clone();
+            move |app: &mut App, focused, _: &mut Tx| {
+                let current = current_in(app, &thread, n);
+                let state = &mut app.ui.chat.timeline.minimap;
+                state.rail_focused = focused;
+                state.active = focused.then(|| state.active.unwrap_or(current.unwrap_or(0)));
+            }
         })
         .on_press_tx(move |app: &mut App, tx| {
             jump(app, tx, &press_list, &press_items, None);
             tx.blur();
         })
         .on_key({
-            let (items, list) = (items.clone(), list.clone());
+            let (items, list, thread) = (items.clone(), list.clone(), thread.clone());
             move |app: &mut App, e: &KeyEvent, tx: &mut Tx| {
+                let current = current_in(app, &thread, n);
                 if e.key == Key::Enter || matches!(&e.key, Key::Text(text) if text == " ") {
                     if !tx.key_repeat() {
                         jump(app, tx, &list, &items, Some(current.unwrap_or(0)));
@@ -320,24 +360,33 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> Option<El> {
         .w(hit)
         .h(rail_h)
         .hover_group()
-        .on_hover_change(move |app: &mut App, inside, _: &mut Tx| {
-            if !inside {
-                let state = &mut app.ui.chat.timeline.minimap;
-                state.active = state.rail_focused.then(|| current.unwrap_or(0));
+        .on_hover_change({
+            let thread = thread.clone();
+            move |app: &mut App, inside, _: &mut Tx| {
+                if !inside {
+                    let current = current_in(app, &thread, n);
+                    let state = &mut app.ui.chat.timeline.minimap;
+                    state.active = state.rail_focused.then(|| current.unwrap_or(0));
+                }
             }
         })
         .child(rail);
     // TimelineMinimapNavigationButton: above and below the rail, shown while hovered.
     if hit >= NAVIGATION_REACH {
-        let turns = [
-            ("timeline-minimap-previous", "Previous turn", &icons::CHEVRON_UP, current.and_then(|c| c.checked_sub(1)), -22.0),
-            ("timeline-minimap-next", "Next turn", &icons::CHEVRON_DOWN, current.map(|c| c + 1).filter(|&i| i < n), rail_h + 2.0),
+        // Where each goes is read as it's pressed: the turn being read moves as the list scrolls.
+        let turns: [(&str, &str, &'static rune::Icon, bool, fn(usize, usize) -> Option<usize>, f32); 2] = [
+            ("timeline-minimap-previous", "Previous turn", &icons::CHEVRON_UP, has_previous, |c, _| c.checked_sub(1), -22.0),
+            ("timeline-minimap-next", "Next turn", &icons::CHEVRON_DOWN, has_next, |c, n| Some(c + 1).filter(|&i| i < n), rail_h + 2.0),
         ];
-        for (key, label, glyph, target, y) in turns {
-            let mut button = crate::kit::button::Button::new(label).icon(glyph).size("icon-micro").variant("ghost-muted").disabled(target.is_none()).build(t).help(label);
-            if let Some(index) = target {
-                let (list, row) = (list.clone(), items[index].key.clone());
-                button = button.on_press_tx(move |_: &mut App, tx| tx.scroll_center_in(list.clone(), row.clone()));
+        for (key, label, glyph, reachable, step, y) in turns {
+            let mut button = crate::kit::button::Button::new(label).icon(glyph).size("icon-micro").variant("ghost-muted").disabled(!reachable).build(t).help(label);
+            if reachable {
+                let (list, items, thread) = (list.clone(), items.clone(), thread.clone());
+                button = button.on_press_tx(move |app: &mut App, tx| {
+                    if let Some(item) = current_in(app, &thread, n).and_then(|c| step(c, n)).and_then(|i| items.get(i)) {
+                        tx.scroll_center_in(list.clone(), item.key.clone());
+                    }
+                });
             }
             root = root.child(el().key(key).absolute(-6.0, y).hover_group().child(button.group_opacity(0.0, 1.0)));
         }

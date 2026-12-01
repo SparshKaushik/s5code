@@ -147,7 +147,7 @@ impl Loaded {
 
 
     /// What a memoized view of this media reads, so it rebuilds when it changes.
-    fn stamp(&self) -> String {
+    pub(super) fn stamp(&self) -> String {
         let player = self.player.as_ref().map(|p| format!("{:?}{}{:?}", p.state(), p.is_playing(), p.natural_size()));
         #[cfg(not(target_os = "macos"))]
         let player = player.or_else(|| self.soft.as_ref().map(|p| format!("{:?}{}{:?}", p.status(), p.is_playing(), p.natural_size())));

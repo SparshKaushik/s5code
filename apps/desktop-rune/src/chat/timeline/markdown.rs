@@ -314,6 +314,12 @@ fn memoized(app: &App, source: &str, id: &str, t: &T, ink: rune::Color, run: boo
     rune::memo(format!("md-{id}"), version, || build(app, source, id, t, None, ink, run))
 }
 
+/// What a message's Markdown reads beyond its source and the theme (pictures, typeset math),
+/// for its timeline row's memo version.
+pub(super) fn signals(app: &App, source: &str) -> (String, u64) {
+    (media::signature(app, source), super::katex::signature(app, source))
+}
+
 /// A reply, with find-in-thread matches painted (rows with marks build fresh while the bar is
 /// open), its text a quote source for the Cite toolbar; once finished, its shell code blocks can
 /// run in the thread's terminal.

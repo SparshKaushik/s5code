@@ -265,6 +265,10 @@ pub(super) struct Opening<'a> {
 
 impl Opening<'_> {
     /// Whether timeline user row `item` is the script this opening replaces.
+    pub(super) fn message_id(&self) -> &str {
+        self.message_id
+    }
+
     pub(super) fn opens(&self, item: &Value) -> bool {
         let id = if s(item, "messageId").is_empty() { s(item, "id") } else { s(item, "messageId") };
         id == self.message_id
