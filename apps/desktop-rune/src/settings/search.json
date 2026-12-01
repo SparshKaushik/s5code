@@ -741,6 +741,14 @@
   ]
  },
  {
+  "id": "text-generators",
+  "title": "Text generators",
+  "to": "providers",
+  "terms": [
+   "model api api key openai openrouter anthropic ollama lm studio custom endpoint base url thread titles commit messages"
+  ]
+ },
+ {
   "id": "cursor-keychain-usage",
   "title": "Cursor account usage",
   "to": "providers",

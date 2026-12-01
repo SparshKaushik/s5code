@@ -190,7 +190,7 @@ fn apply_patch(settings: &mut Value, patch: &Value) {
     for (key, next) in patch.as_object().into_iter().flatten() {
         if matches!(
             key.as_str(),
-            "providerInstances" | "projectSettingsOverrides" | "secretProviders" | "usageLimitSources"
+            "providerInstances" | "projectSettingsOverrides" | "secretProviders" | "usageLimitSources" | "textGenerators"
         ) {
             if !settings[key].is_object() {
                 settings[key] = json!({});
@@ -1842,6 +1842,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-providers-add-hub-secret-invalid", |s| {
         scene(s, "providers");
         providers::scene_usage(s, "add-secret-invalid");
+    }),
+    ("settings-providers-text-generator-add", |s| {
+        scene(s, "providers");
+        providers::text_generators::scene(s, Some(0));
+    }),
+    ("settings-providers-text-generator-use", |s| {
+        scene(s, "providers");
+        providers::text_generators::scene(s, Some(1));
     }),
     ("settings-providers-remove-hub", |s| {
         scene(s, "providers");

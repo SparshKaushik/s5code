@@ -3313,8 +3313,9 @@ pub fn provider_icon(t: &T, driver: &str, size: f32) -> El {
     use provider_icons::*;
     let ink = if t.dark { Color::WHITE } else { Color::BLACK };
     match driver {
-        "codex" => icon(&OPENAI, size).color(ink),
-        "claudeAgent" => icon(&CLAUDE, size).color(srgb("#d97757")),
+        // `openai` and `anthropic` are text generator brands.
+        "codex" | "openai" => icon(&OPENAI, size).color(ink),
+        "claudeAgent" | "anthropic" => icon(&CLAUDE, size).color(srgb("#d97757")),
         "acpRegistry" => icon(&ACP_REGISTRY, size).color(ink),
         "opencode" => {
             let (outer, inner) = if t.dark { ("#F1ECEC", "#4B4646") } else { ("#211E1E", "#CFCECD") };

@@ -161,7 +161,7 @@ pub fn required(method: &str) -> Option<&'static str> {
     Some(match method {
         "preview.close" => "preview:operate",
         "preview.stopLocalServer" => "terminal:operate",
-        "server.runStorageCleanup" | "server.checkOtlpEndpoint" => "settings:write",
+        "server.runStorageCleanup" | "server.checkOtlpEndpoint" | "server.listTextGeneratorModels" => "settings:write",
         "sourceControl.signInStart" | "sourceControl.signInWait" | "sourceControl.signInCancel" => "settings:write",
         "server.refreshProviders" => "orchestration:read",
         "pullRequests.runAction"
