@@ -104,6 +104,8 @@ pub fn select_width(key: &str) -> f32 {
     match key {
         "notificationMode" | "sourceControlWritingStyle.mode" | super::providers::IDLE_KEY => 224.0,
         "sidebarProjectSortOrder" => 176.0,
+        // Web `sm:w-48`.
+        "screenReaderAnnouncements" => 192.0,
         // Web `w-auto`: the trigger fits the current label.
         "sendShortcut" | "followUpBehavior" | "sideThreadOpenTarget" => 0.0,
         k if k.starts_with("snooze::when::") => 128.0,

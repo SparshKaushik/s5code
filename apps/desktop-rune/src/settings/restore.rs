@@ -42,6 +42,8 @@ const ROWS: &[(&str, &[&str])] = &[
     ("Follow-up behavior", &["followUpBehavior"]),
     ("Open subagents and side chats in", &["sideThreadOpenTarget"]),
     ("Tool calls in chat", &["toolCallVisibility"]),
+    ("Screen reader announcements", &["screenReaderAnnouncements"]),
+    ("Screen reader window title", &["screenReaderWindowTitle"]),
     ("Context window indicator", &["contextWindowMeterEnabled"]),
     ("Response streaming", &["responseStreamingMode"]),
     ("Provider update checks", &["enableProviderUpdateChecks"]),

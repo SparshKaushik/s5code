@@ -13,6 +13,7 @@ pub mod quit;
 pub mod slow_requests;
 pub mod star;
 pub mod swipe;
+pub mod title;
 pub mod toast;
 pub(crate) mod workspace;
 
@@ -37,6 +38,7 @@ pub struct Ui {
     pub announcer: announcer::Ui,
     pub star: star::Ui,
     pub confetti: confetti::Ui,
+    pub title: title::Ui,
     /// The appearance last drawn, for the theme editor chord.
     pub dark: std::cell::Cell<bool>,
 }

@@ -151,8 +151,12 @@ fn strip_tags(html: &str) -> String {
 
 /// A reply's opening as plain text (markdownNodeText): a thread autolink reads "a thread".
 fn plain(markdown: &str) -> String {
+    plain_text(markdown.char_indices().nth(PREVIEW_CHARS).map_or(markdown, |(at, _)| &markdown[..at]))
+}
+
+/// `markdownPlainText`: Markdown as the words it shows.
+pub(super) fn plain_text(head: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-    let head = markdown.char_indices().nth(PREVIEW_CHARS).map_or(markdown, |(at, _)| &markdown[..at]);
     let mut out = String::new();
     let mut link: Option<usize> = None;
     for event in Parser::new_ext(head, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {

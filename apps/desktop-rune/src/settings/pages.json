@@ -204,6 +204,29 @@
           ]
         }
       ]
+    },
+    {
+      "title": "Screen reader",
+      "rows": [
+        {
+          "key": "screenReaderAnnouncements",
+          "title": "Screen reader announcements",
+          "description": "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
+          "kind": "select",
+          "options": [
+            ["status", "Status only"],
+            ["messages", "Status and messages"],
+            ["everything", "Everything"]
+          ]
+        },
+        {
+          "key": "screenReaderWindowTitle",
+          "title": "Screen reader window title",
+          "description": "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+          "kind": "switch",
+          "options": []
+        }
+      ]
     }
   ],
   "diffs": [

@@ -472,6 +472,22 @@
   ]
  },
  {
+  "id": "screen-reader-announcements",
+  "title": "Screen reader announcements",
+  "to": "chat",
+  "terms": [
+   "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps"
+  ]
+ },
+ {
+  "id": "screen-reader-window-title",
+  "title": "Screen reader window title",
+  "to": "chat",
+  "terms": [
+   "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval"
+  ]
+ },
+ {
   "id": "provider-update-checks",
   "title": "Provider update checks",
   "to": "maintenance",
