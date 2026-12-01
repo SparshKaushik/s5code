@@ -10,6 +10,7 @@ const ROWS: &[(&str, &[&str])] = &[
     ("Glass opacity", &["glassOpacity"]),
     ("Diff colors", &["diffColorScheme"]),
     ("Chat width", &["chatWidth"]),
+    ("HTML preview width", &["htmlPreviewWidth"]),
     ("Effort display", &["effortDisplay"]),
     ("Render math", &["mathRenderingEnabled"]),
     ("Panel animations", &["panelAnimationDurationMs"]),

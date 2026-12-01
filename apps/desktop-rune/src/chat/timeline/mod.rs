@@ -59,6 +59,8 @@ pub struct Ui {
     /// A side chat pane's own follow state, so its scrolling leaves the chat's alone.
     side_follow: Follow,
     secrets: secret::State,
+    /// The HTML preview span of the lane being drawn (`Lane::html`).
+    html_span: std::cell::Cell<[f32; 2]>,
     feedback: feedback::State,
     mcp_sign_in: mcp_sign_in::State,
     links: link::State,
@@ -524,7 +526,8 @@ fn item_view(app: &App, item: &Value, t: &T) -> El {
     let id = s(item, "id").to_owned();
     let expanded = app.ui.chat.timeline.expanded.contains(&id);
     if let Some(page) = crate::chat::details::html_render::row_view(app, item, t) {
-        return page;
+        let [offset, width] = app.ui.chat.timeline.html_span.get();
+        return if width > 0.0 { col().w(width).ml(offset).child(page) } else { page };
     }
     if let Some(frame) = crate::panel::mcp_app::row_view(app, item, t) {
         return frame;
@@ -1029,6 +1032,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
     };
     let (follow, composer_h, banner_h) = pane(app, cx, thread_id);
     app.ui.chat.timeline.reduced_motion.set(cx.is_reduced_motion());
+    app.ui.chat.timeline.html_span.set(lane.html);
     let visibility = rows::Visibility::of(app);
     let (mut rows, meta) = rows::derive_with_meta(&view.projection, app.now_ms, visibility);
     // Sent messages show at once, until the server's copy takes their place.

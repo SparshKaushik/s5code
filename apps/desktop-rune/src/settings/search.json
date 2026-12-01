@@ -129,6 +129,14 @@
   ]
  },
  {
+  "id": "html-preview-width",
+  "title": "HTML preview width",
+  "to": "appearance",
+  "terms": [
+   "wide full width inline page render chart dashboard artifact centered"
+  ]
+ },
+ {
   "id": "thread-details-items",
   "title": "Thread details",
   "to": "appearance",

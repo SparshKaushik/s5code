@@ -412,7 +412,7 @@ fn pane(s: &App, cx: &mut Cx<App>, t: &T, parent: &str, side: &str) -> El {
         None => content,
         Some(_) => {
             let w = cx.layout_with("side-chat-body", |r| r[2].round()).unwrap_or(WIDTH);
-            let lane = Lane { left: 12.0, width: (w - 24.0).max(0.0), card: false };
+            let lane = Lane { left: 12.0, width: (w - 24.0).max(0.0), card: false, html: [0.0, (w - 24.0).max(0.0)] };
             content.child(
                 col()
                     .key("side-chat-body")

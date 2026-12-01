@@ -323,6 +323,18 @@
           ]
         },
         {
+          "key": "htmlPreviewWidth",
+          "title": "HTML preview width",
+          "description": "Let HTML previews in a chat grow wider than its messages, which stay centered.",
+          "kind": "select",
+          "options": [
+            ["chat", "Match chat (default)"],
+            ["wide", "Wide"],
+            ["full", "Full"]
+          ],
+          "resetLabel": "HTML preview width"
+        },
+        {
           "key": "threadDetailsItems",
           "title": "Thread details",
           "description": "Choose what the thread details card shows. You can also right-click the card.",

@@ -361,6 +361,9 @@ pub struct Lane {
     pub left: f32,
     pub width: f32,
     pub card: bool,
+    /// An HTML preview's span, `[offset from left, width]`: the column's own unless the HTML
+    /// preview width setting lets it grow.
+    pub html: [f32; 2],
 }
 
 pub fn lane(w: f32, h: f32, hidden: bool) -> Lane {
@@ -375,7 +378,21 @@ pub fn lane_max(w: f32, h: f32, hidden: bool, max: f32) -> Lane {
     let right = if card { x - CLEARANCE } else { w - LANE_PADDING };
     let width = centered.min(right - LANE_PADDING).max(0.0);
     let left = ((w - width) / 2.0).min(right - width).max(LANE_PADDING);
-    Lane { left, width, card }
+    Lane { left, width, card, html: [0.0, width] }
+}
+
+impl Lane {
+    /// `layoutChatCanvas`'s HTML preview: up to `max` wide, centered on the column while that
+    /// fits and clear of the details card.
+    pub fn with_html(mut self, w: f32, max: f32) -> Lane {
+        let right = if self.card { w - WIDTH - GAP - CLEARANCE } else { w - LANE_PADDING };
+        let width = max.min(right - LANE_PADDING);
+        if width > self.width {
+            let left = (self.left + (self.width - width) / 2.0).min(right - width).max(LANE_PADDING);
+            self.html = [left - self.left, width];
+        }
+        self
+    }
 }
 
 /// The Chat width setting's `--chat-content-max-width`: 46rem, 72rem, or the whole chat area.
@@ -2310,5 +2327,15 @@ mod tests {
         let l = lane_max(1600.0, 848.0, false, max_width(Some("full")));
         assert_eq!((l.left, l.width), (48.0, 1228.0));
         assert_eq!(max_width(Some("comfortable")), max_width(None));
+    }
+
+    #[test]
+    fn html_previews_grow_past_the_column_but_stay_clear_of_the_card() {
+        let l = lane(1600.0, 848.0, true).with_html(1600.0, max_width(Some("chat")));
+        assert_eq!(l.html, [0.0, l.width], "FAILED: Match chat keeps the column");
+        let l = lane(1600.0, 848.0, true).with_html(1600.0, max_width(Some("wide")));
+        assert_eq!((l.left + l.html[0], l.html[1]), (224.0, 1152.0));
+        let l = lane(1600.0, 848.0, false).with_html(1600.0, max_width(Some("full")));
+        assert_eq!((l.left + l.html[0], l.html[1]), (48.0, 1228.0));
     }
 }
