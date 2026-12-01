@@ -279,6 +279,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("details-items-menu", crate::chat::details::items::scene),
     ("details-items-empty", crate::chat::details::items::scene_empty),
     ("details-servers", crate::chat::details::servers::scene),
+    ("details-machine-load-tasks", crate::chat::details::machine_load::scene),
     ("details-automations", crate::chat::details::automations::scene),
     ("details-lineage", crate::chat::details::lineage::scene),
     ("dialog-native-child-work", crate::chat::details::child_work::scene),

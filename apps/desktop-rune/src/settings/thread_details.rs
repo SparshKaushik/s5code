@@ -13,7 +13,7 @@ pub fn reset(s: &mut App) {
 }
 
 pub fn customized(s: &App) -> bool {
-    !items::is_default(&s.client_settings.values)
+    !items::all_default(&s.client_settings.values)
 }
 
 pub fn control(s: &App, t: &T) -> El {
