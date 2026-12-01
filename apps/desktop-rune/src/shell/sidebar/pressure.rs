@@ -5,11 +5,10 @@
 use std::cell::RefCell;
 
 use rune::{Cursor, El, col, el, icon, row, text};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::icons as i;
-use crate::theme::{self, T, layout};
+use crate::theme::{self, AlphaMul, T, layout};
 use crate::{App, kit};
 
 /// Most actionable first: memory and disk failures end turns, overload only slows them.
@@ -19,8 +18,7 @@ const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// One machine's warning of one kind, hidden on this device.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dismissal {
     environment_id: String,
     kind: String,
@@ -46,6 +44,21 @@ pub struct Strained<'a> {
     kinds: Vec<&'static str>,
 }
 
+impl Dismissal {
+    fn read(v: &Value) -> Option<Dismissal> {
+        Some(Dismissal {
+            environment_id: v["environmentId"].as_str()?.to_owned(),
+            kind: v["kind"].as_str()?.to_owned(),
+            since: v["since"].as_i64(),
+            until: v["until"].as_i64(),
+        })
+    }
+
+    fn json(&self) -> Value {
+        json!({"environmentId": self.environment_id, "kind": self.kind, "since": self.since, "until": self.until})
+    }
+}
+
 thread_local! {
     static DISMISSALS: RefCell<Option<Vec<Dismissal>>> = const { RefCell::new(None) };
 }
@@ -58,11 +71,15 @@ fn prefs() -> rune::prefs::Prefs {
 }
 
 fn dismissals() -> Vec<Dismissal> {
-    DISMISSALS.with(|d| d.borrow_mut().get_or_insert_with(|| prefs().get(DISMISSALS_KEY).unwrap_or_default()).clone())
+    DISMISSALS.with(|d| {
+        d.borrow_mut()
+            .get_or_insert_with(|| prefs().get::<Vec<Value>>(DISMISSALS_KEY).unwrap_or_default().iter().filter_map(Dismissal::read).collect())
+            .clone()
+    })
 }
 
 fn store(next: Vec<Dismissal>) {
-    let _ = prefs().set(DISMISSALS_KEY, &next);
+    let _ = prefs().set(DISMISSALS_KEY, &next.iter().map(Dismissal::json).collect::<Vec<_>>());
     DISMISSALS.with(|d| *d.borrow_mut() = Some(next));
 }
 
@@ -396,7 +413,6 @@ pub fn fixture(thread: &str) -> Value {
 mod tests {
     use super::*;
     use crate::data::Zone;
-    use serde_json::json;
 
     #[test]
     fn only_severe_kinds_warn_and_hides_last_a_time_or_an_episode() {

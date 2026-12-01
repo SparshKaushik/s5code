@@ -13,7 +13,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(unix)]
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 #[cfg(unix)]
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
