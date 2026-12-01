@@ -1743,7 +1743,7 @@ mod tests {
         }
         fn view(s: &crate::App, cx: &mut Cx<crate::App>) -> El {
             VIEWS.with(|n| n.set(n.get() + 1));
-            let lane = crate::chat::details::Lane { left: 0.0, width: 600.0, card: false };
+            let lane = crate::chat::details::Lane { left: 0.0, width: 600.0, card: false, html: [0.0, 600.0] };
             el().size(600.0, 800.0).child(super::view(s, cx, &crate::theme::theme(true), THREAD, &lane))
         }
         let mut app = crate::App::new();
