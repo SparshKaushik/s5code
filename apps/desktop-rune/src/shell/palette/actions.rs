@@ -136,7 +136,35 @@ pub fn thread_items(s: &App) -> Vec<Item> {
         share.fields = keywords(&["share", "guest", "invite", "link", "teammate"]);
         out.push(share);
     }
+    out.extend(thread_op_items(s));
     out
+}
+
+/// `useCommandPaletteThreadActions`: the open thread's menu actions as rows.
+fn thread_op_items(s: &App) -> Vec<Item> {
+    use crate::shell::sidebar::ThreadOp;
+    let Some((thread, ops, operate)) = crate::shell::sidebar::thread_ops(s) else { return vec![] };
+    ops.into_iter()
+        .map(|(op, label)| {
+            let (glyph, command): (&'static rune::Icon, &str) = match op {
+                ThreadOp::Pin => (&icons::PIN, "thread.pin"),
+                ThreadOp::Unpin => (&icons::PIN_OFF, "thread.pin"),
+                ThreadOp::Settle | ThreadOp::Unsettle => (&icons::CIRCLE_CHECK, "thread.settle"),
+                ThreadOp::Wake => (&icons::CLOCK, ""),
+                ThreadOp::RegenerateTitle => (&icons::REFRESH_CW, "thread.regenerateTitle"),
+                ThreadOp::MarkUnread => (&icons::MAIL, ""),
+                ThreadOp::Archive => (&icons::ARCHIVE, ""),
+                ThreadOp::Delete => (&icons::TRASH_2, ""),
+            };
+            let mut v = item(label, "Actions", glyph, "", Action::Thread(op, thread.clone()));
+            if !command.is_empty() {
+                v.shortcut = shortcut_label(s, command);
+            }
+            v.disabled = op.needs_operate() && !operate;
+            v.fields = keywords(&["thread"]);
+            v
+        })
+        .collect()
 }
 
 /// `composerPromptLink`: the open draft's prompt as a new-thread link, and for a GitHub project

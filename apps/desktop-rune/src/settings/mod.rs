@@ -667,7 +667,7 @@ pub fn poll(s: &mut App) -> bool {
         s.ui.settings.active_resources = wanted;
     }
     let ids: Vec<_> = s.ui.settings.pending.keys().copied().collect();
-    if matches!(&s.route, Route::Settings(p) if p == "secrets") && !secrets::enabled() && matches!(s.src, crate::data::Source::Live(_)) {
+    if matches!(&s.route, Route::Settings(p) if p == "secrets") && !secrets::enabled(s) && secrets::all_reported(s) && matches!(s.src, crate::data::Source::Live(_)) {
         s.navigate(Route::Settings("general".into()));
     }
     let diagnostics = matches!(&s.route, Route::Settings(p) if p == "diagnostics") && (diagnostics::tick(s) | resource_telemetry::tick(s));
@@ -893,9 +893,25 @@ fn nav_parent(path: &str) -> &str {
 }
 
 /// Whether this client has the page: a nav entry (Secrets behind its flag) or a detail page.
+/// The page a settings path shows, following web's legacy redirects (`_chat.settings.beta` etc.).
+pub fn canonical(path: &str) -> &str {
+    match path {
+        "" => "general",
+        "beta" => "labs",
+        "integrations" => "browser",
+        "storage" => "maintenance",
+        p => p,
+    }
+}
+
 pub fn has_page(path: &str) -> bool {
-    (path != "secrets" || secrets::enabled())
-        && (NAV.iter().any(|(_, items)| items.iter().any(|(p, _)| *p == path)) || DETAIL.iter().any(|(p, ..)| *p == path))
+    let path = canonical(path);
+    NAV.iter().any(|(_, items)| items.iter().any(|(p, _)| *p == path)) || DETAIL.iter().any(|(p, ..)| *p == path)
+}
+
+/// A page this client has that the connected environments offer now.
+pub fn offered(s: &App, path: &str) -> bool {
+    has_page(path) && (canonical(path) != "secrets" || secrets::enabled(s))
 }
 
 static SNAP_SHOT_ICON: rune::Icon = rune::Icon {
@@ -1087,13 +1103,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     let Route::Settings(path) = &s.route else {
         return el();
     };
-    let path = match path.as_str() {
-        "" => "general",
-        "beta" => "labs",
-        "integrations" => "browser",
-        "storage" => "maintenance",
-        p => p,
-    };
+    let path = canonical(path);
     // The search stays put while the page list under it scrolls.
     let mut nav = col().w_full().px(8.0).pb(8.0).gap(16.0);
     let search = rune::text_input(&s.ui.settings.search, theme::SM_MEDIUM.lh(21.0))
@@ -1161,7 +1171,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
                     .h(16.0),
             );
         }
-        for (target, title) in items.iter().filter(|(p, _)| has_page(p)) {
+        for (target, title) in items.iter().filter(|(p, _)| offered(s, p)) {
             let icon = nav_icon(target);
             let target = target.to_string();
             let active = nav_parent(path) == target;

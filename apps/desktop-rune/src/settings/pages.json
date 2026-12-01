@@ -82,6 +82,14 @@
           "options": []
         },
         {
+          "key": "confirmTerminalClose",
+          "ariaLabel": "Confirm terminal closing",
+          "title": "Terminal close confirmation",
+          "description": "Ask before closing terminals and stopping their running processes.",
+          "kind": "switch",
+          "options": []
+        },
+        {
           "key": "confirmQuit",
           "ariaLabel": "Quit shortcut behavior",
           "title": "Quit shortcut",

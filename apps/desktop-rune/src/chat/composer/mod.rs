@@ -840,6 +840,30 @@ pub fn set_option(s: &mut App, id: &str, value: Value) {
     let d = draft_mut(s);
     d.options.retain(|o| data::s(o, "id") != id);
     d.options.push(json!({"id": id, "value": value}));
+    apply_thread_pick(s);
+}
+
+/// `useApplyThreadModelPick`: a pick on the thread's own provider instance is saved to the
+/// thread now, so a restart or another device keeps it. Another instance replaces the live
+/// session, which may hold an open question, so that pick still waits for a sent message.
+fn apply_thread_pick(s: &mut App) {
+    let Some((thread, pick)) = thread_pick(s) else { return };
+    let Some(net) = s.src.net() else { return };
+    let request = net.dispatch(json!({"type": "thread.metadata.update", "commandId": s5_net::uuid(), "threadId": thread, "modelSelection": pick}));
+    watch(s, request, &thread, "Could not apply model selection.");
+}
+
+/// The thread and the selection to save on it, when the pick changed on its own instance.
+fn thread_pick(s: &App) -> Option<(String, Value)> {
+    let Route::Thread(thread) = route(s) else { return None };
+    let current = &ctx(s).thread?["modelSelection"];
+    let pick = model_selection(s)?;
+    (pick["instanceId"] == current["instanceId"] && pick != *current && crate::chat::can_operate(s)).then_some((thread, pick))
+}
+
+fn set_effort(s: &mut App, effort: String) {
+    draft_mut(s).effort = Some(effort);
+    apply_thread_pick(s);
 }
 
 /// The level `step` places away from `current`, stopping at either end.
@@ -856,7 +880,7 @@ fn step_effort(s: &mut App, step: isize) {
     let Some((_, options)) = effort_options(s) else { return };
     let ids: Vec<String> = options.iter().map(|o| data::s(o, "id").to_owned()).collect();
     if let Some(next) = stepped(&ids, effort(s).as_deref(), step) {
-        draft_mut(s).effort = Some(next);
+        set_effort(s, next);
     }
 }
 
@@ -4163,6 +4187,20 @@ mod tests {
         assert_eq!(stepped(&ids, None, 1), None);
         assert!(mentions_ultrathink("Ultrathink: fix it") && mentions_ultrathink("please ultrathink."));
         assert!(!mentions_ultrathink("ultrathinking") && !mentions_ultrathink("no_ultrathink"));
+    }
+
+    #[test]
+    fn a_pick_on_the_threads_own_instance_is_saved_to_the_thread() {
+        let mut s = App::new();
+        let thread = s.state().threads.iter().find(|t| data::s(&t["modelSelection"], "instanceId") != "").cloned().unwrap();
+        let (id, current) = (data::s(&thread, "id").to_owned(), thread["modelSelection"].clone());
+        s.navigate(Route::Thread(id.clone()));
+        assert_eq!(thread_pick(&s), None, "nothing changed");
+        let instance = data::s(&current, "instanceId").to_owned();
+        draft_mut(&mut s).model = Some((instance.clone(), "another-model".into()));
+        assert_eq!(thread_pick(&s), Some((id, json!({"instanceId": instance, "model": "another-model"}))));
+        draft_mut(&mut s).model = Some(("another-instance".into(), "m".into()));
+        assert_eq!(thread_pick(&s), None, "another instance waits for a sent message");
     }
 
     #[test]

@@ -23,6 +23,7 @@
   "browserProfiles": [],
   "browserDefaultProfileId": "default",
   "confirmQuit": "hold",
+  "confirmTerminalClose": true,
   "confirmThreadArchive": false,
   "confirmThreadDelete": true,
   "confirmThreadUnpin": false,

@@ -110,13 +110,26 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
     }
     let t = e["type"].as_str().unwrap_or("");
     let mut item = e["payload"].clone();
-    if !matches!(
-        t,
-        "thread.visited" | "thread.tags-updated" | "thread.marked-unread"
-    ) {
-        p["updatedAt"] = e["occurredAt"].clone();
+    match t {
+        // Visits, tags and tool overrides are not activity (orchestrationV2Projection).
+        "thread.visited"
+        | "thread.visit-recorded"
+        | "thread.tags-updated"
+        | "thread.tool-overrides-updated"
+        | "thread.marked-unread" => {}
+        // Reordering and PR refreshes keep the orchestrator's activity time.
+        "thread.active-reordered" | "thread.pull-request-synced" | "thread.issue-synced" => {
+            p["updatedAt"] = item["updatedAt"].clone();
+        }
+        _ => p["updatedAt"] = e["occurredAt"].clone(),
     }
     match t {
+        "thread.visit-recorded" => {
+            p["thread"]["lastVisitedAt"] = item["lastVisitedAt"].clone();
+            if !item["opens"].is_null() {
+                p["thread"]["opens"] = item["opens"].take();
+            }
+        }
         "thread.pull-request-link-updated" => {
             if !p["thread"]["pullRequests"].is_array() {
                 let legacy = &p["thread"]["linkedPullRequest"];
@@ -147,6 +160,8 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
         | "thread.active-reordered"
         | "thread.metadata-updated"
         | "thread.pull-request-synced"
+        | "thread.issue-synced"
+        | "thread.tool-overrides-updated"
         | "thread.runtime-mode-updated"
         | "thread.interaction-mode-updated"
         | "thread.model-selection-updated"

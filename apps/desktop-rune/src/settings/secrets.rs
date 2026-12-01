@@ -1,7 +1,6 @@
 //! Web `SecretsSettingsPanel` and `SecretProviderDialog`: the environment's secret providers
-//! (1Password accounts) that provider variables read from, behind `T3CODE_FEATURE_SECRETS`.
+//! (1Password accounts) that provider variables read from, while an environment offers them.
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use super::controls as c;
 use crate::kit::{Button, Dialog, Input};
@@ -28,12 +27,19 @@ pub struct Ui {
     revealed: HashSet<String>,
 }
 
-/// Web `isSecretsFeatureEnabled`: the page and its nav entry exist only with the flag on.
-pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("T3CODE_FEATURE_SECRETS").is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true"))
-    })
+/// Web `useHasSecretProvidersEnvironment`: the page and its nav entry exist while any
+/// environment reports the `secretProviders` feature flag.
+pub fn enabled(s: &App) -> bool {
+    configs(s).any(|c| c.is_some_and(|c| c["featureFlags"]["secretProviders"] == true))
+}
+
+/// Every environment has reported its flags, so a missing one means the page is gone.
+pub fn all_reported(s: &App) -> bool {
+    configs(s).all(|c| c.is_some())
+}
+
+fn configs(s: &App) -> impl Iterator<Item = Option<&Value>> {
+    std::iter::once(&s.src).chain(crate::env::parked(s)).map(|src| src.state().config.as_ref())
 }
 
 /// `classifySecretProvider`: a 1Password config whose account still decodes, else unsupported.
@@ -384,7 +390,9 @@ pub fn scene(s: &mut App, dialog: bool) {
     });
     s.ui.settings.optimistic_settings = Some(settings);
     if let crate::data::Source::Fixture(state) = &mut s.src {
-        state.config.get_or_insert_with(|| json!({}))["secretProviderSettings"] = json!(true);
+        let config = state.config.get_or_insert_with(|| json!({}));
+        config["secretProviderSettings"] = json!(true);
+        config["featureFlags"]["secretProviders"] = json!(true);
     }
     if dialog {
         open_dialog(s, None);
@@ -397,6 +405,18 @@ pub fn scene(s: &mut App, dialog: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_follows_the_environments_secret_providers_flag() {
+        let mut s = App::new();
+        let crate::data::Source::Fixture(state) = &mut s.src else { panic!("fixture") };
+        state.config = Some(json!({"featureFlags": {"secretProviders": false}}));
+        assert!(!enabled(&s) && all_reported(&s));
+        assert!(!super::super::offered(&s, "secrets") && super::super::has_page("secrets"));
+        let crate::data::Source::Fixture(state) = &mut s.src else { panic!("fixture") };
+        state.config = Some(json!({"featureFlags": {"secretProviders": true}}));
+        assert!(enabled(&s) && super::super::offered(&s, "secrets"));
+    }
 
     #[test]
     fn a_draft_becomes_a_slugged_one_password_entry_like_web() {

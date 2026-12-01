@@ -1092,6 +1092,7 @@ fn when(node: &serde_json::Value, context: &dyn Fn(&str) -> bool) -> bool {
 fn when_context(app: &App, name: &str) -> bool {
     match name {
         "isDesktop" => true,
+        "isMac" => cfg!(target_os = "macos"),
         "terminalFocus" => app.ui.panel.terminal.focused(),
         "terminalOpen" => terminal_active(app) || context(app).is_some_and(|(thread, _)| app.ui.panel.drawer.is_open(&thread)),
         "rightPanelOpen" => app.ui.shell.panel_open,

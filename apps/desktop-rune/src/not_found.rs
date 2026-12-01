@@ -111,6 +111,7 @@ mod tests {
         assert!(!missing_thread(&s, "t2"), "archived threads still open");
         assert!(unknown_page(&Route::Settings("nonsense".into())));
         assert!(!unknown_page(&Route::Settings("general".into())));
+        assert!(!unknown_page(&Route::Settings("beta".into())), "a legacy page redirects");
         assert!(!unknown_page(&Route::Home { project_id: None }));
     }
 }

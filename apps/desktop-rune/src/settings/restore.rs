@@ -53,6 +53,7 @@ const ROWS: &[(&str, &[&str])] = &[
     ("Add project base directory", &["addProjectBaseDirectory"]),
     ("Unpin confirmation", &["confirmThreadUnpin"]),
     ("Archive confirmation", &["confirmThreadArchive"]),
+    ("Terminal close confirmation", &["confirmTerminalClose"]),
     ("Delete confirmation", &["confirmThreadDelete"]),
     ("Quit shortcut", &["confirmQuit"]),
     ("Text generation model", &["textGenerationModelSelection"]),

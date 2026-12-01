@@ -315,7 +315,7 @@ fn entries(s: &App, model: &Model, th: &Thread, sub: Option<Sub>) -> Vec<MenuEnt
     if loaded && th.title_regenerating {
         out.push(leaf(todo("Regenerating…")));
     } else if loaded {
-        out.push(leaf(op(item("Regenerate title", with(|s, id| super::dispatch(s, "thread.metadata.update", id, serde_json::json!({ "regenerateTitle": true })))))));
+        out.push(leaf(op(item("Regenerate title", with(super::regenerate_title)))));
     }
     out.push(leaf(item("Mark unread", with(|s, id| super::dispatch(s, "thread.mark-unread", id, serde_json::json!({}))))));
     if super::share::can_share_with_guest(s) {

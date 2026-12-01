@@ -286,6 +286,11 @@ pub fn source<'a>(s: &'a App, key: &str) -> Option<&'a Source> {
     s.ui.env.parked.iter().find(|(k, _)| k == key).map(|(_, src)| src)
 }
 
+/// The environments connected off screen.
+pub fn parked(s: &App) -> impl Iterator<Item = &Source> {
+    s.ui.env.parked.iter().map(|(_, src)| src)
+}
+
 pub fn source_mut<'a>(s: &'a mut App, key: &str) -> Option<&'a mut Source> {
     if s.ui.env.active == key {
         return Some(&mut s.src);

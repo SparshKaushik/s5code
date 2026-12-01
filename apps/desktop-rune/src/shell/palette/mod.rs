@@ -93,6 +93,8 @@ enum Action {
     OpenLinked(String, String),
     /// A message match: open its thread with find on the matched words.
     FindMessage(String, String),
+    /// An action from the open thread's menu.
+    Thread(crate::shell::sidebar::ThreadOp, String),
 }
 enum Trailing {
     None,
@@ -1679,6 +1681,7 @@ fn execute(s: &mut App, action: Action, tx: &mut Tx) {
         }
         Action::LinkPr(thread) => actions::open_link(s, thread),
         Action::ShowPrs => actions::show_pull_requests(s),
+        Action::Thread(op, thread) => crate::shell::sidebar::run_thread_op(s, op, &thread),
         Action::OpenFile(path) => crate::panel::open_file(s, path),
         Action::Navigate(route) => {
             if let Route::Thread(id) = &route {

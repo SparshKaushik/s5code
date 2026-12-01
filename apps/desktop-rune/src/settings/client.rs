@@ -16,6 +16,13 @@ pub fn defaults() -> &'static Map<String, Value> {
     DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("defaults.json")).unwrap())
 }
 
+impl ClientSettings {
+    /// A switch setting, falling back to its default.
+    pub fn flag(&self, key: &str) -> bool {
+        self.values.get(key).or_else(|| defaults().get(key)).and_then(Value::as_bool).unwrap_or(false)
+    }
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {

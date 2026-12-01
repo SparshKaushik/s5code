@@ -603,7 +603,7 @@ pub(super) fn request_close_groups(app: &mut App, groups: Vec<String>) {
         return;
     }
     if !groups.is_empty() && let Some(thread) = current_thread(app) {
-        app.ui.panel.drawer.confirm = Some(Confirm::Groups { thread, groups });
+        ask(app, Confirm::Groups { thread, groups });
     }
 }
 
@@ -634,7 +634,7 @@ pub fn request_close_panel(app: &mut App) {
         return;
     }
     match current_thread(app).filter(|t| app.ui.panel.drawer.panel.get(t).is_some_and(|g| !g.is_empty())) {
-        Some(thread) => app.ui.panel.drawer.confirm = Some(Confirm::Panel(thread)),
+        Some(thread) => ask(app, Confirm::Panel(thread)),
         None => {
             close_panel(app);
             super::remove_surface(app, super::Surface::Terminal);
@@ -673,7 +673,7 @@ pub fn request_close(app: &mut App, owner: Owner, id: &str) {
         return;
     }
     if let Some(thread) = current_thread(app) {
-        app.ui.panel.drawer.confirm = Some(Confirm::One(owner, thread, id.into()));
+        ask(app, Confirm::One(owner, thread, id.into()));
     }
 }
 
@@ -722,6 +722,8 @@ pub fn shortcut(app: &mut App, thread: &str, id: &str, e: &KeyEvent) -> bool {
         "terminal.splitVertical",
         "terminal.new",
         "terminal.close",
+        "terminal.previous",
+        "terminal.next",
         "rightPanel.toggle",
     ]
     .into_iter()
@@ -737,9 +739,21 @@ pub fn shortcut(app: &mut App, thread: &str, id: &str, e: &KeyEvent) -> bool {
         Some("terminal.splitVertical") => split(app, owner, true),
         Some("terminal.new") => new_terminal(app, owner),
         Some("terminal.close") => request_close(app, owner, id),
+        Some("terminal.previous") => return cycle(app, owner, thread, id, -1),
+        Some("terminal.next") => return cycle(app, owner, thread, id, 1),
         Some(_) => super::toggle_panel(app),
         None => return false,
     }
+    true
+}
+
+/// `cycleThreadTerminal`: focus the terminal `step` away from `id` in its owner, wrapping.
+fn cycle(app: &mut App, owner: Owner, thread: &str, id: &str, step: isize) -> bool {
+    let Some(groups) = app.ui.panel.drawer.groups(owner, thread) else { return false };
+    let ids: Vec<String> = groups.ids().cloned().collect();
+    let Some(at) = ids.iter().position(|i| i == id) else { return false };
+    let next = ids[(at as isize + step).rem_euclid(ids.len() as isize) as usize].clone();
+    select(app, owner, &next);
     true
 }
 
@@ -1209,18 +1223,10 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
     let confirm = kit::Button::new("Confirm")
         .variant("destructive")
         .disabled(!can_operate(app))
-        .on_press(|s: &mut App| match s.ui.panel.drawer.confirm.take().filter(|_| can_operate(s)) {
-            Some(Confirm::One(owner, thread, id)) => close_now(s, owner, &thread, &id),
-            Some(Confirm::Groups { thread, groups }) if current_thread(s).as_deref() == Some(thread.as_str()) => {
-                let ids = group_ids(&s.ui.panel.drawer, &thread, &groups);
-                for id in ids { close_now(s, Owner::Panel, &thread, &id); }
-                super::sync_terminal_tabs(s);
+        .on_press(|s: &mut App| {
+            if let Some(confirm) = s.ui.panel.drawer.confirm.take().filter(|_| can_operate(s)) {
+                confirmed(s, confirm);
             }
-            Some(Confirm::Panel(thread)) if current_thread(s).as_deref() == Some(thread.as_str()) => {
-                close_panel(s);
-                super::remove_surface(s, super::Surface::Terminal);
-            }
-            _ => {}
         })
         .build(t);
     kit::Dialog::new("terminal-close", title)
@@ -1231,6 +1237,33 @@ pub fn overlays(app: &App, t: &T, out: &mut Vec<El>) {
         .child(row().w_full().gap(8.).justify_end().child(cancel).child(confirm))
         .on_close(|s: &mut App| s.ui.panel.drawer.confirm = None)
         .build(t, out);
+}
+
+/// Asks before closing when `confirmTerminalClose` is on, else closes now.
+fn ask(app: &mut App, confirm: Confirm) {
+    if app.client_settings.flag("confirmTerminalClose") {
+        app.ui.panel.drawer.confirm = Some(confirm);
+    } else {
+        confirmed(app, confirm);
+    }
+}
+
+fn confirmed(s: &mut App, confirm: Confirm) {
+    match confirm {
+        Confirm::One(owner, thread, id) => close_now(s, owner, &thread, &id),
+        Confirm::Groups { thread, groups } if current_thread(s).as_deref() == Some(thread.as_str()) => {
+            let ids = group_ids(&s.ui.panel.drawer, &thread, &groups);
+            for id in ids {
+                close_now(s, Owner::Panel, &thread, &id);
+            }
+            super::sync_terminal_tabs(s);
+        }
+        Confirm::Panel(thread) if current_thread(s).as_deref() == Some(thread.as_str()) => {
+            close_panel(s);
+            super::remove_surface(s, super::Surface::Terminal);
+        }
+        _ => {}
+    }
 }
 
 /// `confirmTerminalClose`'s wording for one terminal or several.
@@ -1462,6 +1495,22 @@ mod tests {
         assert!(drawer.confirm.is_none());
         terminal::known_fixture(&mut app, "t", &["term-3"]);
         assert_eq!(allocate(&app, "t"), "term-4");
+    }
+
+    #[test]
+    fn closing_a_terminal_asks_only_while_confirmation_is_on() {
+        let mut app = App::new();
+        app.navigate(Route::Thread("t".into()));
+        toggle(&mut app);
+        terminal::known_fixture(&mut app, "t", &["term-1", "term-2"]);
+        reconcile(&mut app);
+        request_close(&mut app, Owner::Drawer, "term-1");
+        assert!(app.ui.panel.drawer.confirm.is_some(), "asks by default");
+        app.ui.panel.drawer.confirm = None;
+        app.client_settings.values.insert("confirmTerminalClose".into(), json!(false));
+        request_close(&mut app, Owner::Drawer, "term-1");
+        assert!(app.ui.panel.drawer.confirm.is_none());
+        assert!(app.ui.panel.drawer.groups(Owner::Drawer, "t").is_none_or(|g| !g.ids().any(|id| id == "term-1")), "closed without asking");
     }
 
     #[test]

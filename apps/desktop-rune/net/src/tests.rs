@@ -90,6 +90,20 @@ fn metadata_tokens_removals_and_deduped_bodies() {
     assert_eq!(p["updatedAt"], "old");
     event(
         &mut p,
+        "thread.visit-recorded",
+        json!({"lastVisitedAt":"later","opens":{"count":2}}),
+    );
+    assert_eq!(p["updatedAt"], "old");
+    assert_eq!(p["thread"]["lastVisitedAt"], "later");
+    assert_eq!(p["thread"]["opens"]["count"], 2);
+    event(
+        &mut p,
+        "thread.pull-request-synced",
+        json!({"id":"t","lastVisitedAt":"later","updatedAt":"active"}),
+    );
+    assert_eq!(p["updatedAt"], "active");
+    event(
+        &mut p,
         "provider-turn.updated",
         json!({"id":"pt","tokenUsage":{"total":42}}),
     );

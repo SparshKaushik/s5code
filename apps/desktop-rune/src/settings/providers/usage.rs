@@ -231,7 +231,7 @@ fn can_save(ui: &Ui) -> bool {
 /// `useSecretSources`: 1Password accounts as `(id, label)`, when this environment reads secret
 /// references. Fixtures show them as the Secrets page does.
 fn secret_sources(s: &App) -> Vec<(String, String)> {
-    let feature = super::super::secrets::enabled() || !matches!(s.src, crate::data::Source::Live(_));
+    let feature = super::super::secrets::enabled(s) || !matches!(s.src, crate::data::Source::Live(_));
     let supported = s.state().config.as_ref().is_some_and(|c| c["secretReferences"] == true);
     if !feature || !supported {
         return Vec::new();

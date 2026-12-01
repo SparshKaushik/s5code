@@ -65,7 +65,7 @@ pub fn shown(s: &crate::App, item: &Item) -> bool {
         // Web `cloudOnly` and `managedTunnelOnly`.
         "t3-connect" | "publish-agent-activity" => crate::cloud::config().is_some(),
         "hold-webhooks-while-offline" => crate::cloud::config().is_some() && super::connect::tunnel_on(s),
-        _ => true,
+        _ => super::offered(s, &item.to),
     }
 }
 

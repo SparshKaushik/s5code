@@ -1054,7 +1054,7 @@ pub fn unsnooze(s: &mut App, id: &str) {
 
 /// "Archive thread": asks first when `confirmThreadArchive` is on.
 pub fn request_archive(s: &mut App, id: &str) {
-    if client_flag(s, "confirmThreadArchive") {
+    if s.client_settings.flag("confirmThreadArchive") {
         let id = id.to_string();
         crate::shell::confirm::request(s, format!("Archive thread \"{}\"?", title_of(s, &id)), false, move |s: &mut App| archive(s, &id));
     } else {
@@ -1064,7 +1064,7 @@ pub fn request_archive(s: &mut App, id: &str) {
 
 /// "Unpin thread": asks first when `confirmThreadUnpin` is on.
 pub fn request_unpin(s: &mut App, id: &str) {
-    if client_flag(s, "confirmThreadUnpin") {
+    if s.client_settings.flag("confirmThreadUnpin") {
         ask_unpin(s, id);
     } else {
         unpin(s, id);
@@ -1095,7 +1095,7 @@ fn update_count(providers: &[Value]) -> usize {
 
 /// "Unpin (n)": web unpins each through `attemptUnpin`, so each asks in turn.
 pub fn request_unpin_many(s: &mut App, ids: Vec<String>) {
-    if !client_flag(s, "confirmThreadUnpin") {
+    if !s.client_settings.flag("confirmThreadUnpin") {
         for id in &ids {
             unpin(s, id);
         }
@@ -1125,7 +1125,7 @@ fn ask_delete(s: &mut App, id: &str) {
 
 /// "Delete (n)": asks first when `confirmThreadDelete` is on.
 pub fn request_delete_many(s: &mut App, ids: Vec<String>) {
-    if client_flag(s, "confirmThreadDelete") {
+    if s.client_settings.flag("confirmThreadDelete") {
         let n = ids.len();
         let message = format!("Delete {n} thread{}?\nThis permanently clears conversation history for these threads.", if n == 1 { "" } else { "s" });
         crate::shell::confirm::request(s, message, true, move |s: &mut App| delete_many(s, &ids));
@@ -1149,13 +1149,9 @@ pub fn archive(s: &mut App, id: &str) {
     patch(s, id, |p| p.archived = true);
 }
 
-fn client_flag(s: &App, key: &str) -> bool {
-    s.client_settings.values.get(key).or_else(|| crate::settings::client::defaults().get(key)).and_then(Value::as_bool).unwrap_or(false)
-}
-
 /// "Delete": asks first when `confirmThreadDelete` is on, as `useThreadActionMenu` does.
 pub fn request_delete(s: &mut App, id: &str) {
-    if client_flag(s, "confirmThreadDelete") {
+    if s.client_settings.flag("confirmThreadDelete") {
         ask_delete(s, id);
     } else {
         delete(s, id);
@@ -1490,8 +1486,77 @@ fn shown_thread(s: &App) -> Option<Thread> {
     Model::build(s).thread(id).cloned()
 }
 
-/// `thread.settle` (toggles) and `thread.pin` (toggles) on the open thread.
+/// An action on the open thread, as the command palette offers it (`useCommandPaletteThreadActions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadOp {
+    Pin,
+    Unpin,
+    Settle,
+    Unsettle,
+    Wake,
+    RegenerateTitle,
+    MarkUnread,
+    Archive,
+    Delete,
+}
+
+impl ThreadOp {
+    /// Mark unread is a read marker; the rest change the thread (`threadActionRequiresOperate`).
+    pub fn needs_operate(self) -> bool {
+        self != ThreadOp::MarkUnread
+    }
+}
+
+/// The open thread and its actions in the row menu's order, less rename, submenus and navigation.
+pub fn thread_ops(s: &App) -> Option<(String, Vec<(ThreadOp, &'static str)>, bool)> {
+    let th = shown_thread(s)?;
+    let loaded = config_of(s, &th).is_some();
+    let mut ops = Vec::new();
+    if loaded {
+        ops.push(if th.pinned { (ThreadOp::Unpin, "Unpin thread") } else { (ThreadOp::Pin, "Pin thread") });
+        ops.push(if th.settled { (ThreadOp::Unsettle, "Un-settle thread") } else { (ThreadOp::Settle, "Settle thread") });
+        if th.snoozed(s.now_ms) {
+            ops.push((ThreadOp::Wake, "Wake thread"));
+        }
+        if !th.title_regenerating {
+            ops.push((ThreadOp::RegenerateTitle, "Regenerate title"));
+        }
+    }
+    ops.push((ThreadOp::MarkUnread, "Mark unread"));
+    if !th.running() {
+        ops.push((ThreadOp::Archive, "Archive thread"));
+    }
+    ops.push((ThreadOp::Delete, "Delete"));
+    let operate = can_operate(s, &[&th]);
+    Some((th.id, ops, operate))
+}
+
+pub fn run_thread_op(s: &mut App, op: ThreadOp, id: &str) {
+    match op {
+        ThreadOp::Pin => pin(s, id, None),
+        ThreadOp::Unpin => request_unpin(s, id),
+        ThreadOp::Settle => settle(s, id),
+        ThreadOp::Unsettle => unsettle(s, id),
+        ThreadOp::Wake => unsnooze(s, id),
+        ThreadOp::RegenerateTitle => regenerate_title(s, id),
+        ThreadOp::MarkUnread => dispatch(s, "thread.mark-unread", id, json!({})),
+        ThreadOp::Archive => request_archive(s, id),
+        ThreadOp::Delete => request_delete(s, id),
+    }
+}
+
+pub fn regenerate_title(s: &mut App, id: &str) {
+    dispatch(s, "thread.metadata.update", id, json!({ "regenerateTitle": true }));
+}
+
+/// `thread.settle` and `thread.pin` (both toggle) and `thread.regenerateTitle` on the open thread.
 fn thread_shortcut(s: &mut App, e: &KeyEvent) -> bool {
+    if crate::panel::shortcut(s, e, "thread.regenerateTitle") {
+        if let Some(t) = shown_thread(s).filter(|t| !t.title_regenerating && can_operate(s, &[t])) {
+            regenerate_title(s, &t.id);
+        }
+        return true;
+    }
     let settle_key = crate::panel::shortcut(s, e, "thread.settle");
     if !settle_key && !crate::panel::shortcut(s, e, "thread.pin") {
         return false;

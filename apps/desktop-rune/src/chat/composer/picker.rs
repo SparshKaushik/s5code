@@ -215,6 +215,7 @@ fn pick(s: &mut App, instance: String, slug: String) {
     }
     d.model = Some((instance, slug));
     super::fanout::clear(s);
+    super::apply_thread_pick(s);
     close(s);
 }
 
@@ -261,6 +262,13 @@ fn on_key(s: &mut App, e: &KeyEvent, _tx: &mut Tx) -> bool {
         return true;
     }
     let list = rows(s);
+    // The rows' labels come from the same commands, so a rebound jump picks what it shows.
+    if let Some(n) = (1..=9).find(|n| crate::panel::shortcut(s, e, &format!("modelPicker.jump.{n}"))) {
+        if let Some(r) = list.into_iter().nth(n - 1) {
+            pick(s, r.instance, r.slug);
+        }
+        return true;
+    }
     let p = &mut s.ui.chat.composer.picker;
     match &e.key {
         Key::Down if !list.is_empty() => p.active = Some(p.active.map_or(0, |a| (a + 1) % list.len())),
@@ -268,12 +276,6 @@ fn on_key(s: &mut App, e: &KeyEvent, _tx: &mut Tx) -> bool {
         Key::Enter => {
             if let Some(r) = list.into_iter().nth(p.active.unwrap_or(0)) {
                 choose(s, r.instance, r.slug, e.mods.shift);
-            }
-        }
-        Key::Command(c) if c.is_ascii_digit() && *c != '0' => {
-            let n = c.to_digit(10).unwrap_or(1) as usize - 1;
-            if let Some(r) = list.into_iter().nth(n) {
-                pick(s, r.instance, r.slug);
             }
         }
         _ => return false,
@@ -547,7 +549,7 @@ pub fn view(s: &App, _cx: &mut Cx<App>, t: &T) -> Vec<El> {
         effort_body = effort_body.child(if locked {
             r.opacity(0.64).cursor(Cursor::NotAllowed)
         } else {
-            r.on_press(act(s, move |s: &mut App| draft_mut(s).effort = Some(id.clone())))
+            r.on_press(act(s, move |s: &mut App| super::set_effort(s, id.clone())))
         });
     }
     if !others.is_empty() {
