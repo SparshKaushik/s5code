@@ -750,6 +750,13 @@
           "options": [],
           "width": 288,
           "placeholder": "~/"
+        },
+        {
+          "key": "ghqCloneLayout",
+          "title": "Clone into host folders",
+          "description": "Clones go to github.com/owner/repo under the folder above, like ghq.",
+          "kind": "switch",
+          "options": []
         }
       ]
     },

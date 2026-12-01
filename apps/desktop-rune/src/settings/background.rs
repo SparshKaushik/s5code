@@ -325,9 +325,27 @@ pub fn view(s: &App, cx: &Cx<App>, t: &T) -> El {
     }
     c::section(
         "Background activity",
-        vec![setting(cx, t, "background-activity", heading, &description(&resolved), control)],
+        vec![
+            setting(cx, t, "background-activity", heading, &description(&resolved), control),
+            c::setting_row(s, cx, t, keep_awake_spec()),
+        ],
         t,
     )
+}
+
+/// Web's `keepAwakeWhileAgentsWork` row under Background activity: a server setting, so a
+/// project scope or a managed policy locks it like the page's other server rows.
+fn keep_awake_spec() -> &'static Value {
+    static SPEC: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        json!({
+            "key": "keepAwakeWhileAgentsWork",
+            "title": "Keep awake while agents work",
+            "description": "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+            "kind": "switch",
+            "options": []
+        })
+    })
 }
 
 fn dialog_row(t: &T, name: &str, copy: &str, control: El) -> El {

@@ -120,6 +120,9 @@ pub(super) fn poll(s: &mut App) -> bool {
 }
 
 pub(super) fn escape(s: &mut App) -> bool {
+    if super::connect_devices::escape(s) {
+        return true;
+    }
     let state = &mut s.ui.settings.connections.access;
     if state.menu {
         state.menu = false;
@@ -132,6 +135,7 @@ pub(super) fn escape(s: &mut App) -> bool {
 pub(super) fn overlays(s: &App, t: &T, layers: &mut Vec<El>) {
     machine_menu(s, t, layers);
     create_dialog(s, t, layers);
+    super::connect_devices::overlays(s, t, layers);
 }
 
 /// Web `formatExpiresInLabel`.
@@ -276,9 +280,61 @@ pub(super) fn view(s: &App, t: &T) -> El {
         rows.extend(crate::desktop::wsl::controls::rows(s, t, &mut Vec::new()));
     }
     rows.extend(super::connect::rows(s, t));
+    rows.extend(preview_tunnel_row(s, t));
     rows.push(permissions(s, t));
     let page = col().w_full().gap(32.0).child(col().key(super::title_key("This machine")).w_full().gap(10.0).child(header).child(c::card(rows, t)));
-    if super::permissions::can(s, "access:read") || super::permissions::can(s, "access:write") { page.child(clients(s, t)) } else { page }
+    let page = if super::permissions::can(s, "access:read") || super::permissions::can(s, "access:write") { page.child(clients(s, t)) } else { page };
+    page.children(super::connect_devices::section(s, t))
+}
+
+/// Contracts `allowsPreviewTunnel`: the setting is on and no policy switches it off.
+fn allows_preview_tunnel(config: &Value) -> bool {
+    config["settings"]["enablePreviewTunnel"] == true && config["managedPolicy"]["limits"]["previewTunnel"] != false
+}
+
+/// Web's `previewTunnelDenial`: the policy's capability limit, then a lock on the setting itself.
+fn preview_tunnel_denial(policy: &Value) -> Option<String> {
+    let organization = policy["organization"].as_str().unwrap_or("Your organization");
+    if policy["limits"]["previewTunnel"] == false {
+        return Some(format!("{organization}'s policy does not allow opening this machine's local servers on other devices."));
+    }
+    super::permissions::locked_by(Some(policy), "enablePreviewTunnel").map(|org| format!("Managed by {org}."))
+}
+
+/// Web's Preview tunnel row, on servers whose `previewTunnelSetting` capability offers it.
+fn preview_tunnel_row(s: &App, t: &T) -> Option<El> {
+    let config = s.state().config.as_ref().filter(|c| c["environment"]["capabilities"]["previewTunnelSetting"] == true)?;
+    let on = allows_preview_tunnel(config);
+    let lock = preview_tunnel_denial(&config["managedPolicy"]).or_else(|| {
+        (!super::permissions::can(s, "access:write")).then(|| "Your session does not have permission to manage access.".to_owned())
+    });
+    let control = kit::Switch::new(on)
+        .label("Allow the preview tunnel")
+        .hide_label()
+        .on_toggle(move |s: &mut App| update(s, "enablePreviewTunnel", json!(!on)))
+        .build(&kit::theme(t));
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(text("Preview tunnel").font(theme::SM_MEDIUM).color(t.c.foreground))
+        .child(
+            text("Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.")
+                .font(theme::TEXT_XS)
+                .color(t.c.muted_foreground)
+                .wrap(),
+        );
+    Some(
+        row()
+            .key(super::title_key("Preview tunnel"))
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(32.0)
+            .center_y()
+            .child(copy)
+            .child(super::permissions::gate("preview-tunnel", control, lock)),
+    )
 }
 
 /// Web's primary environment Version row: the version and address, the update's progress while
@@ -453,6 +509,8 @@ fn clients(s: &App, t: &T) -> El {
         .filter_map(|v| v["payload"]["pairingLinks"].as_array())
         .flatten()
         .filter(|link| crate::data::ts(link, "expiresAt").is_none_or(|expires| expires > now))
+        // T3 Connect devices waiting for approval have their own list.
+        .filter(|link| !super::connect_devices::is_request(link))
         .collect();
     links.sort_by_key(|link| std::cmp::Reverse(crate::data::ts(link, "createdAt")));
     let mut sessions: Vec<&Value> =
@@ -1195,6 +1253,22 @@ mod tests {
     }
 
     #[test]
+    fn the_preview_tunnel_follows_web_allows_preview_tunnel_and_its_denial() {
+        let on = json!({"settings": {"enablePreviewTunnel": true}});
+        assert!(allows_preview_tunnel(&on));
+        assert!(!allows_preview_tunnel(&json!({"settings": {"enablePreviewTunnel": false}})));
+        let limited = json!({"settings": {"enablePreviewTunnel": true}, "managedPolicy": {"organization": "Acme", "limits": {"previewTunnel": false}}});
+        assert!(!allows_preview_tunnel(&limited), "a policy switches it off whatever the setting says");
+        assert_eq!(
+            preview_tunnel_denial(&limited["managedPolicy"]).as_deref(),
+            Some("Acme's policy does not allow opening this machine's local servers on other devices.")
+        );
+        let locked = json!({"organization": "Acme", "lockedSettings": ["enablePreviewTunnel"]});
+        assert_eq!(preview_tunnel_denial(&locked).as_deref(), Some("Managed by Acme."));
+        assert_eq!(preview_tunnel_denial(&Value::Null), None);
+    }
+
+    #[test]
     fn icon_setting_and_permissions_copy() {
         assert_eq!(icon_setting("laptop", "laptop"), Value::Null);
         assert_eq!(icon_setting("cloud", "server"), json!("cloud"));
@@ -1224,6 +1298,19 @@ pub(super) fn scene_managed(s: &mut App) {
     if let crate::data::Source::Fixture(state) = &mut s.src {
         if let Some(config) = state.config.as_mut() {
             config["managedPolicy"] = json!({"organization": "Acme Corp", "supportUrl": "https://acme.example/help"});
+        }
+    }
+}
+
+/// Scene: a server that offers the preview tunnel switch, on or denied by policy.
+pub(super) fn scene_preview_tunnel(s: &mut App, denied: bool) {
+    if let crate::data::Source::Fixture(state) = &mut s.src {
+        if let Some(config) = state.config.as_mut() {
+            config["environment"]["capabilities"]["previewTunnelSetting"] = json!(true);
+            config["settings"]["enablePreviewTunnel"] = json!(true);
+            if denied {
+                config["managedPolicy"] = json!({"organization": "Acme Corp", "limits": {"previewTunnel": false}});
+            }
         }
     }
 }

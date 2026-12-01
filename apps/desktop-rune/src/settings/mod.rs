@@ -25,6 +25,7 @@ mod devices_editor;
 mod diff_scheme;
 pub mod fonts;
 pub(crate) mod connect;
+pub(crate) mod connect_devices;
 mod font_picker;
 mod keybindings;
 pub(crate) use keybindings::unshift;
@@ -147,6 +148,7 @@ pub struct Ui {
     pub source_control: source_control::Ui,
     pub connections: connections::Ui,
     pub connect: connect::Ui,
+    pub connect_devices: connect_devices::Ui,
     pub snapshots: snapshots::Ui,
     pub maintenance: storage::Maintenance,
     pub devices: devices::Ui,
@@ -1569,6 +1571,22 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-access-managed", |s| {
         scene(s, "access");
         access::scene_managed(s);
+    }),
+    ("settings-access-preview-tunnel", |s| {
+        scene(s, "access");
+        access::scene_preview_tunnel(s, false);
+    }),
+    ("settings-access-preview-tunnel-managed", |s| {
+        scene(s, "access");
+        access::scene_preview_tunnel(s, true);
+    }),
+    ("settings-access-connect-devices", |s| {
+        scene(s, "access");
+        connect_devices::scene(s, false);
+    }),
+    ("settings-access-connect-device-revoke", |s| {
+        scene(s, "access");
+        connect_devices::scene(s, true);
     }),
     ("settings-connections-failing", |s| {
         scene(s, "connections");

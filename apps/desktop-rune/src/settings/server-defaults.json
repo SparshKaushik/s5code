@@ -17,6 +17,9 @@
   "responseStreamingMode": "paragraph",
   "enableProviderUpdateChecks": true,
   "continueThreadsAfterServerUpdate": true,
+  "keepAwakeWhileAgentsWork": true,
+  "requireConnectDeviceApproval": false,
+  "enablePreviewTunnel": true,
   "enableAgentBrowserAccess": true,
   "projectAgentBrowserAccessOverrides": {},
   "defaultAutoPull": false,
@@ -93,6 +96,7 @@
   "newWorktreesStartFromOrigin": true,
   "worktreeSubmodules": null,
   "addProjectBaseDirectory": "",
+  "ghqCloneLayout": false,
   "textGenerationModelSelection": {
     "instanceId": "codex",
     "model": "gpt-6-luna",

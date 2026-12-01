@@ -64,7 +64,7 @@ pub fn shown(s: &crate::App, item: &Item) -> bool {
         "linked-environments" => super::connections::offers_links(s),
         // Web `cloudOnly` and `managedTunnelOnly`.
         "t3-connect" | "publish-agent-activity" => crate::cloud::config().is_some(),
-        "hold-webhooks-while-offline" => crate::cloud::config().is_some() && super::connect::tunnel_on(s),
+        "hold-webhooks-while-offline" | "connect-device-approval" => crate::cloud::config().is_some() && super::connect::tunnel_on(s),
         _ => super::offered(s, &item.to),
     }
 }
