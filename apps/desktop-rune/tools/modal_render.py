@@ -23,6 +23,7 @@ image = (
     .apt_install(
         "mesa-vulkan-drivers",
         "libvulkan1",
+        "libasound2t64",
         "libxkbcommon0",
         "libxkbcommon-x11-0",
         "libfontconfig1",

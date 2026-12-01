@@ -1,4 +1,14 @@
 {
+  "speechModelId": "handy-computer/parakeet-unified-en-0.6b-gguf",
+  "speechAcceleration": "auto",
+  "speechModelUnloadTimeout": "min_15",
+  "cloudSpeechCredentials": {
+    "openai": "",
+    "xai": "",
+    "openrouter": ""
+  },
+  "speechProjectCustomWords": [],
+  "speechPostProcessingModelSelection": null,
   "favorites": null,
   "providerModelPreferences": null,
   "worktreeCleanup": null,

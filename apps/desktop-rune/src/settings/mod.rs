@@ -12,6 +12,7 @@ pub mod codex_callback;
 mod background;
 mod balance;
 pub mod client;
+pub mod voice;
 pub(crate) mod connection_diagnosis;
 mod checkout_grouping;
 pub(crate) mod connections;
@@ -144,6 +145,7 @@ pub struct Ui {
     pub return_route: Option<Route>,
     pub models: models::Picker,
     pub snooze: snooze::Draft,
+    pub voice: voice::Ui,
     pub profiles: browser_profiles::Ui,
     pub providers_ui: providers::Ui,
     pub source_control: source_control::Ui,
@@ -298,6 +300,9 @@ pub fn value(s: &App, key: &str) -> Value {
     if key == AUTO_SETTLE_SWITCH {
         return json!(!value(s, AUTO_SETTLE_DAYS).is_null());
     }
+    if let Some(field) = key.strip_prefix("speechPostProcessingPrompt.") {
+        return value(s, "speechPostProcessingPrompt")[field].clone();
+    }
     if let Some((parent, field)) = nested(key) {
         return nested_object(s, parent)[field].clone();
     }
@@ -348,9 +353,17 @@ pub fn value(s: &App, key: &str) -> Value {
 }
 
 pub fn update(s: &mut App, key: &str, value: Value) {
+    if key == "speechAcceleration" || key == "speechModelUnloadTimeout" {
+        return voice::update_model_setting(s, key, value);
+    }
     if key == AUTO_SETTLE_SWITCH {
         let days = scope::defaults()[AUTO_SETTLE_DAYS].clone();
         return update(s, AUTO_SETTLE_DAYS, if value == true { days } else { Value::Null });
+    }
+    if let Some(field) = key.strip_prefix("speechPostProcessingPrompt.") {
+        let mut prompt = self::value(s, "speechPostProcessingPrompt");
+        prompt[field] = value;
+        return update(s, "speechPostProcessingPrompt", prompt);
     }
     if let Some((parent, field)) = nested(key) {
         // Other environments get the field alone and merge it into their own object.
@@ -480,6 +493,14 @@ pub fn input_text(current: &Value) -> String {
 
 /// The value a field's text commits, matching the contracts schema for `key`; `None` keeps the
 /// stored value (e.g. an out-of-range day count, like web's `AutoSettleDaysInput`).
+pub fn input_text_for(key: &str, current: &Value) -> String {
+    if matches!(key, "speechCustomWords" | "speechProjectCustomWords") {
+        voice::dictionary_text(current)
+    } else {
+        input_text(current)
+    }
+}
+
 pub fn parse_input(key: &str, current: &Value, text: &str) -> Option<Value> {
     if key == "sidebarAutoSettleAfterDays" {
         return text
@@ -488,6 +509,18 @@ pub fn parse_input(key: &str, current: &Value, text: &str) -> Option<Value> {
             .ok()
             .filter(|days| (1..=90).contains(days))
             .map(Value::from);
+    }
+    if matches!(key, "speechCustomWords" | "speechProjectCustomWords") {
+        return voice::parse_dictionary(text);
+    }
+    if key == "speechLanguage" {
+        let language = text.trim();
+        return if language.is_empty() { Some(json!("auto")) } else if (2..=16).contains(&language.len()) { Some(json!(language)) } else { None };
+    }
+    if (key == "speechCorrectionWord" && text.chars().count() > 50)
+        || (key == "speechPostProcessingPrompt.customInstructions" && text.chars().count() > 10_000)
+    {
+        return None;
     }
     if current.is_number() {
         return serde_json::from_str(text.trim()).ok().filter(Value::is_number);
@@ -500,7 +533,7 @@ pub fn parse_input(key: &str, current: &Value, text: &str) -> Option<Value> {
 /// (focus sync), so an edit entry alone doesn't mean anything was typed.
 pub fn commit_text(s: &mut App, key: &str, text: &str) -> bool {
     let current = value(s, key);
-    if text == input_text(&current) {
+    if text == input_text_for(key, &current) {
         return false;
     }
     match parse_input(key, &current, text).filter(|next| *next != current) {
@@ -675,7 +708,7 @@ pub fn poll(s: &mut App) -> bool {
         s.navigate(Route::Settings("general".into()));
     }
     let diagnostics = matches!(&s.route, Route::Settings(p) if p == "diagnostics") && (diagnostics::tick(s) | resource_telemetry::tick(s));
-    let mut changed = diagnostics | commit_edits(s, false) | licenses::poll(s) | add_provider::poll(s) | acp_icons::poll(s) | auth_terminal::poll(s) | source_control::poll(s) | storage::poll(s) | connections::poll(s) | devices::poll(s) | permissions::poll(s) | telemetry::poll(s) | providers::poll(s) | about::poll(s) | tasks::poll(s) | themes::poll(s) | snapshots::poll(s) | connect::poll(s) | secret_check::poll(s);
+    let mut changed = diagnostics | commit_edits(s, false) | licenses::poll(s) | add_provider::poll(s) | acp_icons::poll(s) | auth_terminal::poll(s) | source_control::poll(s) | storage::poll(s) | connections::poll(s) | devices::poll(s) | permissions::poll(s) | telemetry::poll(s) | providers::poll(s) | about::poll(s) | tasks::poll(s) | themes::poll(s) | snapshots::poll(s) | connect::poll(s) | secret_check::poll(s) | voice::poll(s);
     for id in ids {
         if let Some(reply) = s.src.net().and_then(|n| n.take_reply(id)) {
             let method = s.ui.settings.pending.remove(&id).unwrap();
@@ -783,6 +816,7 @@ pub const NAV: &[(&str, &[(&str, &str)])] = &[
             ("diffs", "Diffs & pull requests"),
             ("keybindings", "Keybindings"),
             ("snap-shot", "SnapShots"),
+            ("voice", "Voice"),
         ],
     ),
     (
@@ -927,6 +961,7 @@ static SNAP_SHOT_ICON: rune::Icon = rune::Icon {
 fn nav_icon(path: &str) -> &'static rune::Icon {
     match path {
         "snap-shot" => &SNAP_SHOT_ICON,
+        "voice" => &crate::speech::MIC,
         "archived" => &icons::ARCHIVE,
         "appearance" => &icons::PALETTE,
         "keybindings" => &icons::KEYBOARD,
@@ -1482,6 +1517,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-chat", |s| scene(s, "chat")),
     ("settings-diffs", |s| scene(s, "diffs")),
     ("settings-snap-shot", |s| scene(s, "snap-shot")),
+    ("settings-voice", |s| scene(s, "voice")),
     ("settings-threads", |s| scene(s, "threads")),
     ("settings-devices", |s| scene(s, "devices")),
     ("settings-scheduled-tasks", |s| scene(s, "scheduled-tasks")),

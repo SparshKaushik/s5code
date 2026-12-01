@@ -74,12 +74,19 @@ mod projection;
 pub use pairing::{fetch_descriptor, resolve_pairing};
 pub use url;
 mod transport;
+mod voice;
+pub use voice::VoiceStream;
 use serde_json::json;
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender},
 };
 use transport::{Command, Incoming, Route};
+
+enum HttpPayload {
+    Json(Value),
+    Pcm(std::sync::Arc<[u8]>),
+}
 
 pub struct Net {
     state: State,
@@ -384,11 +391,40 @@ impl Net {
     }
     /// Authenticated HTTP operations share the RPC reply channel and never block the UI.
     pub fn http_request(&mut self, method: &str, path: &str, payload: Value) -> u64 {
+        self.http_operation(method, path, &[], 30, HttpPayload::Json(payload), None)
+    }
+
+    /// Speech inference and model downloads can take longer than ordinary settings requests.
+    pub fn voice_request(
+        &mut self, method: &str, path: &str, query: &[(&str, &str)], seconds: u64,
+        payload: Value,
+    ) -> u64 {
+        self.http_operation(method, path, query, seconds, HttpPayload::Json(payload), None)
+    }
+
+    pub fn voice_audio(
+        &mut self, path: &str, query: &[(&str, &str)], seconds: u64, bytes: std::sync::Arc<[u8]>,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> u64 {
+        self.http_operation("POST", path, query, seconds, HttpPayload::Pcm(bytes), Some(cancelled))
+    }
+
+    pub fn voice_cleanup(
+        &mut self, payload: Value, cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> u64 {
+        self.http_operation("POST", "/api/voice/post-process", &[], 30 * 60, HttpPayload::Json(payload), Some(cancelled))
+    }
+
+    fn http_operation(
+        &mut self, method: &str, path: &str, query: &[(&str, &str)], seconds: u64,
+        payload: HttpPayload, cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> u64 {
         let id = next_id();
         let base = self.base_url.clone();
         let auth = self.auth.clone();
         let method = method.to_owned();
         let path = path.to_owned();
+        let query: Vec<_> = query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let tx = self.incoming_tx.clone();
         let wake = self.wake.clone();
         std::thread::spawn(move || {
@@ -400,10 +436,22 @@ impl Net {
                     url::Url::parse(&base).map_err(|e| json!({"message":e.to_string()}))?;
                 url.set_path(&path);
                 url.set_query(None);
+                if !query.is_empty() { url.query_pairs_mut().extend_pairs(query.iter()); }
                 url.set_fragment(None);
-                let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(30)).build();
-                let response = auth::send(&auth, &agent, &method, url.as_str(), |req| if method == "GET" { req.call() } else { req.send_json(&payload) });
-                response.map_err(auth::Failed::json)?.into_json::<Value>().map_err(|e| json!({"message":e.to_string()}))
+                let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(seconds)).build();
+                let response = auth::send(&auth, &agent, &method, url.as_str(), |req| {
+                    if cancelled.as_ref().is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Acquire)) {
+                        return Err(ureq::Error::from(std::io::Error::new(std::io::ErrorKind::Interrupted, "Dictation cancelled")));
+                    }
+                    match &payload {
+                        _ if method == "GET" => req.call(),
+                        HttpPayload::Json(value) => req.send_json(value),
+                        HttpPayload::Pcm(bytes) => req.set("Content-Type", "application/octet-stream").send_bytes(bytes),
+                    }
+                });
+                let response = response.map_err(auth::Failed::json)?;
+                if response.status() == 204 { return Ok(Value::Null); }
+                response.into_json::<Value>().map_err(|e| json!({"message":e.to_string()}))
             })();
             let _ = tx.send(Incoming::Reply(id, result));
             wake();

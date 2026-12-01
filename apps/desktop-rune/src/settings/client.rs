@@ -36,11 +36,11 @@ impl Default for ClientSettings {
 
 /// Keys only Rune reads. Electron's settings struct drops unknown keys when it saves the
 /// shared file, so these live beside it.
-const RUNE_ONLY: [&str; 13] = [
+const RUNE_ONLY: [&str; 15] = [
     "appearance", "customThemes", "themeDark", "themeLight", "typographyAdvanced",
     crate::panel::diff::HIDE_TESTS_KEY, "t3code:version-mismatch-dismissals:v1", "renderBrowserFile",
     crate::panel::EXPLORER_OPEN_KEY, crate::panel::EXPLORER_WIDTH_KEY, crate::shell::notices::PERMISSION_DISMISSALS,
-    crate::shell::star::SENT_KEY, crate::shell::star::DISMISSED_KEY,
+    "runeVoiceDestination", "runeVoiceCleanup", crate::shell::star::SENT_KEY, crate::shell::star::DISMISSED_KEY,
 ];
 const RUNE_FILE: &str = "desktop-rune-client-settings.json";
 

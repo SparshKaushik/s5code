@@ -196,6 +196,7 @@ fn drop_overlay(t: &T) -> El {
 /// composer's chords, and last a stray keystroke or paste for the composer.
 pub fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     timeline::attachments::on_key(s, e)
+        || composer::dictation::on_key(s, e, tx.key_repeat())
         || timeline::find::on_key(s, e, tx)
         || timeline::question::on_key(s, e, tx)
         || composer::shortcut(s, e)

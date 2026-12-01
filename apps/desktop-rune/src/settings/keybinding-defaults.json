@@ -150,6 +150,11 @@
     "command": "themeEditor.toggle"
   },
   {
+    "key": "mod+shift+d",
+    "command": "composer.dictation",
+    "when": "!terminalFocus"
+  },
+  {
     "key": "mod+s",
     "command": "composer.stash",
     "when": "!terminalFocus"

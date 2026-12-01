@@ -426,7 +426,7 @@ fn pane(s: &App, cx: &mut Cx<App>, t: &T, parent: &str, side: &str) -> El {
         // Composer chords pressed in the pane are its composer's (useChatShortcuts' embedded mode),
         // and digits pick its own pending question's options.
         .on_key(move |s: &mut App, e: &KeyEvent, tx: &mut Tx| {
-            crate::chat::composer::side_shortcut(s, &key_id, e)
+            crate::chat::composer::side_shortcut(s, &key_id, e, tx.key_repeat())
                 || crate::chat::composer::acting(s, Some(key_id.clone()), |s| crate::chat::timeline::question::on_key(s, e, tx))
         })
         .child(el().w(1.0).h_full().fill(t.c.border))

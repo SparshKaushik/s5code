@@ -37,7 +37,7 @@ STATE = os.environ.get("S5_LIVE_STATE", os.path.expanduser("~/.cache/s5code-moda
 image = (
     modal.Image.from_registry("ubuntu:24.04", add_python="3.12")
     .apt_install(
-        "mesa-vulkan-drivers", "libvulkan1", "libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1",
+        "mesa-vulkan-drivers", "libvulkan1", "libasound2t64", "libxkbcommon0", "libxkbcommon-x11-0", "libfontconfig1",
         "libx11-6", "libx11-xcb1", "libxcb1", "libxcursor1", "libxrandr2", "libxi6", "libwayland-client0",
         "fontconfig", "fonts-dejavu-core", "fonts-liberation", "xvfb", "xdotool", "imagemagick", "x11-utils",
         "git", "vim", "htop", "tmux", "less", "curl", "ca-certificates", "sqlite3", "iproute2",

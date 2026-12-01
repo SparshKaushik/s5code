@@ -1,4 +1,208 @@
 {
+  "voice": [
+    {
+      "title": "Input",
+      "rows": [
+        {
+          "key": "voiceMicrophones",
+          "title": "Microphone",
+          "description": "Use the first available microphone in your preferred order.",
+          "kind": "voice-microphones"
+        },
+        {
+          "key": "voiceShortcutMode",
+          "title": "Dictation shortcut",
+          "description": "Tap to toggle, or hold and release to finish.",
+          "kind": "select",
+          "options": [
+            [
+              "auto",
+              "Automatic"
+            ],
+            [
+              "hold",
+              "Hold to talk"
+            ],
+            [
+              "toggle",
+              "Toggle"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Transcription",
+      "rows": [
+        {
+          "key": "runeVoiceDestination",
+          "title": "Transcribe with",
+          "description": "Choose where microphone audio is sent. Dictation is off until you choose a destination.",
+          "kind": "voice-destination"
+        },
+        {
+          "key": "speechLanguage",
+          "title": "Language",
+          "description": "Use auto for automatic detection, or enter a language code such as en.",
+          "kind": "text",
+          "placeholder": "auto"
+        },
+        {
+          "key": "speechTranslateToEnglish",
+          "title": "Translate to English",
+          "description": "Get English text when the selected model supports translation.",
+          "kind": "switch"
+        },
+        {
+          "key": "speechSilenceFiltering",
+          "title": "Silence filtering",
+          "description": "Skip silence and background noise before transcribing.",
+          "kind": "switch"
+        },
+        {
+          "key": "speechRemoveFillerWords",
+          "title": "Remove filler words",
+          "description": "Drop “um” and “uh” from transcripts.",
+          "kind": "switch"
+        },
+        {
+          "key": "speechModelId",
+          "title": "Transcription model",
+          "description": "Install and select a speech model on this environment.",
+          "kind": "voice-model",
+          "requiresServer": true
+        },
+        {
+          "key": "cloudSpeechCredentials",
+          "title": "Cloud API keys",
+          "description": "Keys are saved on this environment. Its configured provider receives your recording only when you choose that destination.",
+          "kind": "voice-keys",
+          "requiresServer": true
+        }
+      ]
+    },
+    {
+      "title": "Advanced",
+      "rows": [
+        {
+          "key": "speechStreaming",
+          "title": "Streaming transcription",
+          "description": "Transcribe while recording when the environment’s speech model supports streaming.",
+          "kind": "switch"
+        },
+        {
+          "key": "speechAcceleration",
+          "title": "Hardware acceleration",
+          "description": "Choose how this environment runs its speech model.",
+          "kind": "voice-hardware",
+          "requiresServer": true
+        },
+        {
+          "key": "speechModelUnloadTimeout",
+          "title": "Unload model after",
+          "description": "Free the environment’s memory when the speech model is idle.",
+          "kind": "select",
+          "requiresServer": true,
+          "options": [
+            [
+              "never",
+              "Never"
+            ],
+            [
+              "immediately",
+              "Immediately"
+            ],
+            [
+              "min_2",
+              "2 minutes"
+            ],
+            [
+              "min_5",
+              "5 minutes"
+            ],
+            [
+              "min_10",
+              "10 minutes"
+            ],
+            [
+              "min_15",
+              "15 minutes"
+            ],
+            [
+              "hour_1",
+              "1 hour"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Dictionary",
+      "rows": [
+        {
+          "key": "speechCustomWords",
+          "title": "Your dictionary",
+          "description": "Enter one term per line. Add alternate spellings after a | separator.",
+          "kind": "textarea"
+        },
+        {
+          "key": "speechProjectCustomWords",
+          "title": "Project dictionary",
+          "description": "Vocabulary shared by people dictating in the selected project.",
+          "kind": "textarea",
+          "requiresServer": true
+        }
+      ]
+    },
+    {
+      "title": "Cleanup",
+      "rows": [
+        {
+          "key": "runeVoiceCleanup",
+          "title": "Clean up transcripts",
+          "description": "Send the transcript and nearby draft text to the selected environment’s cleanup model.",
+          "kind": "voice-cleanup"
+        },
+        {
+          "key": "speechPostProcessingPrompt.mode",
+          "title": "Instructions",
+          "description": "Choose built-in or custom transcript cleanup instructions.",
+          "kind": "select",
+          "options": [
+            [
+              "default",
+              "Built-in"
+            ],
+            [
+              "custom",
+              "Custom"
+            ]
+          ],
+          "textarea": {
+            "key": "speechPostProcessingPrompt.customInstructions",
+            "when": [
+              "speechPostProcessingPrompt.mode",
+              "custom"
+            ]
+          }
+        },
+        {
+          "key": "speechPostProcessingModelSelection",
+          "title": "Cleanup model",
+          "description": "Choose a dedicated model or follow the environment’s text generation model.",
+          "kind": "model",
+          "requiresServer": true
+        },
+        {
+          "key": "speechCorrectionWord",
+          "title": "Correction cue",
+          "description": "The phrase you say to fix a mistake, like “scratch that”.",
+          "kind": "text",
+          "placeholder": "sorry"
+        }
+      ]
+    }
+  ],
   "general": [
     {
       "title": "Notifications",

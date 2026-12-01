@@ -201,8 +201,14 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     crate::cloud::relay_client::overlay(s, t, &mut overlays);
     crate::desktop::updates::confirm(s, t, &mut overlays);
     overlays.extend(quit::overlay(s, t));
+    overlays.extend(crate::chat::composer::dictation::global(s, t));
     rune_kit::root(body, overlays)
-        .on_key_up(quit::on_key_up)
+        .on_key_up(|s: &mut App, e, tx| {
+            crate::chat::composer::dictation::on_key_up(s, e) || quit::on_key_up(s, e, tx)
+        })
+        .on_window_focus(|s: &mut App, focused, _| {
+            if !focused { crate::chat::composer::dictation::release(s); }
+        })
 }
 
 #[cfg(test)]
