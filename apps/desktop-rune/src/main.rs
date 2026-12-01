@@ -54,6 +54,7 @@ pub enum Appearance {
 pub enum Route {
     Home { project_id: Option<String> },
     Thread(String),
+    LinkedThread(chat::linked::Target),
     Settings(String),
     PullRequests,
     Usage,
@@ -128,10 +129,11 @@ impl App {
         if route.is_modal() && !self.route.is_modal() {
             self.ui.settings.return_route = Some(self.route.clone());
         }
-        if matches!(route, Route::Home { .. } | Route::Thread(_)) {
+        if matches!(route, Route::Home { .. } | Route::Thread(_) | Route::LinkedThread(_)) {
             self.ui.pages.main_route = Some(route.clone());
         }
         if changed {
+            chat::linked::route_changed(self);
             panel::flush_file(self);
         }
         if let Some(key) = environment {
@@ -242,6 +244,7 @@ fn poll(s: &mut App, t: f64, tx: &mut Tx) -> bool {
 fn poll_all(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let mut changed = poll_host(s);
     changed |= env::drain(s);
+    changed |= chat::linked::poll(s);
     #[cfg(windows)]
     if let Some(generation) = s.ui.desktop.wsl_only_pending {
         if !desktop::wsl::runtime::current(generation) {
@@ -347,7 +350,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
 /// Every module's scenes, gathered once.
 fn scenes() -> &'static [(&'static str, fn(&mut App))] {
     let all: Vec<(&'static str, fn(&mut App))> =
-        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::composer::SCENES, panel::SCENES, panel::FILE_VIEWER_SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::SCENES, desktop::updates::SCENES, crash::SCENES].concat();
+        [shell::SCENES, shell::palette::SCENES, shell::sidebar::SCENES, chat::timeline::SCENES, chat::linked::SCENES, chat::composer::SCENES, panel::SCENES, panel::FILE_VIEWER_SCENES, settings::SCENES, settings::snapshots::SCENES, pages::SCENES, kit::SCENES, env::SCENES, add_to_machine::SCENES, links::SCENES, not_found::SCENES, desktop::SCENES, desktop::updates::SCENES, crash::SCENES].concat();
     Box::leak(all.into_boxed_slice())
 }
 

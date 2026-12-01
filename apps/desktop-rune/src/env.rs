@@ -501,6 +501,7 @@ pub fn follow(s: &mut App, route: &Route) {
         Route::Thread(id) | Route::Home { project_id: Some(id) } => owner(s, id),
         Route::Home { project_id: None } => crate::chat::home::default_project(s).map_or_else(|| LOCAL.to_owned(), |p| of(s, p)),
         Route::Settings(_) => crate::settings::scoped_environment(s),
+        Route::LinkedThread(target) => target.via.clone(),
         _ => LOCAL.to_owned(),
     };
     switch(s, &key);
@@ -865,9 +866,12 @@ fn recheck_landed(s: &mut App, key: &str, result: Result<Value, String>) -> bool
 
 /// `preparePairingRegistration`: the descriptor first, so a wrong address never spends the code.
 /// An outdated server pairs with its descriptor, to be updated before it connects.
-fn pair(host: String, code: String, known: Vec<Known>, adding_route: bool) -> Result<(Saved, Option<Value>), String> {
+fn pair(host: String, code: String, known: Vec<Known>, adding_route: bool, expected: Option<&str>) -> Result<(Saved, Option<Value>), String> {
     let (base, credential) = s5_net::resolve_pairing(&host, &code)?;
     let descriptor = s5_net::fetch_descriptor(&base)?;
+    if expected.is_some_and(|id| descriptor["environmentId"] != id) {
+        return Err("The address answered as a different environment.".into());
+    }
     if let Some(refusal) = pairing_refusal(&descriptor, &base, &known, adding_route) {
         return Err(refusal);
     }
@@ -916,6 +920,27 @@ pub(crate) fn pair_link(s: &mut App, link: &str) {
     start_pairing(s, link.trim().to_owned(), String::new());
 }
 
+/// Redeems a peer-issued pairing only at an address verified to be the named environment.
+pub(crate) fn pair_peer(s: &mut App, expected: &str, urls: Vec<String>, code: String) -> bool {
+    if s.ui.env.pairing.is_some() || s.ui.env.route_for.is_some() || urls.is_empty() {
+        return false;
+    }
+    let known: Vec<Known> = s.ui.env.saved.iter().map(|e| (e.id.clone(), e.label.clone(), routes(s, &e.id).into_iter().map(|r| r.base).collect())).collect();
+    let expected = expected.to_owned();
+    let (tx, rx) = channel();
+    let waker = s.ui.panel.waker.clone();
+    std::thread::spawn(move || {
+        let paired = urls.into_iter().filter(|url| answers(url, &expected)).next()
+            .ok_or_else(|| "This device could not reach the linked environment.".to_owned())
+            .and_then(|url| pair(url, code, known, false, Some(&expected)));
+        let _ = tx.send(paired);
+        if let Some(w) = waker { w(); }
+    });
+    s.ui.env.error = None;
+    s.ui.env.pairing = Some(rx);
+    true
+}
+
 fn start_pairing(s: &mut App, host: String, code: String) {
     if s.ui.env.pairing.is_some() {
         return;
@@ -930,7 +955,7 @@ fn start_pairing(s: &mut App, host: String, code: String) {
     let (tx, rx) = channel();
     let waker = s.ui.panel.waker.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(pair(host, code, known, adding_route));
+        let _ = tx.send(pair(host, code, known, adding_route, None));
         if let Some(w) = waker {
             w();
         }

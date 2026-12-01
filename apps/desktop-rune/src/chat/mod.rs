@@ -2,6 +2,7 @@
 //! composer docked at the bottom. `timeline` is one worker's; `topbar`, `composer`, `home` and
 //! `details` (the floating thread details card) are another's.
 
+pub(crate) mod linked;
 pub mod composer;
 pub mod details;
 pub mod guest;
@@ -22,6 +23,7 @@ use crate::{App, Route, icons};
 
 #[derive(Default)]
 pub struct Ui {
+    pub linked: linked::Ui,
     pub timeline: timeline::Ui,
     pub composer: composer::Ui,
     pub home: home::Ui,
@@ -88,7 +90,7 @@ fn encode_route(route: &Route) -> Option<serde_json::Value> {
         Route::Thread(id) => Some(serde_json::json!({"thread": id})),
         Route::Home { project_id } => Some(serde_json::json!({"home": project_id})),
         Route::PullRequests => Some(serde_json::json!({"pullRequests": true})),
-        Route::Settings(_) | Route::Usage => None,
+        Route::Settings(_) | Route::Usage | Route::LinkedThread(_) => None,
     }
 }
 
@@ -213,6 +215,7 @@ fn drop_overlay(t: &T) -> El {
 /// Chat keys no focused control took: find in thread, then a question's 1-9 shortcuts, the
 /// composer's chords, and last a stray keystroke or paste for the composer.
 pub fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(s.frame_route(), Route::LinkedThread(_)) { return false; }
     timeline::attachments::on_key(s, e)
         || composer::dictation::on_key(s, e, tx.key_repeat())
         || timeline::find::on_key(s, e, tx)

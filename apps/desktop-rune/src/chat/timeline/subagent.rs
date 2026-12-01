@@ -156,6 +156,9 @@ fn link(app: &App, agent: &Value, item: &Value, id: &str, child: &str, event: Op
     // A task running in a linked environment names it.
     let remote = [item, agent].into_iter().find(|v| v["remoteChild"].is_object()).map(|v| format!("on {}", s(&v["remoteChild"], "label")));
     let target = target(app, agent, item, child);
+    let peer = [item, agent].into_iter().map(|v| &v["remoteChild"]).find(|r| r.is_object());
+    let peer = peer.filter(|r| !s(r, "environmentId").is_empty() && !s(r, "threadId").is_empty()
+        && crate::chat::linked::can_read_through(app, crate::chat::linked::via(app))).cloned();
     let mut body = row()
         .key(format!("subagent-{id}"))
         .w_full()
@@ -187,14 +190,20 @@ fn link(app: &App, agent: &Value, item: &Value, id: &str, child: &str, event: Op
         body = body.child(text(label).font(theme::TEXT_XS).color(tone));
     }
     body = body.child(text(time.clone()).font(theme::TEXT_XS).color(t.c.muted_foreground));
-    if let Some((key, thread)) = target {
+    if target.is_some() || peer.is_some() {
         body = body
             .child(icon(&icons::CHEVRON_RIGHT, 14.0).color(t.c.muted_foreground.alpha_mul(0.6)))
             .role("button")
             .focusable(true)
             .cursor(Cursor::Pointer)
             .hover(t.c.accent.alpha_mul(0.2))
-            .on_press(move |app: &mut App| open(app, key.as_deref(), &thread));
+            .on_press(move |app: &mut App| {
+                if let Some(peer) = &peer {
+                    crate::chat::linked::open_reported(app, s(peer, "environmentId"), s(peer, "threadId"), s(peer, "label"));
+                } else if let Some((key, thread)) = &target {
+                    open(app, key.as_deref(), thread);
+                }
+            });
     }
     // SubagentTooltipContent's facts: the task, its model, and how it stands.
     let standing = if time.is_empty() { label.to_owned() } else { format!("{label} · {time}") };

@@ -88,7 +88,10 @@ pub struct Ui {
     link_machine: Option<String>,
     link_machine_open: bool,
     /// The pairing code being minted on a machine, and machines where minting failed.
-    link_mint: Option<(String, u64)>,
+    link_mint: Option<LinkMint>,
+    discarded_mints: Vec<(String, u64)>,
+    link_hosts: std::collections::BTreeMap<String, LinkHost>,
+    through_failed: Vec<String>,
     mint_failed: Vec<String>,
     forget: Option<(String, String)>,
     /// The link a confirmed Forget is unlinking, while `peerLinks.unlink` is pending.
@@ -160,7 +163,12 @@ pub fn poll(s: &mut App) -> bool {
     };
     let mut changed = false;
     if page != s.ui.settings.connections.page {
-        s.ui.settings.connections = Ui { page: page.clone(), ..Ui::default() };
+        let ui = &mut s.ui.settings.connections;
+        let mut discarded_mints = std::mem::take(&mut ui.discarded_mints);
+        if let Some(mint) = ui.link_mint.take() {
+            discarded_mints.push((mint.via, mint.request));
+        }
+        *ui = Ui { page: page.clone(), discarded_mints, ..Ui::default() };
         if page.as_deref() == Some("connections") {
             s.ui.settings.connections.local_disabled = desktop_settings().get::<bool>(LOCAL_KEY) == Some(false);
         }
@@ -217,7 +225,7 @@ pub fn poll(s: &mut App) -> bool {
                 toast(s, &format!("Linked {}", linked["label"].as_str().unwrap_or("the environment")), None);
                 request(s, "peerLinks.list", json!({}));
             }
-            Err(error) => toast_error(s, "Could not link the environment", Some(&reason(&error))),
+            Err(_) => toast_error(s, "Could not link the environment", Some("Check that the environment is reachable and that the pairing code is current.")),
         }
         changed = true;
     }
@@ -1043,6 +1051,16 @@ fn pairing_failed(s: &mut App) -> bool {
     true
 }
 
+pub(crate) fn add_linked_environment(s: &mut App, host: Option<&str>) {
+    s.navigate(Route::Settings("connections".into()));
+    poll(s);
+    s.ui.settings.connections.adding = Some(s.ui.env.saved.clone());
+    s.ui.settings.connections.route_target = None;
+    s.ui.env.host = TextEdit::new(host.unwrap_or_default());
+    s.ui.env.code.clear();
+    s.ui.env.error = None;
+}
+
 fn add_remote(s: &mut App) {
     match s.ui.settings.connections.route_target.clone() {
         Some(id) => env::add_route(s, &id),
@@ -1495,6 +1513,18 @@ fn forget_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
         .build(t, layers);
 }
 
+struct LinkMint {
+    via: String,
+    source: String,
+    request: u64,
+    target: Option<String>,
+}
+
+enum LinkHost {
+    Loading(u64),
+    Ready(Value),
+}
+
 /// Web `LinkableMachine`: another environment this client knows.
 struct Machine {
     key: String,
@@ -1504,6 +1534,7 @@ struct Machine {
     connected: bool,
     linked: bool,
     urls: Vec<String>,
+    through: bool,
 }
 
 /// Web `linkableMachines`' addresses: those the server reports, then the saved route. A
@@ -1524,7 +1555,7 @@ fn machine_urls(config: Option<&Value>, route: Option<&str>) -> Vec<String> {
 fn machines(s: &App) -> Vec<Machine> {
     let links = s.ui.settings.results.get("peerLinks.list").and_then(|r| r["links"].as_array());
     let linked = |id: &str| links.into_iter().flatten().any(|l| l["environmentId"] == id && l["status"] != "expired");
-    env::keys(s)
+    let mut known: Vec<Machine> = env::keys(s)
         .into_iter()
         .filter(|key| *key != s.ui.env.active)
         .filter_map(|key| {
@@ -1542,11 +1573,58 @@ fn machines(s: &App) -> Vec<Machine> {
                 connected: env::connected(s, &key),
                 linked: linked(&id),
                 urls: machine_urls(config, route),
+                through: false,
                 key,
                 id,
             })
         })
-        .collect()
+        .collect();
+    let source = env::environment_id(s, &s.ui.env.active).unwrap_or_else(|| s.ui.env.active.clone());
+    for (_, link) in through_links(s) {
+        let id = crate::data::s(link, "environmentId");
+        if id.is_empty() || id == source || known.iter().any(|m| m.id == id) {
+            continue;
+        }
+        known.push(Machine {
+            key: id.to_owned(), id: id.to_owned(), label: crate::data::s(link, "label").to_owned(),
+            kind: "server".into(), connected: false, linked: linked(id), through: true,
+            urls: link_urls(link),
+        });
+    }
+    known
+}
+
+fn link_urls(link: &Value) -> Vec<String> {
+    link["urls"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|url| !url.is_empty()).map(str::to_owned).collect()
+}
+
+/// Web `linkThroughRoutes`: another connected environment holds a healthy full-access link.
+fn through_links(s: &App) -> impl Iterator<Item = (&str, &Value)> {
+    s.ui.settings.connections.link_hosts.iter().flat_map(move |(via, host)| {
+        let links = match host {
+            LinkHost::Ready(result) if linked_host(s, via) => result["links"].as_array(),
+            _ => None,
+        };
+        links.into_iter().flatten().filter(move |link| {
+            link["access"] == "full-access" && matches!(link_status(link, s.now_ms).1, Health::Reachable | Health::Expiring)
+        }).map(move |link| (via.as_str(), link))
+    })
+}
+
+fn linked_host(s: &App, via: &str) -> bool {
+    via != s.ui.env.active && env::connected(s, via)
+        && crate::chat::linked::offers(s, via) && super::permissions::can_on(s, via, "access:write")
+}
+
+fn through_for<'a>(s: &'a App, target: &str, access: &str) -> Option<&'a str> {
+    if s.ui.settings.connections.through_failed.iter().any(|id| id == target) {
+        return None;
+    }
+    through_links(s).find_map(|(via, link)| {
+        (link["environmentId"] == target && mcp_client_scopes(access).iter().all(|scope| super::permissions::can_on(s, via, scope)))
+            .then_some(via)
+    })
 }
 
 fn open_link(s: &mut App) {
@@ -1564,24 +1642,71 @@ fn close_link(s: &mut App) {
     ui.link_machine = None;
     ui.link_machine_open = false;
     ui.mint_failed.clear();
+    ui.through_failed.clear();
+    ui.link_hosts.retain(|_, host| matches!(host, LinkHost::Loading(_)));
 }
 
 /// A pairing code minted on another machine, which is then linked with.
 fn poll_machines(s: &mut App) -> bool {
-    let Some((key, id)) = s.ui.settings.connections.link_mint.clone() else { return false };
-    let reply = env::net_of(s, &key).map(|net| net.take_reply(id));
-    let code = match reply {
-        Some(None) => return false,
-        Some(Some(Ok(minted))) => minted["credential"].as_str().map(str::to_owned),
-        _ => None,
-    };
-    s.ui.settings.connections.link_mint = None;
-    match code {
-        Some(code) => send_link(s, &code),
-        None => {
-            s.ui.settings.connections.mint_failed.push(key);
-            toast_error(s, "Could not link the environment", Some("Could not get a pairing code from there. Paste a code from there instead."));
+    let mut changed = false;
+    let mut discarded = std::mem::take(&mut s.ui.settings.connections.discarded_mints);
+    discarded.retain(|(via, id)| {
+        take(s, Some(*id)).or_else(|| env::net_of(s, via).and_then(|net| net.take_reply(*id))).is_none() && env::source(s, via).is_some()
+    });
+    s.ui.settings.connections.discarded_mints = discarded;
+    if s.ui.settings.connections.linking {
+        for key in env::keys(s) {
+            if linked_host(s, &key) && !s.ui.settings.connections.link_hosts.contains_key(&key)
+                && let Some(net) = env::net_of(s, &key)
+            {
+                let id = net.request("peerLinks.list", json!({}));
+                s.ui.settings.connections.link_hosts.insert(key, LinkHost::Loading(id));
+            }
         }
+    }
+    let pending: Vec<_> = s.ui.settings.connections.link_hosts.iter().filter_map(|(key, host)| {
+        if let LinkHost::Loading(id) = host { Some((key.clone(), *id)) } else { None }
+    }).collect();
+    for (key, id) in pending {
+        if let Some(result) = take(s, Some(id)).or_else(|| env::net_of(s, &key).and_then(|net| net.take_reply(id))) {
+            if s.ui.settings.connections.linking {
+                s.ui.settings.connections.link_hosts.insert(key, LinkHost::Ready(result.unwrap_or(Value::Null)));
+            } else {
+                s.ui.settings.connections.link_hosts.remove(&key);
+            }
+            changed = true;
+        }
+    }
+
+    let Some(mint) = &s.ui.settings.connections.link_mint else { return changed };
+    let (via, source, id, target) = (mint.via.clone(), mint.source.clone(), mint.request, mint.target.clone());
+    let Some(reply) = take(s, Some(id)).or_else(|| env::net_of(s, &via).and_then(|net| net.take_reply(id))) else { return changed };
+    s.ui.settings.connections.link_mint = None;
+    if source != s.ui.env.active || !s.ui.settings.connections.linking {
+        return true;
+    }
+    let linked = match (reply, target.as_deref()) {
+        (Ok(minted), Some(target)) if minted["type"] == "credential" && minted["environmentId"] == target => {
+            match minted["credential"].as_str().zip(link_urls(&minted).split_first().map(|(url, rest)| (url.clone(), rest.to_vec()))) {
+                Some((code, (url, rest))) => {
+                    submit_link(s, json!({"url":url, "alternateUrls":rest, "pairingCode":code,
+                        "access":s.ui.settings.connections.link_access.unwrap_or("approval-required"),
+                        "expectedEnvironmentId":target, "expectedLabel":minted["label"]}));
+                    true
+                }
+                None => false,
+            }
+        }
+        (Ok(minted), None) => minted["credential"].as_str().is_some_and(|code| { send_link(s, code); true }),
+        _ => false,
+    };
+    if !linked {
+        if let Some(target) = target {
+            s.ui.settings.connections.through_failed.push(target);
+        } else {
+            s.ui.settings.connections.mint_failed.push(via);
+        }
+        toast_error(s, "Could not link the environment", Some("Could not get a pairing code from there. Paste a code from there instead."));
     }
     true
 }
@@ -1594,7 +1719,7 @@ fn link_target(s: &App) -> (Option<Machine>, bool, bool) {
     let selected = ui.link_machine.clone().or_else(|| all.is_empty().then(|| ANOTHER_ADDRESS.to_owned()));
     let machine = all.into_iter().find(|m| Some(&m.key) == selected.as_ref());
     let needs_address = selected.as_deref() == Some(ANOTHER_ADDRESS) || machine.as_ref().is_some_and(|m| m.urls.is_empty());
-    let can_mint = machine.as_ref().is_some_and(|m| {
+    let can_mint = !needs_address && machine.as_ref().is_some_and(|m| {
         m.connected && super::permissions::can_on(s, &m.key, "access:write") && !ui.mint_failed.contains(&m.key)
     });
     (machine, needs_address, can_mint)
@@ -1603,28 +1728,35 @@ fn link_target(s: &App) -> (Option<Machine>, bool, bool) {
 fn link_ready(s: &App) -> bool {
     let ui = &s.ui.settings.connections;
     let (machine, needs_address, can_mint) = link_target(s);
-    (machine.is_some() || needs_address)
+    let through = machine.as_ref().is_some_and(|m| through_for(s, &m.id, ui.link_access.unwrap_or("approval-required")).is_some());
+    through || ((machine.is_some() || needs_address)
         && (!needs_address || !ui.link_url.text.trim().is_empty())
-        && (can_mint || !ui.link_code.text.trim().is_empty())
+        && (can_mint || !ui.link_code.text.trim().is_empty()))
 }
 
 fn link(s: &mut App) {
     let ui = &s.ui.settings.connections;
-    if ui.link_pending.is_some() || ui.link_mint.is_some() || !link_ready(s) {
+    if !super::permissions::allowed(s, "peerLinks.link") || ui.link_pending.is_some() || ui.link_mint.is_some() || !link_ready(s) {
         return;
     }
     let (machine, _, can_mint) = link_target(s);
-    match machine.filter(|_| can_mint) {
-        Some(machine) => {
-            let access = ui.link_access.unwrap_or("approval-required");
-            let payload = json!({"label": "T3 Code link", "scopes": mcp_client_scopes(access)});
-            let id = env::net_of(s, &machine.key).map(|net| net.http_request("POST", "/api/auth/pairing-token", payload));
-            s.ui.settings.connections.link_mint = id.map(|id| (machine.key, id));
+    let access = ui.link_access.unwrap_or("approval-required");
+    let source = s.ui.env.active.clone();
+    if let Some(machine) = machine.as_ref().filter(|_| can_mint) {
+        let payload = json!({"label": "T3 Code link", "scopes": mcp_client_scopes(access)});
+        if let Some(net) = env::net_of(s, &machine.key) {
+            let request = net.http_request("POST", "/api/auth/pairing-token", payload);
+            s.ui.settings.connections.link_mint = Some(LinkMint { via: machine.key.clone(), source, request, target: None });
         }
-        None => {
-            let code = ui.link_code.text.trim().to_owned();
-            send_link(s, &code);
-        }
+    } else if let Some(machine) = &machine
+        && let Some(via) = through_for(s, &machine.id, access).map(str::to_owned)
+        && let Some(net) = env::net_of(s, &via)
+    {
+        let request = net.request("peerLinks.pairLink", json!({"environmentId":machine.id,"access":access}));
+        s.ui.settings.connections.link_mint = Some(LinkMint { via, source, request, target: Some(machine.id.clone()) });
+    } else {
+        let code = s.ui.settings.connections.link_code.text.trim().to_owned();
+        send_link(s, &code);
     }
 }
 
@@ -1652,6 +1784,10 @@ fn send_link(s: &mut App, code: &str) {
         input["expectedEnvironmentId"] = json!(m.id);
         input["expectedLabel"] = json!(m.label);
     }
+    submit_link(s, input);
+}
+
+fn submit_link(s: &mut App, input: Value) {
     let id = s.src.net().map(|net| net.request("peerLinks.link", input));
     s.ui.settings.connections.link_pending = id;
 }
@@ -1667,6 +1803,7 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
     let current = ui.link_access.unwrap_or("approval-required");
     let all = machines(s);
     let (machine, needs_address, can_mint) = link_target(s);
+    let through = machine.as_ref().filter(|_| !can_mint).and_then(|m| through_for(s, &m.id, current));
     let selected = ui.link_machine.clone().or_else(|| all.is_empty().then(|| ANOTHER_ADDRESS.to_owned()));
     let field = |label: &str, input: El| {
         col().w_full().gap(6.0).child(text(label.to_owned()).font(theme::XS_MEDIUM).color(t.c.foreground)).child(input)
@@ -1741,6 +1878,8 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
             // Web `LinkMachineBadge`.
             if m.linked {
                 select = select.option_trailing(m.key.clone(), kit::badge("Linked", "success", "sm", t));
+            } else if m.through {
+                select = select.option_trailing(m.key.clone(), kit::badge("Linked through another environment", "outline", "sm", t));
             } else if !m.connected {
                 select = select.option_trailing(m.key.clone(), kit::badge("Not connected", "outline", "sm", t));
             }
@@ -1750,7 +1889,10 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
     if machine.as_ref().is_some_and(|m| m.linked) {
         form = form.child(hint("Already linked. Linking again renews it with the access you pick.".into()));
     }
-    if needs_address {
+    if let Some(via) = through {
+        form = form.child(hint(format!("Get a pairing code through {}.", env::label(s, via))));
+    }
+    if needs_address && through.is_none() {
         let mut address = col().w_full().gap(6.0).child(field(
             "Address",
             kit::Input::new(&ui.link_url)
@@ -1769,7 +1911,7 @@ fn link_dialog(s: &App, t: &T, layers: &mut Vec<El>) {
         }
         form = form.child(address);
     }
-    if selected.is_some() && !can_mint {
+    if selected.is_some() && !can_mint && through.is_none() {
         let mut code = col().w_full().gap(6.0).child(field(
             "Pairing code",
             kit::Input::new(&ui.link_code)
@@ -1821,6 +1963,10 @@ fn ui_of(s: &mut App) -> &mut Ui {
 }
 
 /// Scenes: a saved environment on a fixture, and the connections overlay that is open.
+fn linked_config() -> Value {
+    json!({"environment":{"capabilities":{"peerLinks":true}},"settings":{"linkedEnvironmentsEnabled":true}})
+}
+
 pub(super) fn scene(s: &mut App, open: &str) {
     s.ui.env.saved.push(Saved {
         id: "env-box".into(),
@@ -1891,6 +2037,23 @@ pub(super) fn scene(s: &mut App, open: &str) {
                 state.conn_trace = Some("0af7651916cd43dd8448eb211c80319c".into());
             }
             ui_of(s).env_menu = Some("env-box".into());
+        }
+        "link-through" => {
+            if let Some(crate::data::Source::Fixture(state)) = env::source_mut(s, "env-box") {
+                state.conn = s5_net::Conn::Open;
+                state.shell_ready = true;
+                state.config = Some(linked_config());
+            }
+            if let crate::data::Source::Fixture(state) = &mut s.src {
+                state.config = Some(linked_config());
+            }
+            s.ui.settings.results.insert("peerLinks.list".into(), json!({"links":[]}));
+            let ui = ui_of(s);
+            ui.linking = true;
+            ui.link_machine = Some("studio".into());
+            ui.link_hosts.insert("env-box".into(), LinkHost::Ready(json!({"links":[
+                {"environmentId":"studio","label":"Studio","access":"full-access","status":"reachable","urls":["https://studio.ts.net"]}
+            ]})));
         }
         "link" => {
             // A second machine with the same name, told apart by its address.
@@ -2030,6 +2193,21 @@ mod tests {
         assert!(link_ready(&s));
         s.ui.settings.results.insert("peerLinks.list".into(), json!({"links": [{"environmentId": "env-box", "status": "reachable"}]}));
         assert!(machines(&s)[0].linked);
+    }
+
+    #[test]
+    fn a_peer_route_needs_the_requested_access_on_the_connected_intermediary() {
+        let mut s = App::new();
+        scene(&mut s, "link-through");
+        assert_eq!(through_for(&s, "studio", "approval-required"), Some("env-box"));
+        assert!(link_ready(&s));
+        super::super::permissions::set_session(&mut s, "env-box", json!({
+            "authenticated":true,"permissions":["access:write","orchestration:read"]
+        }));
+        assert_eq!(through_for(&s, "studio", "approval-required"), None);
+        assert_eq!(through_for(&s, "studio", "read-only"), Some("env-box"));
+        s.ui.settings.connections.through_failed.push("studio".into());
+        assert_eq!(through_for(&s, "studio", "read-only"), None);
     }
 
     #[test]

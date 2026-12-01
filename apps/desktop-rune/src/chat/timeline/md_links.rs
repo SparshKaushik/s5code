@@ -70,6 +70,14 @@ fn thread_id(href: &str) -> Option<String> {
     (segment(env) && segment(id)).then(|| percent_decode(id))
 }
 
+fn thread_environment(href: &str) -> Option<String> {
+    if let Some(rest) = href.strip_prefix("t3-thread://v2/") {
+        return rest.split_once('/').map(|(environment, _)| environment.to_owned());
+    }
+    HOSTED.iter().find_map(|prefix| href.strip_prefix(*prefix))?
+        .split_once('/').map(|(environment, _)| percent_decode(environment))
+}
+
 pub(crate) fn percent_decode(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -170,6 +178,11 @@ fn looks_like_path(path: &str) -> bool {
 pub fn open(app: &mut App, url: &str, tx: &mut Tx) {
     match classify(url) {
         Target::Thread(id) => {
+            if let Some(environment) = thread_environment(url).or_else(|| matches!(app.frame_route(), Route::LinkedThread(_)).then(|| crate::chat::linked::owner(app))) {
+                let via = crate::chat::linked::via(app).to_owned();
+                crate::chat::linked::open(app, &via, &environment, &id);
+                return;
+            }
             let state = app.state();
             if state.threads.iter().chain(&state.archived).any(|t| s(t, "id") == id) {
                 app.navigate(Route::Thread(id));
@@ -178,6 +191,7 @@ pub fn open(app: &mut App, url: &str, tx: &mut Tx) {
             }
         }
         // Web's file-link menu offers "Open in browser" for HTML and PDF files; Alt-click here.
+        Target::File { .. } | Target::Citation if matches!(app.frame_route(), Route::LinkedThread(_)) => {}
         Target::File { path, .. } if tx.mods().alt && crate::panel::previewable_file(&path) => crate::panel::open_file_in_preview(app, &path),
         Target::File { path, line } => open_file(app, &path, line),
         Target::Citation => {

@@ -918,6 +918,16 @@ fn poll_thread(s: &mut App) -> bool {
     let local = crate::env::local_id(s);
     let key = if local.as_deref() == Some(link.environment.as_str()) { crate::env::LOCAL } else { link.environment.as_str() };
     let source = crate::env::source(s, key);
+    if link.prompt.is_none() && !crate::env::connected(s, key) {
+        let via = crate::chat::linked::via(s).to_owned();
+        if crate::chat::linked::offers(s, &via)
+            && crate::settings::permissions::can_on(s, &via, "orchestration:read")
+        {
+            let link = s.ui.links.pending_thread.take().expect("a thread link was checked above");
+            crate::chat::linked::open(s, &via, &link.environment, &link.thread);
+            return true;
+        }
+    }
     if source.is_some_and(|src| !src.state().shell_ready) {
         return false;
     }

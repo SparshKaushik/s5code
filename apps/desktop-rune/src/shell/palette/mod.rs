@@ -90,7 +90,7 @@ enum Action {
     ProjectSettings(String),
     FocusWorkspace(bool),
     /// A linked thread, on the environment that reported it.
-    OpenLinked(String, String),
+    OpenLinked(String, String, String),
     /// A message match: open its thread with find on the matched words.
     FindMessage(String, String),
     /// An action from the open thread's menu.
@@ -799,7 +799,9 @@ fn items_on(s: &App, page: &str) -> Vec<Item> {
         for thread in &linked_rows {
             let (query, env) = linked.map(|(q, e, _)| (q.as_str(), e.as_str())).unwrap_or_default();
             let title = thread["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Untitled thread");
-            let mut row = item(title, "Threads", &icons::MESSAGE_SQUARE, "", Action::OpenLinked(data::s(thread, "id").into(), env.into()));
+            let owner = thread["environmentId"].as_str().map(str::to_owned)
+                .unwrap_or_else(|| crate::env::environment_id(s, env).unwrap_or_else(|| env.to_owned()));
+            let mut row = item(title, "Threads", &icons::MESSAGE_SQUARE, "", Action::OpenLinked(data::s(thread, "id").into(), env.into(), owner));
             row.description = Some(if thread["archivedAt"].is_null() { "Linked thread" } else { "Archived thread" }.into());
             row.fields = vec![SearchTerm::weighted(query, 1.), SearchTerm::weighted(title, 1.)];
             row.references.push(query.into());
@@ -1706,9 +1708,8 @@ fn execute(s: &mut App, action: Action, tx: &mut Tx) {
             }
             crate::shell::sidebar::go(s, route)
         }
-        Action::OpenLinked(thread, env) => {
-            crate::env::adopt(s, &thread, &env);
-            execute(s, Action::Navigate(Route::Thread(thread)), tx);
+        Action::OpenLinked(thread, via, owner) => {
+            crate::chat::linked::open(s, &via, &owner, &thread);
         }
         Action::FindMessage(thread, query) => {
             execute(s, Action::Navigate(Route::Thread(thread)), tx);

@@ -13,6 +13,7 @@ pub(crate) enum Route {
     Shell,
     Config,
     Thread(String),
+    LinkedThread { watch: u64, environment: String, thread: String },
     Vcs(String),
     Resource(String, String),
 }
@@ -62,6 +63,10 @@ fn subscribe(route: &Route, sub: &Subscription) -> Value {
         Route::Thread(id) => (
             "orchestration.subscribeThread",
             json!({"threadId":id,"requestCompletionMarker":true,"acceptBoundedSnapshot":true,"acceptDeferredWork":true}),
+        ),
+        Route::LinkedThread { environment, thread, .. } => (
+            "peerLinks.subscribeThread",
+            json!({"environmentId":environment,"threadId":thread}),
         ),
         Route::Vcs(cwd) => ("subscribeVcsStatus", json!({"cwd":cwd})),
         Route::Resource(method, payload) => (
@@ -340,6 +345,16 @@ pub(crate) fn run(
                                             Err(exit["cause"].clone())
                                         },
                                     ));
+                                } else if let Some((route, sub)) = subs.iter_mut().find(|(route, s)| {
+                                    matches!(route, Route::LinkedThread { .. }) && s.id == id
+                                }) {
+                                    let cause = &frame["exit"]["cause"];
+                                    let error = cause.as_array().and_then(|entries| entries.iter().find(|entry| entry["_tag"] == "Fail"))
+                                        .map_or(cause, |entry| &entry["error"]);
+                                    if frame["exit"]["_tag"] == "Success" || error["reason"] == "unreachable" {
+                                        sub.retry_at = Some(Instant::now() + Duration::from_secs(15));
+                                    }
+                                    emit(Incoming::Item(route.clone(), json!({"kind":"error","error":error})));
                                 } else if let Some(route) = subs
                                     .iter()
                                     .find(|(route, s)| {
@@ -453,6 +468,10 @@ mod tests {
                 &sub
             ),
             json!({"_tag":"Request","id":5,"tag":"provider.auth.subscribe","payload":{"instanceId":"custom"},"headers":[]})
+        );
+        assert_eq!(
+            subscribe(&Route::LinkedThread { watch: 7, environment: "peer".into(), thread: "t".into() }, &sub),
+            request(5, "peerLinks.subscribeThread", json!({"environmentId":"peer","threadId":"t"}))
         );
         assert!(
             socket_url("https://example.com/pair#secret")
