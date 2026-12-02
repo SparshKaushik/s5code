@@ -26,7 +26,6 @@ mod inspector;
 mod history;
 pub(crate) mod md_links;
 mod math;
-mod katex;
 mod inline;
 mod announcer;
 pub(crate) use announcer::announced_run;
@@ -56,7 +55,7 @@ pub use scenes::SCENES;
 #[derive(Default)]
 pub struct Ui {
     assets: attachments::Assets,
-    katex: katex::State,
+    math: math::Native,
     announcer: announcer::State,
     follow: Follow,
     /// A side chat pane's own follow state, so its scrolling leaves the chat's alone.
@@ -215,7 +214,11 @@ fn copied(app: &App, content: &str) -> bool {
 
 /// MessageCopyButton: `label` ("Copy message", "Copy code", ...) is its tooltip until it copies.
 pub(super) fn copy_button(app: &App, content: &str, t: &T, label: &str) -> El {
-    let done = copied(app, content);
+    copy_control(copied(app, content), content, t, label)
+}
+
+/// [`copy_button`] reading Copied once `done`, for views built without the app.
+pub(super) fn copy_control(done: bool, content: &str, t: &T, label: &str) -> El {
     let label = if done { "Copied".to_owned() } else { label.to_owned() };
     let content = content.to_owned();
     row()
@@ -882,7 +885,7 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app) | feedback::poll(app) | mcp_sign_in::poll(app)
         | link::poll(app) | banners::poll(app) | child_approvals::poll(app) | subagent::poll(app) | worktree_setup::poll(app) | background_setup::poll(app)
         | inspector::poll(app) | md_links::poll(app) | history::poll(app, tx) | citation::poll(app, tx) | crate::chat::server_update::poll(app)
-        | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app);
+        | pending::poll(app, tx) | crate::chat::guest::poll(app) | math::poll(app) | announcer::poll(app);
     let mut pending = std::mem::take(&mut app.ui.chat.timeline.responding);
     pending.retain(|id, (env, rpc, fallback)| {
         let reply = app.src.net().and_then(|net| net.take_reply(*rpc))

@@ -362,7 +362,6 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("chat-width-wide", |app| chat_width(app, "wide")),
     ("chat-width-full", |app| chat_width(app, "full")),
     ("timeline-math", math),
-    ("timeline-math-typeset", math_typeset),
     ("timeline-inline-image", inline_image),
 ];
 
@@ -379,7 +378,8 @@ fn context_strip(app: &mut App) {
     showcase(app);
     app.client_settings.values.insert("persistComposerContextStrip".into(), serde_json::json!(true));
 }
-/// Render math on: each formula reads as its TeX source; prices stay prose.
+/// Render math on: each formula typesets natively once rendered (a `--realtime` run waits for
+/// the background renders) and reads as its TeX source until then; prices stay prose.
 fn math(app: &mut App) {
     showcase(app);
     app.client_settings.values.insert("mathRenderingEnabled".into(), serde_json::json!(true));
@@ -407,19 +407,6 @@ fn inline_image(app: &mut App) {
             .collect();
         super::media::scene_repaint(app, &key, w, h, rgba);
     }
-}
-
-/// The same formulas typeset by KaTeX in real Chrome (`S5_CHROME`); the inline paragraph is
-/// one text with them in its lines, one inside a link.
-fn math_typeset(app: &mut App) {
-    math(app);
-    super::katex::scene_typeset(app, &[
-        ("L = \\frac{1}{n}\\sum_i (y_i - \\hat y_i)^2", false),
-        ("n", false),
-        ("\\hat y", false),
-        ("\\nabla L = -\\frac{2}{n} X^T (y - \\hat y)", true),
-        ("e^{i\\pi} + 1 = 0", true),
-    ]);
 }
 
 /// The lightbox's middle picture zoomed 2x and panned right and down.

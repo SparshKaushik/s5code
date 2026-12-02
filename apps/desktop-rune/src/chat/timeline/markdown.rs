@@ -1,6 +1,8 @@
 use super::find::Marks;
 use std::borrow::Cow;
-use super::{copy_button, language_icons, md_links, media};
+use std::cell::Cell;
+use std::rc::Rc;
+use super::{copy_control, language_icons, md_links, media};
 use crate::theme::{self, AlphaMul, T};
 use crate::kit::{Menu, MenuItem, Placement};
 use crate::{App, icons};
@@ -43,6 +45,23 @@ fn style(t: &T, ink: rune::Color) -> MarkdownStyle {
         .table_tabular_figures(false)
         .rule(t.c.border)
         .quote_rule(t.c.foreground.alpha_mul(0.35))
+        .heading_font(4, theme::weight(theme::TEXT_SM.lh(18.2), 600.0))
+        // Blocks 10.4 apart (web's `space-y`), a heading 20 below what comes before it.
+        .paragraph_margin(0.0, 10.4)
+        .heading_margin(1, 20.0, 10.4)
+        .heading_margin(2, 20.0, 10.4)
+        .heading_margin(3, 20.0, 10.4)
+        .list_margin(10.4, 10.4)
+        .quote_margin(10.4, 10.4)
+        .rule_margin(10.4, 10.4)
+        .code_margin(10.4, 10.4)
+        .table_margin(10.4, 10.4)
+        .image_margin(10.4, 10.4)
+}
+
+/// A run's style: its code blocks draw inside [`framed`]'s card.
+fn run_style(t: &T, ink: rune::Color) -> MarkdownStyle {
+    style(t, ink).code_block(rune::Color::TRANSPARENT, rune::Color::TRANSPARENT).code_block_padding(15.4, 11.8)
 }
 
 fn code_background(t: &T) -> rune::Color {
@@ -57,95 +76,295 @@ fn marks_for(marks: Option<&Marks>, src: &str) -> Vec<(Vec<std::ops::Range<usize
     marks.map_or_else(Vec::new, |m| m.markdown(src))
 }
 
-/// `key` names this run of prose within its message, for the blocks' own keys.
-fn prose(app: &App, source: &str, key: &str, t: &T, marks: Option<&Marks>, ink: rune::Color) -> El {
-    // Find counts matches in the TeX source, so a marked message keeps it.
-    if t.math && marks.is_none() && super::math::may_contain(source) {
-        return typeset(app, source, key, t, ink);
-    }
-    let source = if t.math { super::math::literal(source) } else { Cow::Borrowed(source) };
-    let source: &str = &source;
-    let mut out = col().w_full().gap(10.4);
+/// A prose part's blocks, in `run` while they read as rune_kit Markdown; a table, a paragraph of
+/// pictures or of file and thread chips draws on its own between runs. `key` names this part
+/// within its message, for the blocks' own keys.
+fn prose(cx: &Cx, run: &mut Run, mut out: El, source: &str, key: &str) -> El {
+    let (app, t, ink) = (cx.app, cx.t, cx.ink);
+    let font = theme::TEXT_SM.lh(22.75);
     let parents = md_links::parent_suffixes(source);
-    for (index, block) in source
-        .trim()
-        .split("\n\n")
-        .filter(|s| !s.trim().is_empty())
-        .enumerate()
-    {
-        let mut block_style = style(t, ink);
-        if block.starts_with("####") {
-            block_style =
-                block_style.heading_font(3, theme::weight(theme::TEXT_SM.lh(18.2), 600.0));
+    for (index, block) in source.trim().split("\n\n").filter(|s| !s.trim().is_empty()).enumerate() {
+        let (shown, formulas) = math_source(cx, block);
+        let is_table = block.lines().nth(1).is_some_and(|line| line.contains("---") && line.contains('|'));
+        // Find counts matches in rendered Markdown, so a marked block keeps rune_kit's rendering;
+        // so does a block holding formulas, which rune_kit typesets.
+        let own = !is_table && cx.marks.is_none() && !formulas;
+        let pictures = if own { media::block(app, block, t).or_else(|| media::inline(app, block, font, ink, t)) } else { None };
+        let chips = if own && pictures.is_none() { md_links::inline_block(app, block, format!("md-block-{key}-{index}"), t, ink, font, &parents) } else { None };
+        let alone = pictures.or(chips).or_else(|| is_table.then(|| table(app, &shown, block, t, cx.marks, ink, table_anchor(key, index))));
+        match alone {
+            Some(el) => out = run.flush(cx, out, false).child(el),
+            None => run.prose(&shown),
         }
-        let is_table = block
-            .lines()
-            .nth(1)
-            .is_some_and(|line| line.contains("---") && line.contains('|'));
-        // Find counts matches in rendered Markdown, so a marked block keeps rune_kit's rendering.
-        let own = !is_table && marks.is_none();
-        let pictures = if own { media::block(app, block, t).or_else(|| media::inline(app, block, theme::TEXT_SM.lh(22.75), ink, t)) } else { None };
-        let chips = if own && pictures.is_none() { md_links::inline_block(app, block, format!("md-block-{key}-{index}"), t, ink, theme::TEXT_SM.lh(22.75), &parents) } else { None };
-        let content = if let Some(pictures) = pictures {
-            pictures
-        } else if let Some(chips) = chips {
-            chips
-        } else if is_table {
-            table(app, block, t, marks, ink, table_anchor(key, index))
-        } else {
-            let content = Markdown::new(block)
-                .selectable(true)
-                .highlights(marks_for(marks, block))
-                .on_link_tx(md_links::open)
-                .on_link_secondary(md_links::file_menu)
-                .link_style(md_links::look(t))
-                .link_help(md_links::help)
-                .render(&block_style);
-            if index > 0 && block.starts_with('#') { col().pt(9.6).child(content) } else { content }
-        };
-        out = out.child(content);
     }
     out
 }
 
-/// Prose holding math: display formulas, and paragraphs of inline ones, as KaTeX pictures once
-/// typeset; everything else, and math still typesetting, as Markdown with literal TeX.
-fn typeset(app: &App, source: &str, key: &str, t: &T, ink: rune::Color) -> El {
-    use super::math::Block;
-    let plain = T { math: false, ..*t };
-    let font = theme::TEXT_SM.lh(22.75);
-    let mut out = col().w_full().gap(10.4);
-    let mut pending = String::new();
-    let mut runs = 0;
-    let mut flush = |out: El, pending: &mut String| {
-        if pending.is_empty() {
-            return out;
-        }
-        runs += 1;
-        out.child(prose(app, &std::mem::take(pending), &format!("{key}-m{runs}"), &plain, None, ink))
-    };
-    for block in super::math::blocks(source.trim()) {
-        let picture = match &block {
-            Block::Display(tex) => display_math(app, tex, ink),
-            Block::Inline(parts) => super::katex::flow(app, parts, font, ink, t),
-            Block::Text(_) => None,
-        };
-        match picture {
-            Some(picture) => out = flush(out, &mut pending).child(picture),
-            None => {
-                if !pending.is_empty() {
-                    pending.push_str("\n\n");
-                }
-                pending.push_str(&block.literal());
-            }
-        }
+/// A block as rune_kit reads it: formulas in its native math's forms by web's rules
+/// ([`super::math::native`]), as literal TeX while find marks it (find counts matches in the
+/// source), or none at all with Render math off. Also says whether it holds a formula.
+fn math_source<'a>(cx: &Cx, block: &'a str) -> (Cow<'a, str>, bool) {
+    if !cx.t.math {
+        (super::math::plain(block), false)
+    } else if cx.marks.is_some() {
+        (super::math::literal(block), false)
+    } else {
+        super::math::native(block)
     }
-    flush(out, &mut pending)
 }
 
-/// A display formula's picture, centred as `.katex-display` is, and named as MarkdownMath names it.
-fn display_math(app: &App, tex: &str, ink: rune::Color) -> Option<El> {
-    super::katex::picture(app, tex, true, theme::TEXT_SM.size, ink).map(|picture| row().w_full().center().role("group").label("Display equation").child(picture))
+/// A fenced block in a run: what its card and toolbar need.
+struct Fenced {
+    key: String,
+    /// As written; the fence in the run may say another (`text` for a diagram shown as code).
+    language: String,
+    code: String,
+    closed: bool,
+    /// A finished diagram toggled to its code.
+    as_code: bool,
+    /// Runs in the terminal (MarkdownCodeBlock `canRun`).
+    runs: bool,
+    /// Wraps its lines: the wordWrap setting, unless toggled.
+    wrap: bool,
+}
+
+/// Blocks gathered to draw as one rune_kit Markdown: while a reply streams, its settled blocks
+/// are reused and only the tail lays out again.
+#[derive(Default)]
+struct Run {
+    source: String,
+    fences: Vec<Fenced>,
+}
+
+impl Run {
+    fn gap(&mut self) {
+        if !self.source.is_empty() {
+            self.source.push_str("\n\n");
+        }
+    }
+
+    fn prose(&mut self, text: &str) {
+        self.gap();
+        self.source.push_str(text);
+    }
+
+    /// A fence, written back with a marker longer than any backtick run in its code.
+    fn fence(&mut self, cx: &Cx, language: &str, code: &str, closed: bool, key: String) {
+        let ui = &cx.app.ui.chat.timeline;
+        let finished_diagram = language == "mermaid" && closed && !code.trim().is_empty();
+        let as_code = finished_diagram && ui.expanded.contains(&format!("{key}:code"));
+        // A diagram draws once finished (MarkdownMermaidCodeBlock); `math` and `latex` fences
+        // here are code (rune_kit would typeset them).
+        let written = if language == "mermaid" && !(finished_diagram && !as_code) {
+            "text"
+        } else if rune_kit::math::is_math_fence(Some(language)) {
+            "tex"
+        } else {
+            language
+        };
+        self.write_fence(written, code, closed);
+        let wrap = (crate::settings::value(cx.app, "wordWrap").as_bool() != Some(false)) != ui.wrapped.contains(&key);
+        self.fences.push(Fenced { key, language: language.to_owned(), code: code.to_owned(), closed, as_code, runs: cx.run && runnable(language, code, closed), wrap });
+    }
+
+    /// A closed ```` ```math ```` fence: rune_kit typesets it, and while it can't, `code_card`
+    /// shows its TeX source.
+    fn math(&mut self, tex: &str) {
+        self.write_fence("math", tex.trim(), true);
+    }
+
+    fn write_fence(&mut self, language: &str, code: &str, closed: bool) {
+        let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let ticks = "`".repeat(longest.max(2) + 1);
+        self.gap();
+        self.source.push_str(&ticks);
+        self.source.push_str(language);
+        self.source.push('\n');
+        if !code.is_empty() {
+            self.source.push_str(code);
+            self.source.push('\n');
+        }
+        if closed {
+            self.source.push_str(&ticks);
+        }
+    }
+
+    /// `out` with the gathered blocks after it; `last` when nothing follows them in the message,
+    /// so a streaming reply's tail draws as it arrives.
+    fn flush(&mut self, cx: &Cx, out: El, last: bool) -> El {
+        let source = std::mem::take(&mut self.source);
+        let fences = std::mem::take(&mut self.fences);
+        if source.trim().is_empty() {
+            return out;
+        }
+        out.child(markdown_run(cx, source, fences, last && cx.live))
+    }
+}
+
+fn markdown_run(cx: &Cx, source: String, fences: Vec<Fenced>, streaming: bool) -> El {
+    let (app, t, ink) = (cx.app, *cx.t, cx.ink);
+    let copied = app.ui.chat.timeline.copied.as_ref().filter(|(c, _)| super::copied(app, c)).map(|(c, _)| c.clone());
+    let default_wrap = crate::settings::value(app, "wordWrap").as_bool() != Some(false);
+    let wraps: std::collections::HashMap<String, bool> = fences.iter().rev().map(|f| (f.code.clone(), f.wrap)).collect();
+    let fences = Rc::new(fences);
+    let cursor = Rc::new(Cell::new(0));
+    let (code_fences, code_cursor, code_copied) = (fences.clone(), cursor.clone(), copied.clone());
+    Markdown::new(source.clone())
+        .selectable(true)
+        .streaming(streaming)
+        .highlights(marks_for(cx.marks, &source))
+        .on_link_tx(md_links::open)
+        .on_link_secondary(md_links::file_menu)
+        .link_style(md_links::look(&t))
+        .link_help(md_links::help)
+        .scroll_wide(true)
+        .code_wrap(move |_, code| wraps.get(code.trim_end_matches('\n')).copied().unwrap_or(default_wrap))
+        .code_frame(move |card, c| code_card(card, c, &code_fences, &code_cursor, &t, ink, code_copied.as_deref()))
+        .diagram_frame(move |card, d| match claim(&fences, &cursor, d.source, d.open) {
+            Some(f) => diagram_card(card, f, &t, copied.as_deref()),
+            None => card,
+        })
+        .render(&run_style(&t, ink))
+}
+
+/// The fence a card in a run belongs to: the next with its code, or while it streams the next
+/// one still open. Cards come in the run's order; indented code has none.
+fn claim<'f>(fences: &'f [Fenced], cursor: &Cell<usize>, code: &str, open: bool) -> Option<&'f Fenced> {
+    let from = cursor.get();
+    let code = code.trim_end_matches('\n');
+    let at = (from..fences.len())
+        .find(|&i| fences[i].code.trim_end_matches('\n') == code)
+        .or_else(|| (open && fences.get(from).is_some_and(|f| !f.closed)).then_some(from))?;
+    cursor.set(at + 1);
+    Some(&fences[at])
+}
+
+/// A code block in a run: MarkdownCodeBlock's card with its language and toolbar. A display
+/// formula still typesetting, or one that can't, reads as its TeX source.
+fn code_card(card: El, c: &rune_kit::CodeFrame<'_>, fences: &[Fenced], cursor: &Cell<usize>, t: &T, ink: rune::Color, copied: Option<&str>) -> El {
+    if c.language == Some("math") {
+        return Markdown::new(super::math::display(c.source)).selectable(true).render(&style(t, ink));
+    }
+    let Some(f) = claim(fences, cursor, c.source, c.open) else {
+        return col().w_full().radius(8.0).clip_rounded(8.0).fill(code_background(t)).child(card);
+    };
+    if f.language == "mermaid" && f.closed && !f.as_code {
+        return diagram_failed(f, t, ink, copied);
+    }
+    let code_key = f.as_code.then(|| format!("{}:code", f.key));
+    framed(f.key.clone(), fence_head(&f.language, &f.code, &f.key, c.wrapped, f.runs, code_key, t, copied), card, t)
+}
+
+/// A code block's card: its head over its code.
+fn framed(key: String, head: El, code: El, t: &T) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .fill(code_background(t))
+        .border(1.0, if t.dark { rune::Color::TRANSPARENT } else { t.c.border.alpha_mul(0.7) })
+        .child(head)
+        .child(code)
+}
+
+/// MarkdownCodeBlock's head: the language, then Wrap, Run in terminal, the diagram/code switch
+/// (`diagram` is its key, for a diagram shown as code) and Copy.
+#[allow(clippy::too_many_arguments)]
+fn fence_head(language: &str, code: &str, key: &str, wrap: bool, runs: bool, diagram: Option<String>, t: &T, copied: Option<&str>) -> El {
+    let wrap_key = key.to_owned();
+    let wrap_label = if wrap { "Disable line wrap" } else { "Wrap lines" };
+    let tools = row()
+        .gap(2.0)
+        .center_y()
+        .role("toolbar")
+        .label("Code block actions")
+        .child(
+            row()
+                .size(24.0, 24.0)
+                .center()
+                .child(icon(&icons::TEXT_WRAP, 12.0).color(t.c.muted_foreground))
+                .radius(6.0)
+                .fill(if wrap { t.c.secondary } else { rune::Color::TRANSPARENT })
+                .hover(t.c.muted)
+                .color(t.c.muted_foreground)
+                .focusable(true)
+                .role("button")
+                .label(wrap_label)
+                .help(wrap_label)
+                .on_press(move |app: &mut App| {
+                    if !app.ui.chat.timeline.wrapped.remove(&wrap_key) {
+                        app.ui.chat.timeline.wrapped.insert(wrap_key.clone());
+                    }
+                }),
+        )
+        .children(runs.then(|| {
+            let command = code.trim().to_owned();
+            row()
+                .size(24.0, 24.0)
+                .center()
+                .child(icon(&icons::PLAY, 12.0).color(t.c.muted_foreground))
+                .radius(6.0)
+                .hover(t.c.muted)
+                .focusable(true)
+                .role("button")
+                .label("Run in terminal")
+                .help("Run in terminal")
+                .on_press(move |app: &mut App| crate::chat::details::scripts::run_command(app, &command))
+        }))
+        .children(diagram.map(|key| view_toggle(t, key, true)))
+        .child(copy_control(copied == Some(code), code, t, "Copy code"));
+    row()
+        .w_full()
+        .gap(8.0)
+        .pl(12.0)
+        .pr(6.0)
+        .pt(7.0)
+        .child(row().grow(1.0).child(language_icons::language(language, t)))
+        .child(tools)
+}
+
+/// A finished diagram in a run (MarkdownCodeBlock `diagram`): unframed, the view toggle and copy
+/// button over it, a click expanding it.
+fn diagram_card(card: El, f: &Fenced, t: &T, copied: Option<&str>) -> El {
+    let source = f.code.clone();
+    col()
+        .key(f.key.clone())
+        .w_full()
+        .child(diagram_tools(f, t, copied))
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .radius(6.0)
+                .cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .role("button")
+                .label("Expand diagram")
+                .on_press(move |app: &mut App| app.ui.chat.timeline.diagram = Some(source.clone()))
+                .child(card),
+        )
+}
+
+/// A diagram Rune can't draw: MermaidDiagram's error over its source.
+fn diagram_failed(f: &Fenced, t: &T, ink: rune::Color, copied: Option<&str>) -> El {
+    let body = col()
+        .w_full()
+        .gap(8.0)
+        .child(text(format!("Unable to render diagram: {DIAGRAM_ERROR}")).font(theme::TEXT_XS).color(t.c.destructive).wrap().w_full())
+        .child(text(f.code.trim().to_owned()).font(theme::MONO_XS).color(ink).wrap().w_full());
+    col().key(f.key.clone()).w_full().child(diagram_tools(f, t, copied)).child(body)
+}
+
+fn diagram_tools(f: &Fenced, t: &T, copied: Option<&str>) -> El {
+    row()
+        .w_full()
+        .justify_end()
+        .gap(2.0)
+        .pt(6.0)
+        .pr(6.0)
+        .child(view_toggle(t, format!("{}:code", f.key), false))
+        .child(copy_control(copied == Some(f.code.as_str()), &f.code, t, "Copy code"))
 }
 
 /// The key a prose block's `index`th block anchors its table's copy menu to.
@@ -270,21 +489,20 @@ fn expanded_diagram(app: &App, t: &T) -> Option<El> {
 }
 
 /// Rune's GFM table (web's `.chat-markdown table`): columns sized to their content that shrink,
-/// wrapping, no narrower than their longest word.
-fn table(app: &App, source: &str, t: &T, marks: Option<&Marks>, ink: rune::Color, anchor: String) -> El {
-    let table = Markdown::new(source)
+/// wrapping, no narrower than their longest word. `shown` is how it draws (its formulas in
+/// [`math_source`]'s forms), `written` what its copy control copies.
+fn table(app: &App, shown: &str, written: &str, t: &T, marks: Option<&Marks>, ink: rune::Color, anchor: String) -> El {
+    let table = Markdown::new(shown)
         .selectable(true)
-        .highlights(marks_for(marks, source))
+        .highlights(marks_for(marks, shown))
         .on_link_tx(md_links::open)
         .on_link_secondary(md_links::file_menu)
         .link_style(md_links::look(t))
         .link_help(md_links::help)
         .render(&style(t, ink));
-    with_copy(app, table, source, anchor, t)
+    with_copy(app, table, written, anchor, t)
 }
 
-/// Parsing and highlighting a message is the costliest part of a timeline build, and the view
-/// rebuilds at least once a second (relative times), so each message builds once per version.
 /// A Mermaid source drawn as chat draws a ```` ```mermaid ```` fence, or `None` outside the
 /// diagrams Rune supports.
 pub(crate) fn diagram(source: &str, t: &T) -> Option<El> {
@@ -292,41 +510,77 @@ pub(crate) fn diagram(source: &str, t: &T) -> Option<El> {
 }
 
 pub fn view(app: &App, source: &str, id: &str, t: &T) -> El {
-    memoized(app, source, id, t, ink(t), false)
+    memoized(app, source, id, t, ink(t), false, false)
 }
 
-fn memoized(app: &App, source: &str, id: &str, t: &T, ink: rune::Color, run: bool) -> El {
+/// Parsing and highlighting a message is the costliest part of a timeline build, and the view
+/// rebuilds at least once a second (relative times), so each message builds once per version.
+/// Formulas still typesetting when it built move its version as they finish
+/// (`rune_kit::math::collect`).
+fn memoized(app: &App, source: &str, id: &str, t: &T, ink: rune::Color, run: bool, live: bool) -> El {
+    let key = format!("md-{id}");
+    let math = t.math && rune_kit::math::may_have_math(source);
+    let version = (source, look(app, t, ink), run, live, media::signature(app, source), math.then(|| rune_kit::math::version(&key)));
+    rune::memo(key.clone(), version, || {
+        if math {
+            rune_kit::math::collect(&key, || build(app, source, id, t, None, ink, run, live))
+        } else {
+            build(app, source, id, t, None, ink, run, live)
+        }
+    })
+}
+
+thread_local! {
+    /// The fold and wrap toggles' stamp, once per commit: (commit, set sizes, stamp).
+    static TOGGLES: Cell<(u64, (usize, usize), u64)> = const { Cell::new((0, (0, 0), 0)) };
+}
+
+/// What every message's Markdown reads of the app beside its own text: the theme, its ink, the
+/// toggled folds, wraps and diagrams, the wordWrap setting and a code block's Copied tick.
+fn look(app: &App, t: &T, ink: rune::Color) -> u64 {
+    use std::hash::{Hash, Hasher};
     let ui = &app.ui.chat.timeline;
-    let fence = format!("{id}-fence-");
-    // Wrap toggles, and diagrams toggled to their code (`{fence}:code` in `expanded`).
-    let mut unwrapped: Vec<&String> = ui.wrapped.iter().chain(&ui.expanded).filter(|k| k.starts_with(&fence)).collect();
-    unwrapped.sort();
-    let details = format!("{id}-details-");
-    let mut toggled: Vec<&String> = ui.expanded.iter().filter(|k| k.starts_with(&details)).collect();
-    toggled.sort();
-    let copied = ui.copied.as_ref().is_some_and(|(c, _)| source.contains(c.as_str()) && super::copied(app, c));
+    let commit = rune::commit_generation();
+    let sizes = (ui.expanded.len(), ui.wrapped.len());
+    let toggles = TOGGLES.with(|cell| {
+        let (at, sized, stamp) = cell.get();
+        if commit != 0 && at == commit && sized == sizes {
+            return stamp;
+        }
+        let stamp = set_stamp(&ui.expanded) ^ set_stamp(&ui.wrapped).rotate_left(17);
+        cell.set((commit, sizes, stamp));
+        stamp
+    });
+    let mut h = std::collections::hash_map::DefaultHasher::new();
     let c = &t.c;
-    let colors = format!(
-        "{:?}",
-        (c.foreground, c.background, c.muted_foreground, c.info_foreground, c.border, c.primary, c.secondary, c.input)
-    );
-    let version = (source, t.dark, colors, format!("{ink:?}"), unwrapped, toggled, copied, t.code.to_bits(), media::signature(app, source), run, t.math, super::katex::signature(app, source));
-    rune::memo(format!("md-{id}"), version, || build(app, source, id, t, None, ink, run))
+    for color in [c.foreground, c.background, c.muted_foreground, c.info_foreground, c.border, c.primary, c.secondary, c.input, c.muted, c.destructive, c.message_foreground, ink] {
+        [color.r, color.g, color.b, color.a].map(f32::to_bits).hash(&mut h);
+    }
+    (toggles, t.dark, t.code.to_bits(), t.math, crate::settings::value(app, "wordWrap").as_bool()).hash(&mut h);
+    ui.copied.as_ref().filter(|(copied, _)| super::copied(app, copied)).map(|(copied, _)| copied).hash(&mut h);
+    h.finish()
+}
+
+/// A set of strings' hash, whatever order it iterates in.
+fn set_stamp(set: &std::collections::HashSet<String>) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    set.iter().map(|k| hasher.hash_one(k)).fold(set.len() as u64, |acc, x| acc ^ x.rotate_left(1).wrapping_add(x))
 }
 
 /// What a message's Markdown reads beyond its source and the theme (pictures, typeset math),
 /// for its timeline row's memo version.
 pub(super) fn signals(app: &App, source: &str) -> (String, u64) {
-    (media::signature(app, source), super::katex::signature(app, source))
+    (media::signature(app, source), super::math::signature(app, source))
 }
 
 /// A reply, with find-in-thread matches painted (rows with marks build fresh while the bar is
 /// open), its text a quote source for the Cite toolbar; once finished, its shell code blocks can
-/// run in the thread's terminal.
+/// run in the thread's terminal. Until then it streams: its settled blocks are reused.
 pub fn reply(app: &App, source: &str, id: &str, t: &T, marks: Option<&Marks>, run: bool) -> El {
     let body = match marks {
-        None => memoized(app, source, id, t, ink(t), run),
-        Some(_) => build(app, source, id, t, marks, ink(t), run),
+        None => memoized(app, source, id, t, ink(t), run, !run),
+        Some(_) => build(app, source, id, t, marks, ink(t), run, !run),
     };
     super::citation::source(id, body)
 }
@@ -348,8 +602,8 @@ fn runnable(language: &str, code: &str, closed: bool) -> bool {
 pub fn user(app: &App, text: &str, id: &str, t: &T, marks: Option<&Marks>) -> El {
     let source = user_source(text);
     match marks {
-        None => memoized(app, &source, id, t, t.c.message_foreground, false),
-        Some(_) => build(app, &source, id, t, marks, t.c.message_foreground, false),
+        None => memoized(app, &source, id, t, t.c.message_foreground, false, false),
+        Some(_) => build(app, &source, id, t, marks, t.c.message_foreground, false, false),
     }
 }
 
@@ -376,8 +630,9 @@ pub fn user_source(text: &str) -> String {
     out
 }
 
-fn build(app: &App, source: &str, id: &str, t: &T, marks: Option<&Marks>, ink: rune::Color, run: bool) -> El {
-    let out = render(&Cx { app, id, t, marks, ink, run }, source, "");
+#[allow(clippy::too_many_arguments)]
+fn build(app: &App, source: &str, id: &str, t: &T, marks: Option<&Marks>, ink: rune::Color, run: bool, live: bool) -> El {
+    let out = render(&Cx { app, id, t, marks, ink, run, live }, source, "");
     if source.is_empty() {
         return out.child(icon(&icons::ELLIPSIS, 16.0).color(t.c.muted_foreground));
     }
@@ -393,27 +648,41 @@ struct Cx<'a> {
     ink: rune::Color,
     /// A finished reply: its shell fences can run in the terminal.
     run: bool,
+    /// A reply still streaming.
+    live: bool,
 }
 
-/// `source` as its blocks. `scope` tells a nested run's keys apart; the top level's is empty, so
+/// `source` as its blocks: runs of prose and code as rune_kit Markdown, between them the blocks
+/// that draw on their own. `scope` tells a nested run's keys apart; the top level's is empty, so
 /// its fences stay `{id}-fence-{n}`.
 fn render(cx: &Cx, source: &str, scope: &str) -> El {
     let (app, id, t) = (cx.app, cx.id, cx.t);
     let mut out = col().w_full().gap(10.4);
+    let mut run = Run::default();
     let (mut fences, mut details, mut nested) = (0, 0, 0);
     for part in parts(source) {
-        let block = match part {
-            Part::Prose { start, text } => prose(app, &text, &format!("{id}-{scope}{start}"), t, cx.marks, cx.ink),
+        let alone = match part {
+            Part::Prose { start, text } => {
+                out = prose(cx, &mut run, out, &text, &format!("{id}-{scope}{start}"));
+                continue;
+            }
             Part::Fence { language, code, closed } => {
                 fences += 1;
+                let key = format!("{id}-fence-{scope}{}", fences - 1);
                 if t.math && closed && language == "math" {
-                    // Already literal: `math: false` keeps prose from reading it again.
-                    display_math(app, code.trim(), cx.ink).filter(|_| cx.marks.is_none()).unwrap_or_else(|| {
-                        prose(app, &super::math::display(&code), &format!("{id}-{scope}math{fences}"), &T { math: false, ..*t }, cx.marks, cx.ink)
-                    })
-                } else {
-                    fence(cx, &language, &code, closed, format!("{id}-fence-{scope}{}", fences - 1))
+                    // Find counts matches in the TeX source, so a marked message keeps it.
+                    match cx.marks {
+                        None => run.math(&code),
+                        Some(_) => run.prose(&super::math::display(&code)),
+                    }
+                    continue;
                 }
+                // rune_kit's diff card can't wrap on its own toggle, so a diff draws alone.
+                if !(language.eq_ignore_ascii_case("diff") || language.eq_ignore_ascii_case("patch")) {
+                    run.fence(cx, &language, &code, closed, key);
+                    continue;
+                }
+                diff(cx, &language, &code, closed, key)
             }
             Part::Alert { kind, body } => {
                 nested += 1;
@@ -430,102 +699,21 @@ fn render(cx: &Cx, source: &str, scope: &str) -> El {
             }
             Part::Template(template) => template_card(&template, !matches!(app.frame_route(), crate::Route::LinkedThread(_)), t),
         };
-        out = out.child(block);
+        out = run.flush(cx, out, false).child(alone);
     }
-    out
+    run.flush(cx, out, scope.is_empty())
 }
 
-fn fence(cx: &Cx, language: &str, code: &str, closed: bool, key: String) -> El {
+/// A diff fence: MarkdownCodeBlock's card around rune_kit's diff, wrapping on its own toggle.
+fn diff(cx: &Cx, language: &str, code: &str, closed: bool, key: String) -> El {
     let (app, t) = (cx.app, cx.t);
-    // MarkdownMermaidCodeBlock: a finished diagram fence draws, unless toggled to its code; one
-    // still arriving shows its code with no toggle.
-    let code_key = format!("{key}:code");
-    let toggles = language == "mermaid" && closed && !code.trim().is_empty();
-    if toggles && !app.ui.chat.timeline.expanded.contains(&code_key) {
-        return mermaid(cx, code, key, code_key);
-    }
     // `wrapped` holds the blocks toggled away from the wordWrap setting.
     let wrap = (crate::settings::value(app, "wordWrap").as_bool() != Some(false)) != app.ui.chat.timeline.wrapped.contains(&key);
-    let wrap_key = key.clone();
-    let tools = row()
-        .gap(2.0)
-        .center_y()
-        .role("toolbar")
-        .label("Code block actions")
-        .child(
-            row()
-                .size(24.0, 24.0)
-                .center()
-                .child(icon(&icons::TEXT_WRAP, 12.0).color(t.c.muted_foreground))
-                .radius(6.0)
-                .fill(if wrap {
-                    t.c.secondary
-                } else {
-                    rune::Color::TRANSPARENT
-                })
-                .hover(t.c.muted)
-                .color(t.c.muted_foreground)
-                .focusable(true)
-                .role("button")
-                .label(if wrap { "Disable line wrap" } else { "Wrap lines" })
-                .help(if wrap { "Disable line wrap" } else { "Wrap lines" })
-                .on_press(move |app: &mut App| {
-                    if !app.ui.chat.timeline.wrapped.remove(&wrap_key) {
-                        app.ui.chat.timeline.wrapped.insert(wrap_key.clone());
-                    }
-                }),
-        )
-        .children((cx.run && runnable(language, code, closed)).then(|| {
-            let command = code.trim().to_owned();
-            row()
-                .size(24.0, 24.0)
-                .center()
-                .child(icon(&icons::PLAY, 12.0).color(t.c.muted_foreground))
-                .radius(6.0)
-                .hover(t.c.muted)
-                .focusable(true)
-                .role("button")
-                .label("Run in terminal")
-                .help("Run in terminal")
-                .on_press(move |app: &mut App| crate::chat::details::scripts::run_command(app, &command))
-        }))
-        .children(toggles.then(|| view_toggle(t, code_key, true)))
-        .child(copy_button(app, code, t, "Copy code"));
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .pl(12.0)
-        .pr(6.0)
-        .pt(7.0)
-        .child(row().grow(1.0).child(language_icons::language(language, t)))
-        .child(tools);
-    // Its code shows as code: a `mermaid` fence would draw.
-    let fenced = format!("```{}\n{code}\n```", if language == "mermaid" { "text" } else { language });
-    let code_view = Markdown::new(fenced.clone())
-        .selectable(true)
-        .highlights(marks_for(cx.marks, &fenced))
-        .scroll_wide(!wrap)
-        .render(
-            &style(t, cx.ink)
-                .code_block(rune::Color::TRANSPARENT, rune::Color::TRANSPARENT)
-                .code_block_padding(15.4, 11.8),
-        );
-    col()
-        .key(key)
-        .w_full()
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .fill(code_background(t))
-        .border(
-            1.0,
-            if t.dark {
-                rune::Color::TRANSPARENT
-            } else {
-                t.c.border.alpha_mul(0.7)
-            },
-        )
-        .child(head)
-        .child(code_view)
+    let copied = app.ui.chat.timeline.copied.as_ref().filter(|(c, _)| super::copied(app, c)).map(|(c, _)| c.as_str());
+    let head = fence_head(language, code, &key, wrap, cx.run && runnable(language, code, closed), None, t, copied);
+    let fenced = format!("```{language}\n{code}\n```");
+    let code_view = Markdown::new(fenced.clone()).selectable(true).highlights(marks_for(cx.marks, &fenced)).scroll_wide(!wrap).render(&run_style(t, cx.ink));
+    framed(key, head, code_view, t)
 }
 
 /// The diagram/code switch of a Mermaid fence; `key` in `expanded` shows its code.
@@ -547,42 +735,6 @@ fn view_toggle(t: &T, key: String, showing_code: bool) -> El {
                 expanded.insert(key.clone());
             }
         })
-}
-
-/// A Mermaid fence as its diagram (MarkdownCodeBlock `diagram`): unframed, the view toggle and
-/// copy button over it, a click expanding it. A source Rune can't draw shows MermaidDiagram's
-/// error over its source.
-fn mermaid(cx: &Cx, code: &str, key: String, code_key: String) -> El {
-    let (app, t) = (cx.app, cx.t);
-    let tools = row()
-        .w_full()
-        .justify_end()
-        .gap(2.0)
-        .pt(6.0)
-        .pr(6.0)
-        .child(view_toggle(t, code_key, false))
-        .child(copy_button(app, code, t, "Copy code"));
-    let body = match diagram(code, t) {
-        Some(card) => {
-            let source = code.to_owned();
-            row()
-                .w_full()
-                .justify_center()
-                .radius(6.0)
-                .cursor(rune::Cursor::Pointer)
-                .focusable(true)
-                .role("button")
-                .label("Expand diagram")
-                .on_press(move |app: &mut App| app.ui.chat.timeline.diagram = Some(source.clone()))
-                .child(card)
-        }
-        None => col()
-            .w_full()
-            .gap(8.0)
-            .child(text(format!("Unable to render diagram: {DIAGRAM_ERROR}")).font(theme::TEXT_XS).color(t.c.destructive).wrap().w_full())
-            .child(text(code.trim().to_owned()).font(theme::MONO_XS).color(cx.ink).wrap().w_full()),
-    };
-    col().key(key).w_full().child(tools).child(body)
 }
 
 /// MermaidDiagram's message when a render fails without one of its own.
@@ -1347,5 +1499,51 @@ mod tests {
         let fenced = format!("```\n{FILE_CITATION}\n```\n");
         assert_eq!(for_copy(&fenced), fenced);
         assert_eq!(for_copy("plain"), "plain");
+    }
+
+    #[test]
+    fn a_run_writes_its_fences_back_for_rune_kit() {
+        let mut app = crate::App::new();
+        let t = crate::theme::theme(true);
+        app.ui.chat.timeline.expanded.insert("m-fence-1:code".into());
+        let cx = super::Cx { app: &app, id: "m", t: &t, marks: None, ink: t.c.foreground, run: true, live: false };
+        let mut run = super::Run::default();
+        run.prose("Intro");
+        run.fence(&cx, "sh", "echo ```", true, "m-fence-0".into());
+        // A diagram toggled to its code, then one that draws.
+        run.fence(&cx, "mermaid", "graph TD; A-->B", true, "m-fence-1".into());
+        run.fence(&cx, "mermaid", "graph TD; C-->D", true, "m-fence-2".into());
+        // A `latex` fence is code (web typesets only `math`), and a closed `math` fence typesets.
+        run.fence(&cx, "latex", "x^2", true, "m-fence-3".into());
+        run.math("e^{i\\pi}\n");
+        // A fence still streaming stays open.
+        run.fence(&cx, "rust", "fn main", false, "m-fence-5".into());
+        assert_eq!(
+            run.source,
+            "Intro\n\n````sh\necho ```\n````\n\n```text\ngraph TD; A-->B\n```\n\n```mermaid\ngraph TD; C-->D\n```\n\n```tex\nx^2\n```\n\n```math\ne^{i\\pi}\n```\n\n```rust\nfn main\n"
+        );
+        assert!(run.fences[0].runs && run.fences[1].as_code && !run.fences[2].as_code && !run.fences[4].closed);
+        assert_eq!(run.fences.len(), 5, "the math fence has no toolbar");
+        use rune_kit::markdown::Block;
+        let blocks = rune_kit::markdown::parse(&run.source);
+        assert!(matches!(&blocks[1], Block::Code(code) if code.trim_end() == "echo ```"), "{blocks:?}");
+        assert!(matches!(&blocks[2], Block::Code(_)) && matches!(&blocks[3], Block::Mermaid(_)), "{blocks:?}");
+    }
+
+    #[test]
+    fn cards_claim_their_fences_in_order() {
+        let fences: Vec<super::Fenced> = [("a", true), ("b", true), ("a", true), ("c", false)]
+            .iter()
+            .enumerate()
+            .map(|(i, (code, closed))| super::Fenced { key: format!("k{i}"), language: "sh".into(), code: (*code).into(), closed: *closed, as_code: false, runs: false, wrap: true })
+            .collect();
+        let cursor = std::cell::Cell::new(0);
+        let claimed = |code: &str, open: bool| super::claim(&fences, &cursor, code, open).map(|f| f.key.clone());
+        assert_eq!(claimed("indented", false), None, "indented code has no fence");
+        assert_eq!(claimed("a\n", false).as_deref(), Some("k0"));
+        assert_eq!(claimed("b", false).as_deref(), Some("k1"));
+        assert_eq!(claimed("a", false).as_deref(), Some("k2"), "the same code twice claims in order");
+        assert_eq!(claimed("c-so-far", true).as_deref(), Some("k3"), "a fence still streaming may show less");
+        assert_eq!(claimed("x", false), None);
     }
 }

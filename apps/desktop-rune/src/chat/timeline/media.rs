@@ -846,7 +846,7 @@ pub fn inline(app: &App, block: &str, font: rune::tok::TextStyle, ink: Color, t:
         let height = width / ratio;
         Some(super::inline::Picture { pixels: loaded.pixels.clone(), size: [width, height], copy: format!("![{label}]({src})"), open: Some(key), baseline: Some(height), framed })
     };
-    super::inline::paragraph(block, Vec::new(), &image, font, ink, t)
+    super::inline::paragraph(block, &image, font, ink, t)
 }
 
 /// `ChatMarkdownImage` standalone: the picture at its size within 30rem and `tallest`, a muted frame while it

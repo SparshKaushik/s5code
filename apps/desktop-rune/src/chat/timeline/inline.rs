@@ -1,5 +1,5 @@
 //! A Markdown paragraph drawn as one text with pictures in its lines (Rune's `InlineImage`):
-//! KaTeX formulas, and images, which web draws inline-block in prose. The text wraps, selects
+//! images, which web draws inline-block in prose. The text wraps, selects
 //! and copies as one, each picture standing in for its source. Bold, italic, code and links keep
 //! their look; anything richer stays with rune_kit's Markdown (`None`).
 
@@ -27,11 +27,6 @@ pub(super) struct Picture {
 /// Link ids that open a picture in the lightbox rather than go anywhere.
 const MEDIA: &str = "rune-media:";
 
-/// Where formula `index` goes in the source handed to [`paragraph`].
-pub(super) fn placeholder(index: usize) -> String {
-    format!("\u{e000}{index}\u{e001}")
-}
-
 /// Lines a paragraph layout would draw wrong: headings, quotes, lists, tables and fences.
 pub(super) fn block_syntax(line: &str) -> bool {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -45,9 +40,9 @@ enum Open {
     Link(String),
 }
 
-/// `source` with `formulas` at their placeholders and each image `image` resolves; `None`
-/// when a formula or image isn't ready, or for Markdown this text can't draw.
-pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image: &dyn Fn(&str, &str) -> Option<Picture>, font: TextStyle, ink: Color, t: &T) -> Option<El> {
+/// `source` with each image `image` resolves; `None` when an image isn't ready, or for Markdown
+/// this text can't draw.
+pub(super) fn paragraph(source: &str, image: &dyn Fn(&str, &str) -> Option<Picture>, font: TextStyle, ink: Color, t: &T) -> Option<El> {
     if source.lines().any(|l| block_syntax(l.trim_start())) {
         return None;
     }
@@ -103,18 +98,7 @@ pub(super) fn paragraph(source: &str, mut formulas: Vec<Option<Picture>>, image:
                     }
                 }
             }
-            Event::Text(words) => {
-                let mut rest: &str = &words;
-                while let Some(at) = rest.find('\u{e000}') {
-                    content.push_str(&rest[..at]);
-                    let close = rest[at..].find('\u{e001}').map(|c| at + c)?;
-                    let index: usize = rest[at + '\u{e000}'.len_utf8()..close].parse().ok()?;
-                    let picture = formulas.get_mut(index)?.take()?;
-                    place(&mut content, &mut links, picture);
-                    rest = &rest[close + '\u{e001}'.len_utf8()..];
-                }
-                content.push_str(rest);
-            }
+            Event::Text(words) => content.push_str(&words),
             Event::Code(code) => {
                 let start = content.len();
                 content.push_str(&code);
