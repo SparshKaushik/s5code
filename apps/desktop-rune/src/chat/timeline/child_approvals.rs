@@ -181,4 +181,23 @@ mod tests {
         assert_eq!(ids, ["g", "h", "b"]);
         assert!(children(&threads, "").is_empty());
     }
+
+    /// The live rows are read once per shell change, so a child that starts asking shows.
+    #[test]
+    fn a_child_that_starts_asking_shows_after_its_shell_change() {
+        let mut app = App::new();
+        let mut net = s5_net::Net::offline();
+        net.state_mut().threads = vec![json!({"id": "p", "status": "running"}), thread("a", "p", json!({}))];
+        app.src = crate::data::Source::Live(net);
+        app.route = Route::Thread("p".into());
+        assert!(asking(&app).is_empty());
+        assert!(asking(&app).is_empty(), "FAILED: asked again, still none");
+        {
+            let st = app.src.net().expect("live").state_mut();
+            st.threads[1]["pendingRuntimeRequest"] = json!({"kind": "command"});
+            st.shell_revision += 1;
+        }
+        let ids: Vec<_> = asking(&app).into_iter().map(|t| s(t, "id")).collect();
+        assert_eq!(ids, ["a"], "FAILED: the shell change that made it ask shows it");
+    }
 }
