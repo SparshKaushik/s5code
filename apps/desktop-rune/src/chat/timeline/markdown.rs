@@ -154,8 +154,10 @@ impl Run {
         let finished_diagram = language == "mermaid" && closed && !code.trim().is_empty();
         let as_code = finished_diagram && ui.expanded.contains(&format!("{key}:code"));
         // A diagram draws once finished (MarkdownMermaidCodeBlock); `math` and `latex` fences
-        // here are code (rune_kit would typeset them).
-        let written = if language == "mermaid" && !(finished_diagram && !as_code) {
+        // here are code (rune_kit would typeset them). One rune_kit can't draw goes through the
+        // code frame, which shows it failed: rune_kit's own fallback skips the frame.
+        let drawn = finished_diagram && !as_code && rune_kit::mermaid::supported(code);
+        let written = if language == "mermaid" && !drawn {
             "text"
         } else if rune_kit::math::is_math_fence(Some(language)) {
             "tex"
@@ -1512,18 +1514,20 @@ mod tests {
         run.fence(&cx, "sh", "echo ```", true, "m-fence-0".into());
         // A diagram toggled to its code, then one that draws.
         run.fence(&cx, "mermaid", "graph TD; A-->B", true, "m-fence-1".into());
-        run.fence(&cx, "mermaid", "graph TD; C-->D", true, "m-fence-2".into());
+        run.fence(&cx, "mermaid", "flowchart TD\n  C --> D", true, "m-fence-2".into());
         // A `latex` fence is code (web typesets only `math`), and a closed `math` fence typesets.
         run.fence(&cx, "latex", "x^2", true, "m-fence-3".into());
         run.math("e^{i\\pi}\n");
+        // A diagram rune_kit can't draw is code, so its card says so.
+        run.fence(&cx, "mermaid", "architecture-beta\n  service api(server)[API]", true, "m-fence-5".into());
         // A fence still streaming stays open.
-        run.fence(&cx, "rust", "fn main", false, "m-fence-5".into());
+        run.fence(&cx, "rust", "fn main", false, "m-fence-6".into());
         assert_eq!(
             run.source,
-            "Intro\n\n````sh\necho ```\n````\n\n```text\ngraph TD; A-->B\n```\n\n```mermaid\ngraph TD; C-->D\n```\n\n```tex\nx^2\n```\n\n```math\ne^{i\\pi}\n```\n\n```rust\nfn main\n"
+            "Intro\n\n````sh\necho ```\n````\n\n```text\ngraph TD; A-->B\n```\n\n```mermaid\nflowchart TD\n  C --> D\n```\n\n```tex\nx^2\n```\n\n```math\ne^{i\\pi}\n```\n\n```text\narchitecture-beta\n  service api(server)[API]\n```\n\n```rust\nfn main\n"
         );
-        assert!(run.fences[0].runs && run.fences[1].as_code && !run.fences[2].as_code && !run.fences[4].closed);
-        assert_eq!(run.fences.len(), 5, "the math fence has no toolbar");
+        assert!(run.fences[0].runs && run.fences[1].as_code && !run.fences[2].as_code && !run.fences[5].closed);
+        assert_eq!(run.fences.len(), 6, "the math fence has no toolbar");
         use rune_kit::markdown::Block;
         let blocks = rune_kit::markdown::parse(&run.source);
         assert!(matches!(&blocks[1], Block::Code(code) if code.trim_end() == "echo ```"), "{blocks:?}");

@@ -520,12 +520,12 @@ pub fn env_keys(s: &App) -> std::collections::HashMap<String, String> {
 }
 
 /// Everything `sidebar_threads` reads over the live rows. Shell items bump `shell_revision`,
-/// `env::merge` rewrites the merged rows, and a replaced list moves its buffer.
+/// `env::merge` rewrites the merged rows, and any edit to the rows drops the typed shell.
 #[derive(PartialEq)]
 struct ThreadsKey {
     state: usize,
     revision: u64,
-    rows: (usize, usize),
+    shell: Same<s5_net::model::Shell>,
     merged: (usize, Vec<(String, u64)>),
     active: String,
     patches: HashMap<String, Patch>,
@@ -543,7 +543,7 @@ fn threads_key(s: &App) -> Option<ThreadsKey> {
     Some(ThreadsKey {
         state: std::ptr::from_ref(state) as usize,
         revision: state.shell_revision,
-        rows: (state.threads.as_ptr() as usize, state.threads.len()),
+        shell: Same(state.shell()),
         merged: crate::env::merge_key(s),
         active: s.ui.env.active.clone(),
         patches: ui.patches.clone(),

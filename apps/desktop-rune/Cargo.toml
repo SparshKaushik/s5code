@@ -10,9 +10,9 @@ publish = false
 members = ["net"]
 
 [dependencies]
-rune = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88", features = ["markdown", "mermaid", "math"] }
-rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
+rune = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9", features = ["markdown", "mermaid", "math"] }
+rune-mac = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
 s5-net = { path = "net" }
 serde_json = "1"
 unicode-normalization = "0.1"
@@ -80,11 +80,11 @@ incremental = true
 # `InlineImage::radius`, `El::pill_help`, `spell::set_default`). Cargo doesn't inherit Rune's `[patch.crates-io]`, so its
 # vendored crates are patched here at the same rev; check Rune's Cargo.toml for the list on a bump.
 [patch.crates-io]
-winit = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-sctk-adwaita = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-parley_engine = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-wgpu-hal = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-naga = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-accesskit_windows = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-accesskit_macos = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
-accesskit_atspi_common = { git = "https://github.com/SparshKaushik/rune", rev = "a98c520f870bc11f19080c56a9151ac312af9b88" }
+winit = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+sctk-adwaita = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+parley_engine = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+wgpu-hal = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+naga = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+accesskit_windows = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+accesskit_macos = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
+accesskit_atspi_common = { git = "https://github.com/SparshKaushik/rune", rev = "a69968c85b48b0467a4928f8af1342f7c5be38d9" }
