@@ -16,7 +16,7 @@ pub mod timeline;
 pub mod topbar;
 pub mod triage;
 
-use rune::{Cx, El, Key, KeyEvent, Mods, Tx, col, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 
 use crate::theme::{self, AlphaMul, T};
 use crate::{App, Route, icons};
@@ -117,6 +117,13 @@ fn route_exists(s: &App, route: &Route) -> bool {
     }
 }
 
+/// The strip between the docked composer and the window's bottom edge, in the page's colour:
+/// the list scrolls under the composer, and without it a row shows through below the card. It
+/// reaches up behind the card's rounded bottom corners too.
+fn composer_floor(s: &App, t: &T) -> Option<El> {
+    (!composer::draft_hero(s)).then(|| el().key("composer-floor").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(composer::BOTTOM + 16.0).fill(t.c.background))
+}
+
 pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
     let main = col().key("main").grow(1.0).shrink().min_w(0.0).h_full().fill(t.c.background);
     // Settings opened directly (no route to return to) sits over an empty main column.
@@ -152,6 +159,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T) -> El {
         .child(timeline::announcer(s))
         .children(timeline::banners::lane(s, t, &lane))
         .children(timeline::banners::stack(s, cx, t, &lane))
+        .children(composer_floor(s, t))
         .child(bar.unwrap_or_else(|| composer::view(s, cx, t, &lane)))
         .children(details::view(s, cx, t, shown, w))
         .children({
