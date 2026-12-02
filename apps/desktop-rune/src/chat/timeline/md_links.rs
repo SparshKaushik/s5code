@@ -316,7 +316,8 @@ pub fn inline_block(app: &App, block: &str, key: String, t: &T, ink: rune::Color
             list = list.child(
                 row()
                     .w_full()
-                    .child(text(marker).font(font).color(t.c.muted_foreground).w(20.0))
+                    // rune_kit centres a list's marker in its 20pt indent; these lists sit among its lists.
+                    .child(text(marker).font(font).color(t.c.muted_foreground).w(20.0).align(rune::Align::Center))
                     .child(col().grow(1.0).min_w(0.0).child(inline(app, rest, &key, t, ink, font, parents))),
             );
         }

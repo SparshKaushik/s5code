@@ -354,7 +354,17 @@ fn diagram_failed(f: &Fenced, t: &T, ink: rune::Color, copied: Option<&str>) -> 
         .w_full()
         .gap(8.0)
         .child(text(format!("Unable to render diagram: {DIAGRAM_ERROR}")).font(theme::TEXT_XS).color(t.c.destructive).wrap().w_full())
-        .child(text(f.code.trim().to_owned()).font(theme::MONO_XS).color(ink).wrap().w_full());
+        // `.chat-markdown pre`: the source sits in its own muted, bordered box.
+        .child(
+            col()
+                .w_full()
+                .px(14.4)
+                .py(12.8)
+                .radius(8.0)
+                .fill(t.c.muted)
+                .border(1.0, t.c.border)
+                .child(text(f.code.trim().to_owned()).font(theme::MONO_XS).color(ink).wrap().w_full()),
+        );
     col().key(f.key.clone()).w_full().child(diagram_tools(f, t, copied)).child(body)
 }
 
@@ -454,12 +464,31 @@ fn close_diagram(app: &mut App) {
     app.ui.chat.timeline.diagram = None;
 }
 
+/// How much an expanded diagram's labels grow (rune_kit's 13pt is 1) so the drawing fills the
+/// stage as ExpandedImageDialog's `object-contain` does, up to 2.5×. Rune draws a diagram only
+/// at its font's size, so this measures it once at the inline size and scales from there.
+fn diagram_fit(source: &str, t: &T, w: f32, h: f32) -> f32 {
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<((String, u32, u32, bool), f32)>> = const { std::cell::RefCell::new(None) };
+    }
+    crate::data::memo(&CACHE, (source.to_owned(), w.to_bits(), h.to_bits(), t.dark), || {
+        let Some(drawn) = rune_kit::mermaid::drawing(source, &style(t, t.c.foreground), w) else { return 1.0 };
+        let [dw, dh] = drawn.size;
+        if dw < 1.0 || dh < 1.0 {
+            return 1.0;
+        }
+        ((w / dw).min(h / dh) * 0.98).clamp(1.0, 2.5)
+    })
+}
+
 /// An expanded diagram (MermaidDiagram's onExpand into ExpandedImageDialog): drawn to fit the
-/// window's width over the dark backdrop, scrolling when it is taller.
+/// stage over the dark backdrop, enlarged when it is small, scrolling when it is taller.
 fn expanded_diagram(app: &App, t: &T) -> Option<El> {
     let source = app.ui.chat.timeline.diagram.as_ref()?;
     let [w, h] = rune::memo::layout_size(DIAGRAM_STAGE).filter(|s| s[0] >= 1.0 && s[1] >= 1.0).unwrap_or([960.0, 640.0]);
-    let card = rune_kit::mermaid::render(source, &style(t, t.c.foreground).diagram_max_width(w).diagram_min_scale(0.0))?;
+    let fit = diagram_fit(source, t, w, h);
+    let font = rune::TextStyle { size: 13.0 * fit, line_height: 18.0 * fit, ..theme::TEXT_SM };
+    let card = rune_kit::mermaid::render(source, &style(t, t.c.foreground).diagram_font(font).diagram_max_width(w).diagram_min_scale(0.0))?;
     let close = el()
         .key("diagram-lightbox-close")
         .size(32.0, 32.0)
