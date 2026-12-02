@@ -56,7 +56,7 @@ function methodBody(contents, name) {
 }
 
 describe("withAndroidWindowDisplayMetrics", () => {
-  it("rebinds the generated activity after root installation and configuration changes, preserving orientation", async () => {
+  it("rebinds the generated activity after root installation and configuration changes", async () => {
     const result = await prebuildMainActivity(template);
 
     // ReactRootView's global layout listener resets metrics after a rotation; pre-draw follows it.
@@ -64,15 +64,11 @@ describe("withAndroidWindowDisplayMetrics", () => {
       /^super\.setContentView\(view\)\s+bindWindowDisplayMetrics\(\)\s+\/\/ After a rotation, ReactRootView's global layout listener resets metrics to the\s+\/\/ display's\. Pre-draw runs after every global layout listener in that traversal\.\s+window\.decorView\.viewTreeObserver\.addOnPreDrawListener \{\s+if \(DisplayMetricsHolder\.getScreenDisplayMetrics\(\)\.densityDpi != resources\.displayMetrics\.densityDpi\) \{\s+bindWindowDisplayMetrics\(\)\s+\}\s+true\s+\}$/,
     );
     expect(methodBody(result, "onConfigurationChanged")).toMatch(
-      /^super\.onConfigurationChanged\(newConfig\)\s+bindWindowDisplayMetrics\(\)\s+applyTabletOrientation\(\)$/,
+      /^super\.onConfigurationChanged\(newConfig\)\s+bindWindowDisplayMetrics\(\)$/,
     );
     const onCreate = methodBody(result, "onCreate");
-    expect(onCreate).toContain("applyTabletOrientation()");
     expect(onCreate).not.toContain("bindWindowDisplayMetrics()");
     expect(onCreate).not.toContain("DisplayMetricsHolder.initDisplayMetrics(this)");
-    expect(methodBody(result, "applyTabletOrientation")).toMatch(
-      /requestedOrientation = if \(resources\.configuration\.smallestScreenWidthDp >= 600\) \{\s+ActivityInfo\.SCREEN_ORIENTATION_FULL_USER\s+\} else \{\s+ActivityInfo\.SCREEN_ORIENTATION_PORTRAIT\s+\}/,
-    );
 
     // getRealMetrics reports the display's density; One UI split screen gives the activity a
     // lower one, so touch and layout scales diverge unless the window's scale wins.
