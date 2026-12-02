@@ -19,12 +19,15 @@ mod snooze;
 mod stage;
 mod updates;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use serde_json::{Value, json};
 
 use self::logic::{Item, Keys, Marker, Plan, Section, Sections, Thread};
+use crate::data::{Same, memo};
 use crate::theme::{T, layout};
 use crate::{App, Route};
 
@@ -496,11 +499,19 @@ pub fn boring(s: &App) -> bool {
     crate::settings::value(s, "boringSidebarEnabled") == true || crate::settings::value(s, "legacySidebarEnabled") == true
 }
 
-/// Hidden children's requests by parent [`logic::thread_key`], across every loaded environment.
-pub fn child_requests(s: &App) -> std::collections::HashMap<String, logic::ChildRequest> {
-    let envs: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
-    let rows: Vec<(&str, &serde_json::Value)> = envs.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
-    logic::child_requests(&rows, &env_keys(s))
+/// Hidden children's requests by parent [`logic::thread_key`], across every loaded environment;
+/// worked out again only when the shell rows or the environments change.
+pub fn child_requests(s: &App) -> HashMap<String, logic::ChildRequest> {
+    type Stamp = (Same<s5_net::model::Shell>, String, HashMap<String, String>);
+    thread_local! {
+        static CACHE: RefCell<Option<(Stamp, HashMap<String, logic::ChildRequest>)>> = const { RefCell::new(None) };
+    }
+    let keys = env_keys(s);
+    memo(&CACHE, (Same(s.state().shell()), s.ui.env.active.clone(), keys.clone()), || {
+        let envs: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
+        let rows: Vec<(&str, &Value)> = envs.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
+        logic::child_requests(&rows, &keys)
+    })
 }
 
 /// Each environment's key by its server's id, for tasks one environment delegated to another.
@@ -545,7 +556,7 @@ fn threads_key(s: &App) -> Option<ThreadsKey> {
 /// The sidebar's rows over the source's threads, parsed once per change of what they read.
 fn model_threads(s: &App) -> std::rc::Rc<Vec<Thread>> {
     let Some(key) = threads_key(s) else {
-        return std::rc::Rc::new(sidebar_threads(s, s.state().threads.iter()).collect());
+        return Rc::new(sidebar_threads(s, |_| true));
     };
     let memo = &s.ui.shell.sidebar.threads_memo;
     if let Some((at, threads)) = memo.borrow().as_ref()
@@ -553,23 +564,42 @@ fn model_threads(s: &App) -> std::rc::Rc<Vec<Thread>> {
     {
         return threads.clone();
     }
-    let threads = std::rc::Rc::new(sidebar_threads(s, s.state().threads.iter()).collect::<Vec<_>>());
+    let threads = Rc::new(sidebar_threads(s, |_| true));
     *memo.borrow_mut() = Some((key, threads.clone()));
     threads
 }
 
-fn sidebar_threads<'a>(s: &'a App, rows: impl Iterator<Item = &'a Value> + 'a) -> impl Iterator<Item = Thread> + 'a {
+/// The shell's active rows as sidebar rows ([`Thread::from_typed`]), before the scope, tag filter
+/// and pending writes apply: index-aligned with `State::threads`, and built once per typed shell
+/// ([`s5_net::State::shell`]), which a live connection keeps until its rows change.
+pub fn shell_threads(s: &App) -> Rc<Vec<Thread>> {
+    thread_local! {
+        static CACHE: RefCell<Option<(Same<s5_net::model::Shell>, Rc<Vec<Thread>>)>> = const { RefCell::new(None) };
+    }
+    let shell = s.state().shell();
+    memo(&CACHE, Same(shell.clone()), || Rc::new(shell.threads.iter().map(Thread::from_typed).collect()))
+}
+
+/// The sidebar's rows among the active threads `keep` picks, with the project scope, the tag
+/// filter, children's requests and pending writes applied.
+fn sidebar_threads(s: &App, keep: impl Fn(&Value) -> bool) -> Vec<Thread> {
     let ui = &s.ui.shell.sidebar;
     let scope = &ui.project_scope;
     let (hidden, _) = tag_hidden(s);
     let requests = child_requests(s);
-    rows
-        .filter(move |v| scope.is_empty() || v["projectId"].as_str().is_some_and(|id| scope.iter().any(|p| p == id)))
-        .filter(move |v| hidden.is_empty() || !hidden.contains(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))))
-        .map(move |v| {
-            let request = requests.get(&logic::thread_key(&crate::env::of(s, v), crate::data::s(v, "id"))).copied();
-            patched(Thread::from_shell(v).with_child_request(request), &ui.patches)
+    let base = shell_threads(s);
+    base.iter()
+        .zip(s.state().threads.iter())
+        .filter(|(t, v)| keep(*v) && (scope.is_empty() || scope.iter().any(|p| *p == t.project_id)))
+        .filter_map(|(t, _)| {
+            let key = logic::thread_key(env_key(s, t), &t.id);
+            if hidden.contains(&key) {
+                return None;
+            }
+            let request = requests.get(&key).copied();
+            Some(patched(t.clone().with_child_request(request), &ui.patches))
         })
+        .collect()
 }
 
 impl Model {
@@ -603,7 +633,7 @@ impl Model {
             folders,
             sections,
             threads,
-            projects: state.projects.iter().map(|p| (crate::data::s(p, "id").to_string(), crate::data::s(p, "title").to_string())).collect(),
+            projects: state.shell().projects.iter().map(|p| (p.id.to_string(), p.title.to_string())).collect(),
             drivers: providers.iter().map(|p| (crate::data::s(p, "instanceId").to_string(), crate::data::s(p, "driver").to_string())).collect(),
             route: match s.frame_route() {
                 Route::Thread(id) => Some(id.clone()),
@@ -763,9 +793,16 @@ pub fn tag_hidden(s: &App) -> (HashSet<String>, bool) {
     if tags.is_empty() {
         return (HashSet::new(), false);
     }
-    let keys: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
-    let rows: Vec<(&str, &Value)> = keys.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
-    (logic::hidden_threads(&rows, &tags), true)
+    type Stamp = (Same<s5_net::model::Shell>, String, HashMap<String, Vec<String>>);
+    thread_local! {
+        static CACHE: RefCell<Option<(Stamp, HashSet<String>)>> = const { RefCell::new(None) };
+    }
+    let hidden = memo(&CACHE, (Same(s.state().shell()), s.ui.env.active.clone(), tags.clone()), || {
+        let keys: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
+        let rows: Vec<(&str, &Value)> = keys.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
+        logic::hidden_threads(&rows, &tags)
+    });
+    (hidden, true)
 }
 
 /// Each environment's hidden tags, where its settings hide tagged threads.
@@ -2471,6 +2508,18 @@ mod tests {
         assert!(!ui.patches.contains_key("a") && !ui.patches.contains_key("b"), "FAILED: the dropped group returns to the server's order");
         assert!(ui.patches.contains_key("c"), "FAILED: an unrelated patch stays");
         assert_eq!(crate::shell::palette::toast_title(&s), Some("Failed to pin thread"));
+    }
+
+    #[test]
+    fn live_rows_build_sidebar_rows_once_until_they_change() {
+        let mut s = App::new();
+        s.src = crate::data::Source::Live(s5_net::Net::in_memory("http://local.test"));
+        s.src.net().expect("live").state_mut().threads = vec![json!({"id": "a", "title": "one"})];
+        let first = shell_threads(&s);
+        assert!(Rc::ptr_eq(&first, &shell_threads(&s)), "FAILED: unchanged rows reuse their sidebar rows");
+        assert_eq!(Model::build(&s).thread("a").map(|t| t.title.as_str()), Some("one"));
+        s.src.net().expect("live").state_mut().threads[0]["title"] = json!("two");
+        assert_eq!(Model::build(&s).thread("a").map(|t| t.title.as_str()), Some("two"), "FAILED: an edited row rebuilds");
     }
 
     #[test]

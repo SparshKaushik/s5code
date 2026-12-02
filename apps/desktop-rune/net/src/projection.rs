@@ -1,15 +1,24 @@
 //! Full (non-compact, non-windowed) thread projection event reducer.
+//!
+//! [`apply_with`] folds an event into a typed [`ThreadProjection`] in the same step: every write
+//! to a list the typed model mirrors is made at the same position in both, so the two agree
+//! without the typed side repeating the rules.
 use serde_json::{Value, json};
+
+use crate::model::{self, ThreadProjection};
 
 pub(crate) fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
-pub(crate) fn upsert(rows: &mut Vec<Value>, item: Value) {
-    if let Some(i) = rows.iter().rposition(|v| v["id"] == item["id"]) {
+/// Replaces the last row with `item`'s id, else appends it; returns the replaced position.
+pub(crate) fn upsert(rows: &mut Vec<Value>, item: Value) -> Option<usize> {
+    let at = rows.iter().rposition(|v| v["id"] == item["id"]);
+    if let Some(i) = at {
         rows[i] = item;
     } else {
         rows.push(item);
     }
+    at
 }
 fn list<'a>(p: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
     if !p[key].is_array() {
@@ -46,7 +55,7 @@ fn renumber(rows: &mut [Value]) {
         row["position"] = json!(i);
     }
 }
-fn recheck(p: &mut Value) {
+fn recheck(p: &mut Value, typed: Option<&mut ThreadProjection>) {
     let statuses: std::collections::HashMap<_, _> = rows(p, "runs")
         .iter()
         .filter_map(|r| Some((r["id"].as_str()?, r["status"].as_str()?)))
@@ -61,9 +70,9 @@ fn recheck(p: &mut Value) {
         .filter(|i| i["type"] == "run_interrupt_request")
         .filter_map(|i| i["runId"].as_str())
         .collect();
-    let mut kept: Vec<_> = rows(p, "visibleTurnItems")
+    let keep: Vec<bool> = rows(p, "visibleTurnItems")
         .iter()
-        .filter(|r| {
+        .map(|r| {
             if r["visibility"] != "local" {
                 return true;
             }
@@ -78,10 +87,15 @@ fn recheck(p: &mut Value) {
                     && roots.contains(&(run, i["nodeId"].as_str().unwrap_or("")))
                     && !requests.contains(run))
         })
-        .cloned()
         .collect();
+    let mut kept: Vec<Value> =
+        rows(p, "visibleTurnItems").iter().zip(&keep).filter(|(_, keep)| **keep).map(|(r, _)| r.clone()).collect();
     renumber(&mut kept);
     p["visibleTurnItems"] = json!(kept);
+    if let Some(typed) = typed {
+        let mut keep = keep.into_iter();
+        typed.visible.retain(|_| keep.next().unwrap_or(false));
+    }
 }
 fn restore_fields(item: &mut Value, previous: &Value, fields: &[&str]) {
     for field in fields {
@@ -104,7 +118,13 @@ fn restore_item(p: &Value, item: &mut Value) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn apply(p: &mut Value, e: &Value) {
+    apply_with(p, e, None);
+}
+
+/// [`apply`], also folding the event into `typed`, the typed model of `p` before the event.
+pub(crate) fn apply_with(p: &mut Value, e: &Value, mut typed: Option<&mut ThreadProjection>) {
     if p.is_null() || e["threadId"] != p["thread"]["id"] {
         return;
     }
@@ -169,7 +189,12 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
         | "thread.guest-share-updated"
         | "thread.visited"
         | "thread.tags-updated"
-        | "thread.marked-unread" => p["thread"] = item,
+        | "thread.marked-unread" => {
+            p["thread"] = item;
+            if let Some(typed) = typed {
+                typed.thread_id = p["thread"]["id"].as_str().map(model::Id::from);
+            }
+        }
         "run.background-work-cancelled" => {
             for r in list(p, "runs") {
                 if r["id"] == item["runId"] {
@@ -189,9 +214,12 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
             if let Some(work) = previous.and_then(|v| v.get("deferredWork")) {
                 item["deferredWork"] = work.clone();
             }
-            upsert(list(p, "turnItems"), item.clone());
+            let at = upsert(list(p, "turnItems"), item.clone());
+            if let Some(typed) = typed.as_deref_mut() {
+                typed.upsert_item(at, model::TurnItem::from_value(&item));
+            }
             if recheck_all {
-                recheck(p);
+                recheck(p, typed.as_deref_mut());
             }
             let show = visible(p, &item);
             let rows = list(p, "visibleTurnItems");
@@ -200,6 +228,9 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                 if let Some(i) = old {
                     rows.remove(i);
                     renumber(rows);
+                    if let Some(typed) = typed.filter(|t| i < t.visible.len()) {
+                        typed.visible.remove(i);
+                    }
                 }
                 return;
             }
@@ -210,10 +241,16 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                     && rows[i]["item"]["ordinal"] == item["ordinal"]
                 {
                     row["position"] = rows[i]["position"].clone();
+                    if let Some(typed) = typed {
+                        model::mirror(&mut typed.visible, Some(i), model::VisibleRow::from_value(&row));
+                    }
                     rows[i] = row;
                     return;
                 }
                 rows.remove(i);
+                if let Some(typed) = typed.as_deref_mut().filter(|t| i < t.visible.len()) {
+                    typed.visible.remove(i);
+                }
             }
             let ordinal = item["ordinal"].as_i64().unwrap_or(0);
             let index = rows
@@ -225,6 +262,9 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                                 && r["item"]["id"].as_str() > item["id"].as_str()))
                 })
                 .unwrap_or(rows.len());
+            if let Some(typed) = typed {
+                typed.visible.insert(index.min(typed.visible.len()), model::VisibleRow::from_value(&row));
+            }
             rows.insert(index, row);
             renumber(rows);
         }
@@ -256,9 +296,27 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                     restore_fields(&mut item, old, &["prompt", "result"]);
                 }
             }
+            if let Some(typed) = typed.as_deref_mut() {
+                let at = rows(p, key).iter().rposition(|v| v["id"] == item["id"]);
+                match key {
+                    "runs" => {
+                        model::mirror(&mut typed.runs, at, model::Run::from_value(&item));
+                    }
+                    "attempts" => {
+                        model::mirror(&mut typed.attempts, at, model::Attempt::from_value(&item));
+                    }
+                    "subagents" => {
+                        model::mirror(&mut typed.subagents, at, model::Subagent::from_value(&item));
+                    }
+                    "runtimeRequests" => {
+                        model::mirror(&mut typed.runtime_requests, at, model::RuntimeRequest::from_value(&item));
+                    }
+                    _ => {}
+                }
+            }
             upsert(list(p, key), item);
             if key == "runs" || key == "attempts" {
-                recheck(p);
+                recheck(p, typed);
             }
         }
     }

@@ -210,7 +210,7 @@ fn filter_button(s: &App, t: &T) -> El {
     let (groups, _) = super::folders::group_of(s);
     let scoped: Vec<_> = groups.iter().filter(|g| g.members.iter().any(|m| scope.contains(m))).collect();
     let names: Vec<&str> = scoped.iter().map(|g| g.label.as_str()).collect();
-    let face = |g: &super::folders::Group, size: f32| match s.state().projects.iter().find(|p| crate::data::s(p, "id") == g.representative) {
+    let face = |g: &super::folders::Group, size: f32| match s.state().project_row(&g.representative) {
         Some(p) => super::favicon::view(s, t, p, size),
         None => super::favicon::mark(s, t, &g.representative, &g.label, false, size),
     };
@@ -250,7 +250,7 @@ pub fn scope_menu(s: &App, _model: &Model, t: &T, overlays: &mut Vec<El>) {
             Some(g) => {
                 let g = ordered[*g];
                 let on = !g.members.is_empty() && g.members.iter().all(|m| ui.project_scope.contains(m));
-                let mark = match s.state().projects.iter().find(|p| crate::data::s(p, "id") == g.representative) {
+                let mark = match s.state().project_row(&g.representative) {
                     Some(p) => super::favicon::view(s, t, p, 16.0),
                     None => super::favicon::mark(s, t, &g.representative, &g.label, false, 16.0),
                 };

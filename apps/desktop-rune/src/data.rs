@@ -91,27 +91,34 @@ pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
 
-/// An ISO-8601 UTC timestamp (`2026-11-06T09:47:25.123Z`) as Unix milliseconds.
-pub fn iso_ms(iso: &str) -> Option<i64> {
-    let b = iso.as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[10] != b'T' {
-        return None;
+pub use s5_net::model::iso_ms;
+
+/// An `Arc` compared by identity: a cache key over typed state a live connection keeps until it
+/// changes ([`s5_net::State::shell`]), which a fixture rebuilds on every read.
+pub struct Same<T>(pub std::sync::Arc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
-    let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    let mut ms = 0;
-    if b.get(19) == Some(&b'.') {
-        let frac: String = iso[20..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        ms = format!("{frac:0<3}")[..3].parse().unwrap_or(0);
-    }
-    // Days from the civil date (Howard Hinnant's algorithm).
-    let y2 = if mo <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * ((mo + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
+}
+
+/// `compute`'s answer, kept in this thread's `cache` until `key` changes.
+pub fn memo<K: PartialEq + 'static, V: Clone + 'static>(
+    cache: &'static std::thread::LocalKey<std::cell::RefCell<Option<(K, V)>>>,
+    key: K,
+    compute: impl FnOnce() -> V,
+) -> V {
+    cache.with(|cell| {
+        if let Some((at, value)) = &*cell.borrow()
+            && *at == key
+        {
+            return value.clone();
+        }
+        let value = compute();
+        *cell.borrow_mut() = Some((key, value.clone()));
+        value
+    })
 }
 
 pub fn ts(v: &Value, key: &str) -> Option<i64> {

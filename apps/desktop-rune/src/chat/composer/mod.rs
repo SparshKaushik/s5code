@@ -424,7 +424,7 @@ fn watch_queued_edit(s: &mut App) -> bool {
     if runs.iter().any(|r| r["id"] == run.as_str() && r["status"] == "queued") {
         return false;
     }
-    let title = s.state().threads.iter().find(|t| data::s(t, "id") == thread).map(|t| data::s(t, "title").to_owned());
+    let title = s.state().thread_row(&thread).map(|t| data::s(t, "title").to_owned());
     let place = title.filter(|t| !t.is_empty()).map_or_else(String::new, |t| format!(" in \u{201c}{t}\u{201d}"));
     const TITLE: &str = "Queued message is no longer queued";
     match end_queued_edit(s) {
@@ -657,42 +657,16 @@ pub struct Ctx<'a> {
 pub fn ctx(s: &App) -> Ctx<'_> {
     match route(s) {
         Route::Thread(id) => {
-            let st = s.state();
-            let thread = remembered_row(s, &st.threads, &id, &THREAD_AT);
-            let project = thread.and_then(|t| remembered_row(s, &st.projects, data::s(t, "projectId"), &PROJECT_AT));
+            let thread = s.state().thread_row(&id);
+            let project = thread.and_then(|t| project_by_id(s, data::s(t, "projectId")));
             Ctx { thread, project }
         }
         _ => Ctx { thread: None, project: crate::chat::home::draft_project(s) },
     }
 }
 
-thread_local! {
-    /// Where `ctx` last found the routed thread and its project: the composer, the details pane
-    /// and their polls ask many times a frame, and each ask scanned every row.
-    static THREAD_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
-    static PROJECT_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
-}
-
-/// The first of `rows` whose id is `id`, read at the index it was found at while the live rows
-/// are unchanged. Fixture rows change in place without a revision, so they are always scanned.
-fn remembered_row<'a>(s: &App, rows: &'a [Value], id: &str, at: &'static std::thread::LocalKey<std::cell::Cell<Option<(data::RowsStamp, usize)>>>) -> Option<&'a Value> {
-    let stamp = data::rows_stamp(s, rows);
-    if let Some(stamp) = stamp
-        && let Some((seen, i)) = at.get()
-        && seen == stamp
-        && let Some(row) = rows.get(i).filter(|r| data::s(r, "id") == id)
-    {
-        return Some(row);
-    }
-    let i = rows.iter().position(|r| data::s(r, "id") == id)?;
-    if let Some(stamp) = stamp {
-        at.set(Some((stamp, i)));
-    }
-    Some(&rows[i])
-}
-
 pub fn project_by_id<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
-    s.state().projects.iter().find(|p| data::s(p, "id") == id)
+    s.state().project_row(id)
 }
 
 pub fn providers(s: &App) -> &[Value] {

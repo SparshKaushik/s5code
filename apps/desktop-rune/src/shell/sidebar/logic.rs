@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use s5_net::model::ThreadShell;
 use serde_json::Value;
 
 use crate::data::iso_ms;
@@ -150,69 +151,73 @@ pub fn runtime_active(status: &str) -> bool {
 
 impl Thread {
     pub fn from_shell(v: &Value) -> Thread {
-        let status = v["status"].as_str().unwrap_or("idle");
-        let updated_at = opt_ts(&v["updatedAt"]).unwrap_or(0);
-        let run = v["latestRunId"].as_str().map(|id| Run {
+        Thread::from_typed(&ThreadShell::from_value(v))
+    }
+
+    /// The row's inputs from its typed shell row ([`s5_net::State::shell`]).
+    pub fn from_typed(v: &ThreadShell) -> Thread {
+        let owned = |s: &Option<s5_net::model::Id>| s.as_deref().map(str::to_owned);
+        let status = v.status.as_deref().unwrap_or("idle");
+        let updated_at = v.updated_at.unwrap_or(0);
+        let run = v.latest_run_id.as_deref().map(|id| Run {
             id: id.to_string(),
             status: if status == "idle" { "completed".into() } else { status.into() },
-            requested_at: opt_ts(&v["latestRunRequestedAt"]),
-            started_at: opt_ts(&v["latestRunStartedAt"]),
-            completed_at: match v.get("latestRunCompletedAt") {
+            requested_at: v.latest_run_requested_at,
+            started_at: v.latest_run_started_at,
+            completed_at: match v.latest_run_completed_at {
                 None => (status == "idle" || TERMINAL.contains(&status)).then_some(updated_at),
-                Some(c) => opt_ts(c),
+                Some(c) => c,
             },
         });
-        let tasks = v["pendingBackgroundTasks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let holds = tasks.iter().any(|t| t["awaited"] == true || t["kind"] == "subagent" || t["kind"] == "background_task");
-        let park = holds && status != "failed";
-        let runtime = if v["latestRunId"].is_null() && v["activeProviderThreadId"].is_null() && !park {
+        let park = v.holds_background_work && status != "failed";
+        let runtime = if v.latest_run_id.is_none() && !v.active_provider_thread && !park {
             None
         } else {
             Some(Runtime {
-                status: if park { "idle".into() } else { v["activityRunStatus"].as_str().unwrap_or(status).into() },
-                active_run_id: opt_str(&v["activeRunId"]),
-                activity_started_at: v.get("activityRunStartedAt").map(opt_ts),
-                last_error_class: opt_str(&v["lastErrorClass"]),
+                status: if park { "idle".into() } else { v.activity_run_status.as_deref().unwrap_or(status).into() },
+                active_run_id: owned(&v.active_run_id),
+                activity_started_at: v.activity_run_started_at,
+                last_error_class: owned(&v.last_error_class),
                 updated_at: Some(updated_at),
             })
         };
-        let request = v["pendingRuntimeRequest"]["kind"].as_str();
-        let rel = v["lineage"]["relationshipToParent"].as_str();
+        let request = v.pending_request.as_deref();
+        let rel = v.relationship_to_parent.as_deref();
         Thread {
-            id: v["id"].as_str().unwrap_or_default().into(),
-            project_id: v["projectId"].as_str().unwrap_or_default().into(),
-            title: v["title"].as_str().unwrap_or_default().into(),
-            provider: v["providerInstanceId"].as_str().or(v["modelSelection"]["instanceId"].as_str()).unwrap_or_default().into(),
-            branch: opt_str(&v["branch"]),
-            worktree: opt_str(&v["worktreePath"]),
-            pr: pr_badge(v),
-            env: v[crate::env::TAG].as_str().map(str::to_owned),
-            title_regenerating: !v["titleRegeneration"].is_null(),
-            created_at: opt_ts(&v["createdAt"]).unwrap_or(0),
+            id: v.id.to_string(),
+            project_id: v.project_id.to_string(),
+            title: v.title.to_string(),
+            provider: v.provider.as_deref().unwrap_or_default().into(),
+            branch: owned(&v.branch),
+            worktree: owned(&v.worktree_path),
+            pr: v.pull_request_links.as_deref().and_then(pr_badge),
+            env: owned(&v.environment),
+            title_regenerating: v.title_regenerating,
+            created_at: v.created_at.unwrap_or(0),
             updated_at,
-            latest_user_message_at: opt_ts(&v["latestUserMessageAt"]),
-            latest_user_authored_at: v.get("latestUserAuthoredMessageAt").map(opt_ts),
+            latest_user_message_at: v.latest_user_message_at,
+            latest_user_authored_at: v.latest_user_authored_message_at,
             run,
             runtime,
-            blocked_on_wait: v["blockedOnThreadWait"] == true,
+            blocked_on_wait: v.blocked_on_wait,
             pending_approval: request.is_some_and(|k| k != "user_input" && k != "auth_refresh"),
             pending_input: request == Some("user_input"),
             pending_request: request.is_some(),
-            guests: v["pendingGuestMessageCount"].as_u64().unwrap_or(0) as u32,
-            plan_mode: v["interactionMode"] == "plan",
-            actionable_plan: v["hasActionableProposedPlan"] == true,
-            goal_active: v["goal"]["status"] == "active",
-            archived: !v["archivedAt"].is_null() || !v["deletedAt"].is_null(),
-            hidden: rel == Some("subagent") || rel == Some("sideChat") || v["lineage"]["sideChat"] == true,
-            settled: v["settledOverride"] == "settled",
-            settled_at: opt_ts(&v["settledAt"]),
-            unsettled_at: opt_ts(&v["unsettledAt"]),
-            snoozed_until: opt_ts(&v["snoozedUntil"]),
-            snoozed_at: opt_ts(&v["snoozedAt"]),
-            pinned: !v["pinnedAt"].is_null(),
-            pin_key: opt_str(&v["pinOrderKey"]),
-            active_key: opt_str(&v["activeOrderKey"]),
-            last_visited_at: v["lastVisitedAt"].as_str().map(|s| iso_ms(s).unwrap_or(i64::MIN)),
+            guests: v.pending_guest_messages,
+            plan_mode: v.interaction_mode.as_deref() == Some("plan"),
+            actionable_plan: v.has_actionable_proposed_plan,
+            goal_active: v.goal_active,
+            archived: v.archived,
+            hidden: rel == Some("subagent") || rel == Some("sideChat") || v.side_chat,
+            settled: v.settled_override.as_deref() == Some("settled"),
+            settled_at: v.settled_at,
+            unsettled_at: v.unsettled_at,
+            snoozed_until: v.snoozed_until,
+            snoozed_at: v.snoozed_at,
+            pinned: v.pinned,
+            pin_key: owned(&v.pin_order_key),
+            active_key: owned(&v.active_order_key),
+            last_visited_at: v.last_visited_at,
         }
     }
 

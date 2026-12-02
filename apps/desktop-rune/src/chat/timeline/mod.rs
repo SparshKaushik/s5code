@@ -242,11 +242,11 @@ pub(super) fn copy_control(done: bool, content: &str, t: &T, label: &str) -> El 
 pub(super) fn workspace_root(app: &App) -> Option<String> {
     let crate::Route::Thread(id) = app.frame_route() else { return None };
     let state = app.state();
-    let thread = state.threads.iter().find(|t| s(t, "id") == id)?;
+    let thread = state.thread_row(id)?;
     if let Some(path) = thread["worktreePath"].as_str().filter(|p| !p.is_empty()) {
         return Some(path.to_owned());
     }
-    let project = state.projects.iter().find(|p| s(p, "id") == s(thread, "projectId"))?;
+    let project = state.project_row(s(thread, "projectId"))?;
     project["workspaceRoot"].as_str().map(str::to_owned)
 }
 

@@ -66,7 +66,7 @@ pub fn parse(text: &str) -> Option<&str> {
 
 
 fn thread<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
-    s.state().threads.iter().find(|t| data::s(t, "id") == id)
+    s.state().thread_row(id)
 }
 
 /// The thread the composer in use writes into: the route's, or a side chat's own.

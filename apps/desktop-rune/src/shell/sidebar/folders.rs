@@ -492,7 +492,7 @@ pub fn physical_key(s: &App, project: &Value) -> String {
 /// client change it.
 pub fn can_pin(s: &App, members: &[String]) -> bool {
     members.iter().all(|m| {
-        let key = s.state().projects.iter().find(|p| crate::data::s(p, "id") == m).map_or_else(|| s.ui.env.active.clone(), |p| crate::env::of(s, p));
+        let key = s.state().project_row(m).map_or_else(|| s.ui.env.active.clone(), |p| crate::env::of(s, p));
         let config = if key == s.ui.env.active { s.state().config.as_ref() } else { crate::env::source(s, &key).and_then(|src| src.state().config.as_ref()) };
         config.is_some_and(|c| c["environment"]["capabilities"]["projectOrganization"] == true) && super::grants_on(s, &key, "orchestration:operate")
     })

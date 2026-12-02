@@ -48,10 +48,10 @@ fn resolve(project: &str, thread: &str, screen_reader: Option<Option<&str>>) -> 
 
 fn title(s: &App) -> String {
     let Route::Thread(id) = s.frame_route() else { return APP_NAME.to_owned() };
-    let state = s.state();
-    let Some(shell) = state.threads.iter().find(|t| crate::data::s(t, "id") == id) else { return APP_NAME.to_owned() };
-    let thread = Thread::from_shell(shell);
-    let project = state.projects.iter().find(|p| crate::data::s(p, "id") == thread.project_id).map(|p| crate::data::s(p, "title")).unwrap_or("");
+    let shell = s.state().shell();
+    let Some(row) = shell.thread(id) else { return APP_NAME.to_owned() };
+    let thread = Thread::from_typed(row);
+    let project = shell.project(&thread.project_id).map_or("", |p| &*p.title);
     let screen_reader = crate::settings::value(s, "screenReaderWindowTitle") == true;
     let name = thread.title.clone();
     resolve(project, &name, screen_reader.then(|| thread_status(thread)))

@@ -180,9 +180,9 @@ struct Item {
 /// scratch project and starts in the open project when the group holds it.
 fn project_items(s: &App, new_thread: bool) -> Vec<Item> {
     let state = s.state();
-    let by_id = |id: &str| state.projects.iter().find(|p| data::s(p, "id") == id);
+    let by_id = |id: &str| state.project_row(id);
     let current = match &s.route {
-        Route::Thread(id) => state.threads.iter().find(|v| data::s(v, "id") == id).map(|v| data::s(v, "projectId")),
+        Route::Thread(id) => state.thread_row(id).map(|v| data::s(v, "projectId")),
         Route::Home { project_id } => project_id.as_deref(),
         _ => None,
     };

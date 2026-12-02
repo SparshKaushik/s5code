@@ -108,7 +108,7 @@ pub fn send_feedback(app: &mut App) -> bool {
     }
     let Some(d) = super::draft(app).filter(|d| d.attachments.is_empty() && d.contexts.is_empty()) else { return false };
     let Some(reason) = parse_feedback(&d.edit.text) else { return false };
-    let started = app.state().threads.iter().find(|t| s(t, "id") == thread).is_some_and(|t| !s(t, "activeProviderThreadId").is_empty());
+    let started = app.state().thread_row(&thread).is_some_and(|t| !s(t, "activeProviderThreadId").is_empty());
     if !started {
         crate::shell::palette::toast(app, "Start a Codex thread first", Some("Send a message before you submit feedback."));
         return true;

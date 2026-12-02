@@ -211,9 +211,7 @@ pub(super) fn memo_state(app: &App, thread: &str) -> (bool, bool, bool, bool) {
 }
 
 fn running(app: &App, thread: &str) -> bool {
-    app.state().thread_views.get(thread).is_some_and(|v| {
-        rows::array(&v.projection, "runs").iter().any(|r| matches!(s(r, "status"), "preparing" | "queued" | "starting" | "running" | "waiting"))
-    })
+    app.state().thread_views.get(thread).is_some_and(|v| v.model().running())
 }
 
 /// A rewind of `thread` is in flight: its prompts can't be rewound again and Send waits
@@ -468,7 +466,7 @@ pub fn assistant(app: &App, thread: &str, item: &Value, t: &T) -> El {
 }
 
 fn fork_from(app: &mut App, thread: &str, run: &str) {
-    let title = app.state().threads.iter().find(|t| s(t, "id") == thread).map(|t| s(t, "title").to_owned()).unwrap_or_default();
+    let title = app.state().thread_row(thread).map(|t| s(t, "title").to_owned()).unwrap_or_default();
     let target = s5_net::uuid();
     let Some(net) = app.src.net() else { return };
     let rpc = net.dispatch(json!({

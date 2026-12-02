@@ -306,7 +306,7 @@ pub fn hover_card(s: &App, model: &Model, t: &T, overlays: &mut Vec<El>) {
     if !project.is_empty() {
         rows = rows.child(detail(monogram_at(t, project, false, 12.0), project.to_string()));
     }
-    let raw = s.state().threads.iter().find(|v| crate::data::s(v, "id") == id);
+    let raw = s.state().thread_row(id);
     // The web names the machine only once projects span environments.
     if let Some(raw) = raw.filter(|_| crate::env::spans(s)) {
         rows = rows.child(detail(icon(&i::SERVER, 12.0).color(t.c.muted_foreground).shrink(), crate::env::label(s, &crate::env::of(s, raw))));
@@ -321,7 +321,7 @@ pub fn hover_card(s: &App, model: &Model, t: &T, overlays: &mut Vec<El>) {
     if let Some(branch) = &th.branch {
         rows = rows.child(detail(icon(&i::GIT_BRANCH, 12.0).color(t.c.muted_foreground).shrink(), branch.clone()));
         // `resolveLocalCheckoutBranchMismatch` against the project checkout's current branch.
-        let root = state.projects.iter().find(|p| crate::data::s(p, "id") == th.project_id).map(|p| crate::data::s(p, "workspaceRoot")).unwrap_or("");
+        let root = state.project_row(&th.project_id).map(|p| crate::data::s(p, "workspaceRoot")).unwrap_or("");
         let current = state.vcs.get(root).map(|v| crate::data::s(&v["local"], "refName")).unwrap_or("");
         if crate::chat::details::branch_mismatch(branch, th.worktree.as_deref().unwrap_or(""), current).is_some() {
             rows = rows.child(warn(&i::CIRCLE_ALERT, "You're currently checked out on another branch.", t.sb.warning_foreground));
@@ -778,7 +778,7 @@ impl Meta {
     fn of(s: &App, th: &Thread) -> Option<Meta> {
         let key = super::env_key(s, th);
         let scratch = || {
-            let project = s.state().projects.iter().find(|p| crate::data::s(p, "id") == th.project_id);
+            let project = s.state().project_row(&th.project_id);
             project.is_some_and(|p| super::folders::Grouping::read(s).is_scratch(p))
         };
         let machine = (th.branch.is_none() && crate::env::spans(s) && scratch()).then(|| crate::env::label(s, key));
