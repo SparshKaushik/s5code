@@ -255,12 +255,7 @@ export const resolveDirectBearerWebSocketConnection = Effect.fn(
   readonly connectionMethod?: ClientConnectionMethod;
 }) {
   const url = rpcSocketUrl(input.wsBaseUrl);
-  appendClientConnectionParams(
-    url,
-    input.clientMetadata,
-    input.connectionMethod,
-    yield* readClientOwnerParams,
-  );
+  appendClientConnectionParams(url, input.clientMetadata, input.connectionMethod);
   return {
     socketUrl: url.toString(),
     socketHeaders: { authorization: `Bearer ${input.bearerToken}` },
