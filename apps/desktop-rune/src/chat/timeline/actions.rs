@@ -234,9 +234,10 @@ fn offline(app: &App) -> Option<String> {
 }
 
 /// The row under a prompt: timestamp, "Edit from here" when it can be rewound, copy.
-pub fn user(app: &App, thread: &str, item: &Value, targets: &HashMap<String, (String, String)>, t: &T) -> El {
+/// `target`: where "Edit from here" rewinds this prompt to (`rows::revert_targets`).
+pub fn user(app: &App, thread: &str, item: &Value, target: Option<&(String, String)>, t: &T) -> El {
     let mut buttons = row().gap(2.0).center_y();
-    if let Some((scope, checkpoint)) = targets.get(s(item, "id")) {
+    if let Some((scope, checkpoint)) = target {
         let edit = ghost(t, format!("edit-from-{}", s(item, "id")), &icons::PENCIL, "Edit from here");
         buttons = buttons.child(if running(app, thread) || rewinding(app, thread) {
             edit.disabled(true).opacity(0.64)
