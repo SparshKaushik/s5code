@@ -1290,7 +1290,7 @@ mod tests {
         out
     }
 
-    fn shown<'a>(app: &'a App, listing: &Listing, p: &'a Value) -> Shown<'a> {
+    fn shown<'a>(app: &'a App, listing: &'a Listing, p: &'a Value) -> Shown<'a> {
         let rows: Vec<Row> = listing.rows(app, p).collect();
         let n = listing.len();
         Shown {
