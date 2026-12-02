@@ -211,9 +211,7 @@ pub(super) fn memo_state(app: &App, thread: &str) -> (bool, bool, bool, bool) {
 }
 
 fn running(app: &App, thread: &str) -> bool {
-    app.state().thread_views.get(thread).is_some_and(|v| {
-        rows::array(&v.projection, "runs").iter().any(|r| matches!(s(r, "status"), "preparing" | "queued" | "starting" | "running" | "waiting"))
-    })
+    app.state().thread_views.get(thread).is_some_and(|v| v.model().running())
 }
 
 /// A rewind of `thread` is in flight: its prompts can't be rewound again and Send waits

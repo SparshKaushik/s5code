@@ -83,6 +83,34 @@ pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
 
 pub use s5_net::model::iso_ms;
 
+/// An `Arc` compared by identity: a cache key over typed state a live connection keeps until it
+/// changes ([`s5_net::State::shell`]), which a fixture rebuilds on every read.
+pub struct Same<T>(pub std::sync::Arc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// `compute`'s answer, kept in this thread's `cache` until `key` changes.
+pub fn memo<K: PartialEq + 'static, V: Clone + 'static>(
+    cache: &'static std::thread::LocalKey<std::cell::RefCell<Option<(K, V)>>>,
+    key: K,
+    compute: impl FnOnce() -> V,
+) -> V {
+    cache.with(|cell| {
+        if let Some((at, value)) = &*cell.borrow()
+            && *at == key
+        {
+            return value.clone();
+        }
+        let value = compute();
+        *cell.borrow_mut() = Some((key, value.clone()));
+        value
+    })
+}
+
 pub fn ts(v: &Value, key: &str) -> Option<i64> {
     v[key].as_str().and_then(iso_ms)
 }

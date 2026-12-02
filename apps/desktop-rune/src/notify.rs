@@ -267,13 +267,22 @@ fn observe(s: &mut App) -> bool {
     s.ui.notify.watched.retain(|k, _| keys.contains(k));
     // The focused environment also holds the other environments' copied rows; those are theirs.
     let own = |r: &&serde_json::Value| r.get(crate::env::TAG).is_none();
+    // Worked out again only when some environment's shell rows change.
     let requests = {
-        let rows: Vec<(&str, &serde_json::Value)> = keys
-            .iter()
-            .filter_map(|key| crate::env::source(s, key).map(|src| (key, src.state())))
-            .flat_map(|(key, st)| st.threads.iter().filter(own).map(move |r| (key.as_str(), r)))
-            .collect();
-        logic::child_requests(&rows, &crate::shell::sidebar::env_keys(s))
+        type Stamp = (Vec<(String, crate::data::Same<s5_net::model::Shell>)>, HashMap<String, String>);
+        thread_local! {
+            static CACHE: std::cell::RefCell<Option<(Stamp, HashMap<String, logic::ChildRequest>)>> = const { std::cell::RefCell::new(None) };
+        }
+        let ids = crate::shell::sidebar::env_keys(s);
+        let shells = keys.iter().filter_map(|key| crate::env::source(s, key).map(|src| (key.clone(), crate::data::Same(src.state().shell())))).collect();
+        crate::data::memo(&CACHE, (shells, ids.clone()), || {
+            let rows: Vec<(&str, &serde_json::Value)> = keys
+                .iter()
+                .filter_map(|key| crate::env::source(s, key).map(|src| (key, src.state())))
+                .flat_map(|(key, st)| st.threads.iter().filter(own).map(move |r| (key.as_str(), r)))
+                .collect();
+            logic::child_requests(&rows, &ids)
+        })
     };
     let mut presented = vec![];
     for key in keys {
