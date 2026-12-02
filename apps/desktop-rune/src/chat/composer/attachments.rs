@@ -316,8 +316,8 @@ pub struct FileUpload {
 }
 
 pub enum Staged {
-    /// An image as `assets.persistChatAttachments` takes it, inlined as a data URL.
-    Image(Value),
+    /// An image as `assets.persistChatAttachments` takes it, inlined as a data URL, and its path.
+    Image(String, Value),
     File(FileUpload),
 }
 
@@ -336,7 +336,7 @@ pub fn stage(path: &str) -> Result<Staged, String> {
         if let Some(source) = crate::desktop::capture::attached_source(path) {
             image["source"] = source;
         }
-        return Ok(Staged::Image(image));
+        return Ok(Staged::Image(path.to_owned(), image));
     }
     Ok(Staged::File(upload(path, &name, size, false)))
 }
@@ -372,14 +372,20 @@ pub(super) struct Upload {
     pub(super) also: Vec<(Value, Option<String>, Outgoing)>,
     images: Result<Vec<Value>, u64>,
     files: Vec<(FileUpload, Step)>,
+    /// Where each stored attachment came from, in the order `advance` lists them.
+    pub(super) paths: Vec<String>,
 }
 
 pub(super) fn start(net: &mut s5_net::Net, thread_id: &str, message_id: &str, staged: Vec<Staged>, payload: Value, launch: Option<String>, outgoing: Outgoing) -> Upload {
     let mut images = Vec::new();
     let mut files = Vec::new();
+    let mut paths = Vec::new();
     for item in staged {
         match item {
-            Staged::Image(v) => images.push(v),
+            Staged::Image(path, v) => {
+                paths.push(path);
+                images.push(v);
+            }
             Staged::File(f) => {
                 let mut params = json!({"type": "file", "name": f.name, "mimeType": f.mime, "sizeBytes": f.size});
                 if f.image {
@@ -395,7 +401,8 @@ pub(super) fn start(net: &mut s5_net::Net, thread_id: &str, message_id: &str, st
     } else {
         Err(net.request("assets.persistChatAttachments", json!({"threadId": thread_id, "messageId": message_id, "attachments": images})))
     };
-    Upload { payload, launch, outgoing, also: Vec::new(), images, files }
+    paths.extend(files.iter().map(|(f, _): &(FileUpload, Step)| f.path.clone()));
+    Upload { payload, launch, outgoing, also: Vec::new(), images, files, paths }
 }
 
 fn failed(name: &str, error: &Value) -> Value {
@@ -482,7 +489,7 @@ mod tests {
         std::fs::write(&notes, "hi").unwrap();
         let empty = dir.join("empty.txt");
         std::fs::write(&empty, "").unwrap();
-        let Ok(Staged::Image(v)) = stage(png.to_str().unwrap()) else { panic!("png inlines") };
+        let Ok(Staged::Image(_, v)) = stage(png.to_str().unwrap()) else { panic!("png inlines") };
         assert_eq!(v, json!({"type": "image", "name": "shot.PNG", "mimeType": "image/png", "sizeBytes": 3, "dataUrl": "data:image/png;base64,AQID"}));
         let Ok(Staged::File(f)) = stage(notes.to_str().unwrap()) else { panic!("text uploads") };
         assert_eq!((f.name.as_str(), f.mime, f.size), ("notes.txt", "text/plain", 2));
@@ -492,7 +499,7 @@ mod tests {
         assert!(!shared.image);
         let source = json!({"kind": "snap-shot", "capturedAt": "2026-11-21T10:00:00.000Z", "appName": "Safari", "windowTitle": "Docs", "accessibleText": "Docs"});
         std::fs::write(crate::desktop::capture::source_path(png.to_str().unwrap()), source.to_string()).unwrap();
-        let Ok(Staged::Image(v)) = stage(png.to_str().unwrap()) else { panic!("png inlines") };
+        let Ok(Staged::Image(_, v)) = stage(png.to_str().unwrap()) else { panic!("png inlines") };
         assert_eq!(v["source"], source, "FAILED: a snapshot sends its source with the image");
         let Ok(Staged::File(shared)) = stage_upload(png.to_str().unwrap()) else { panic!("uploads") };
         assert_eq!(shared.source, Some(source), "FAILED: an uploaded snapshot keeps its source");

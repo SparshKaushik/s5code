@@ -412,6 +412,7 @@ fn end_queued_edit(s: &mut App) -> EditExit {
         let d = composer.drafts.entry(thread).or_default();
         d.edit = edit.edit;
         d.attachments = edit.attachments;
+        d.contexts = edit.contexts;
     }
     exit
 }
@@ -1309,12 +1310,17 @@ fn stranded(threads: Vec<Value>, here: &str, linked: &[String]) -> Option<Value>
     })
 }
 
-/// The draft as it is sent: chips as links with their records, code blocks fenced.
+/// The draft as it is sent: chips as links with their records, code blocks fenced. Every queued
+/// image carries a record, chip or not (buildMessageContext), bound to its upload at delivery.
 pub(crate) fn outgoing(d: &Draft) -> (String, Vec<Value>) {
-    match code_block::fenced(&d.edit, &d.code_langs) {
+    let (text, mut records) = match code_block::fenced(&d.edit, &d.code_langs) {
         Some(edit) => chips::outgoing(&edit, &d.contexts),
         None => chips::outgoing(&d.edit, &d.contexts),
-    }
+    };
+    // A queued edit's kept images ride in its own records (save_queued_edit).
+    records.retain(|r| data::s(r, "kind") != "image");
+    records.extend(chips::attached_images(&d.contexts, &d.attachments));
+    (text, records)
 }
 
 /// parseStandaloneComposerSlashCommand: `/plan` or `/default` sent alone switches the mode.
@@ -1551,7 +1557,13 @@ fn send_after_layout_check(s: &mut App, alternate: bool, background: bool, layou
     let new_draft = background && launch.is_none();
     // optimisticUserMessages: a message to a thread shows before the server echoes it.
     let optimistic = (launch.is_none() && mode != "queue")
-        .then(|| crate::chat::timeline::pending::message(&message_id, &text, &contexts, pending_attachments(s, &contexts), mode == "steer"));
+        .then(|| {
+            // Its image records bind to the local ids its attachments show under.
+            let pending = pending_attachments(s, &contexts);
+            let mut records = contexts.clone();
+            chips::bind_images(&mut records, &kept, pending.as_array().map(Vec::as_slice).unwrap_or_default());
+            crate::chat::timeline::pending::message(&message_id, &text, &records, pending, mode == "steer")
+        });
     s.ui.chat.composer.length_error = None;
     crate::chat::timeline::error_banner::set_local(s, &key, None);
     let outgoing = Outgoing { key, draft: snapshot, fallback: if implementing { "Failed to send plan follow-up." } else { SEND_FAILED } };
@@ -1563,7 +1575,7 @@ fn send_after_layout_check(s: &mut App, alternate: bool, background: bool, layou
         composer.sends.push((request, Outgoing { key: thread_id.clone(), draft: Value::Null, fallback: SEND_FAILED }));
     }
     if uploads.is_empty() {
-        deliver(net, composer, payload, launch, json!([]), outgoing);
+        deliver(net, composer, payload, launch, json!([]), &[], outgoing);
     } else {
         composer.uploads.push(attachments::start(net, &thread_id, &message_id, uploads, payload, launch, outgoing));
     }
@@ -1749,7 +1761,8 @@ pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
             return crate::shell::palette::toast_error_brief(s, "This question cannot accept attachments.", None);
         }
     }
-    let d = s.ui.chat.composer.drafts.entry(answer.unwrap_or_else(|| key.clone())).or_default();
+    let chips_wanted = project_required(s);
+    let d = s.ui.chat.composer.drafts.entry(answer.clone().unwrap_or_else(|| key.clone())).or_default();
     for folder in folders {
         let path = std::path::Path::new(&folder);
         let relative = root.as_deref().and_then(|r| path.strip_prefix(r).ok()).map(|p| p.display().to_string()).filter(|p| !p.is_empty());
@@ -1758,8 +1771,20 @@ pub(crate) fn add_files(s: &mut App, paths: impl IntoIterator<Item = String>) {
         d.edit.insert(" ");
         d.edit.focused = true;
     }
+    let had = d.attachments.clone();
     let error = attachments::intake(&mut d.attachments, files.iter().cloned());
     let queued: Vec<String> = files.into_iter().filter(|f| d.attachments.contains(f)).collect();
+    // Into a prompt with text, new images go in as chips at the caret; an empty prompt only
+    // shows their tiles (imageAttachmentsGetChips). An open question's answer takes no chips.
+    if answer.is_none() && (chips_wanted || chips::has_text(&d.edit)) {
+        let added: Vec<Value> = queued
+            .iter()
+            .filter(|p| !had.contains(p) && attachments::is_image(&attachments::file_name(p)) && chips::image_for(&d.contexts, p).is_none())
+            .map(|p| chips::image(p))
+            .collect();
+        chips::insert_images(&mut d.edit, &added);
+        d.contexts.extend(added);
+    }
     crate::chat::timeline::error_banner::set_local(s, &key, error.as_deref());
     let waker = s.ui.panel.waker.clone();
     for path in queued {
@@ -1793,6 +1818,7 @@ fn poll_prepared(s: &mut App) -> bool {
                 let prepared = prepared.display().to_string();
                 for d in composer.drafts.values_mut() {
                     d.attachments.iter_mut().filter(|a| **a == path).for_each(|a| *a = prepared.clone());
+                    d.contexts.iter_mut().filter(|r| r[chips::LOCAL_PATH] == path.as_str()).for_each(|r| r[chips::LOCAL_PATH] = json!(prepared));
                 }
                 composer.thumbs.rename(&path, &prepared);
             }
@@ -1801,6 +1827,7 @@ fn poll_prepared(s: &mut App) -> bool {
                 for (key, d) in &mut composer.drafts {
                     if d.attachments.contains(&path) {
                         d.attachments.retain(|a| *a != path);
+                        drop_image(d, &path);
                         keys.push(key.clone());
                     }
                 }
@@ -1814,8 +1841,10 @@ fn poll_prepared(s: &mut App) -> bool {
     changed
 }
 
-/// Sends a message, or launches the thread it starts, with its stored attachments.
-fn deliver(net: &mut s5_net::Net, composer: &mut Ui, mut payload: Value, launch: Option<String>, attachments: Value, outgoing: Outgoing) {
+/// Sends a message, or launches the thread it starts, with its stored attachments (stored from
+/// `paths`) and its image records bound to them.
+fn deliver(net: &mut s5_net::Net, composer: &mut Ui, mut payload: Value, launch: Option<String>, attachments: Value, paths: &[String], outgoing: Outgoing) {
+    bind(&mut payload, paths, &attachments);
     let request = match launch {
         Some(thread_id) => {
             payload["initialMessage"]["attachments"] = attachments;
@@ -1829,6 +1858,13 @@ fn deliver(net: &mut s5_net::Net, composer: &mut Ui, mut payload: Value, launch:
         }
     };
     composer.sends.push((request, outgoing));
+}
+
+/// The payload's image records take the ids of the attachments stored from their files.
+fn bind(payload: &mut Value, paths: &[String], stored: &Value) {
+    let holder = if payload.get("initialMessage").is_some() { &mut payload["initialMessage"] } else { payload };
+    let Some(records) = holder.get_mut("context").and_then(|c| c.get_mut("records")).and_then(Value::as_array_mut) else { return };
+    chips::bind_images(records, paths, stored.as_array().map(Vec::as_slice).unwrap_or_default());
 }
 
 /// A sent home draft starts the next one fresh, so it picks up the new thread's model and the
@@ -1888,7 +1924,7 @@ pub(crate) fn answer_with_files(s: &mut App, thread: &str, request: &str, answer
     for (qid, path) in files.iter().flat_map(|(qid, paths)| paths.iter().map(move |p| (qid, p))) {
         match attachments::stage_upload(path) {
             Ok(file) => {
-                if matches!(file, attachments::Staged::Image(_)) { &mut images } else { &mut others }.push(qid.clone());
+                if matches!(file, attachments::Staged::Image(..)) { &mut images } else { &mut others }.push(qid.clone());
                 staged.push(file);
             }
             Err(e) => return crate::chat::timeline::error_banner::set_local(s, thread, Some(&e)),
@@ -2049,6 +2085,7 @@ pub fn poll(s: &mut App) -> bool {
         let thread = upload.outgoing.key;
         match result {
             Ok(added) => {
+                bind(&mut upload.payload, &upload.paths, &added);
                 if let Some(kept) = upload.payload["attachments"].as_array_mut() {
                     kept.extend(added.as_array().into_iter().flatten().cloned());
                 }
@@ -2070,7 +2107,7 @@ pub fn poll(s: &mut App) -> bool {
         let messages = std::iter::once((upload.payload, upload.launch, upload.outgoing)).chain(upload.also);
         for (payload, launch, outgoing) in messages {
             match &stored {
-                Ok(stored) => deliver(net, composer, payload, launch, stored.clone(), outgoing),
+                Ok(stored) => deliver(net, composer, payload, launch, stored.clone(), &upload.paths, outgoing),
                 Err(e) => {
                     let background = launch.as_ref().map(|id| composer.background.contains(id));
                     composer.background.retain(|b| Some(b) != launch.as_ref());
@@ -2684,6 +2721,12 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
                     .on_press(act(s, move |s: &mut App| {
                         if !send_busy(s) {
                             s.ui.chat.composer.editing_attachments.retain(|a| a["id"] != id);
+                            let d = draft_mut(s);
+                            let gone: Vec<Value> = d.contexts.iter().filter(|r| data::s(r, "kind") == "image" && data::s(r, "attachmentId") == id).cloned().collect();
+                            for record in &gone {
+                                chips::strip(&mut d.edit, record);
+                            }
+                            d.contexts.retain(|r| !gone.contains(r));
                         }
                     }))));
         }
@@ -2809,6 +2852,22 @@ fn skill_at_caret(d: &Draft) -> Option<&str> {
     }
     let caret = d.edit.focus;
     d.edit.pills().find(|(r, _)| r.start == caret || r.end == caret).and_then(|(_, id)| id.strip_prefix(chips::SKILL))
+}
+
+/// A prompt with a queued picture's chip in its text; the picture's path.
+fn image_chip_scene(s: &mut App) -> String {
+    on_replay_showcase(s);
+    let dir = std::env::temp_dir().join("s5-scene-image-chip");
+    let _ = std::fs::create_dir_all(&dir);
+    let shot = dir.join("checkout-total.png");
+    let gradient = image::RgbaImage::from_fn(640, 400, |x, y| image::Rgba([200, (x * 255 / 640) as u8, (y * 255 / 400) as u8, 255]));
+    let _ = image::DynamicImage::ImageRgba8(gradient).save(&shot);
+    let shot = shot.display().to_string();
+    set_text(s, "Why does the total overflow in");
+    add_files(s, [shot.clone()]);
+    draft_mut(s).edit.insert("on narrow screens?");
+    s.ui.chat.composer.thumbs.load_now(&shot);
+    shot
 }
 
 /// ComposerFilePreviewDialog over a queued file `name` holding `contents`.
@@ -3231,14 +3290,8 @@ fn send_button(s: &App, t: &T, sendable: bool, resume: bool, compacting: Option<
 fn attachment_chips(s: &App, t: &T, key: &str, paths: &[String]) -> El {
     let mut chips = row().flex_wrap().gap(6.0).px(12.0).pt(12.0);
     let remove = |i: usize| {
-        let key = key.to_owned();
-        move |s: &mut App| {
-            if let Some(d) = s.ui.chat.composer.drafts.get_mut(&key)
-                && i < d.attachments.len()
-            {
-                d.attachments.remove(i);
-            }
-        }
+        let (key, path) = (key.to_owned(), paths[i].clone());
+        move |s: &mut App| remove_attachment(s, &key, &path)
     };
     // Images first, as tiles (ComposerAttachmentMediaRow), then the file chips.
     let mut tiles = Vec::new();
@@ -3424,6 +3477,36 @@ pub fn set_focus(s: &mut App, focused: bool) {
     }
 }
 
+/// removeComposerImage: an image the prompt shows as a chip asks first, then goes with every
+/// chip; deleting a chip from the text leaves its image attached.
+fn remove_attachment(s: &mut App, key: &str, path: &str) {
+    let Some(d) = s.ui.chat.composer.drafts.get_mut(key) else { return };
+    let referenced = chips::image_for(&d.contexts, path).is_some_and(|r| chips::shows(&d.edit, r));
+    if !referenced {
+        d.attachments.retain(|a| a != path);
+        drop_image(d, path);
+        return;
+    }
+    let message = format!(
+        "Remove {} from the message?\nIt is referenced in your text; removing it also removes every reference.",
+        attachments::file_name(path)
+    );
+    let (key, path) = (key.to_owned(), path.to_owned());
+    crate::shell::confirm::request(s, message, true, move |s: &mut App| {
+        if let Some(d) = s.ui.chat.composer.drafts.get_mut(&key) {
+            d.attachments.retain(|a| *a != path);
+            drop_image(d, &path);
+        }
+    });
+}
+
+/// An image leaving the draft takes its chips and record with it.
+fn drop_image(d: &mut Draft, path: &str) {
+    let Some(record) = chips::image_for(&d.contexts, path).cloned() else { return };
+    chips::strip(&mut d.edit, &record);
+    d.contexts.retain(|r| *r != record);
+}
+
 /// Adds a file to the open route's draft, as a picked element's crop rides beside its chip.
 pub fn attach_path(s: &mut App, path: String) {
     draft_mut(s).attachments.push(path);
@@ -3544,10 +3627,10 @@ pub fn draft_attachment_count(s: &App, key: &str) -> usize {
 }
 
 /// A rewound prompt, its chips and images back into draft `key`; the caret follows only on `focus`.
-pub fn restore_rewound(s: &mut App, key: &str, text: &str, records: &[Value], files: Vec<String>, focus: bool) {
+pub fn restore_rewound(s: &mut App, key: &str, text: &str, records: &[Value], sent: &[Value], files: Vec<String>, focus: bool) {
     let d = s.ui.chat.composer.drafts.entry(key.to_owned()).or_default();
     if !text.trim().is_empty() {
-        append_chips_to(d, text.trim(), records, "\n\n");
+        append_chips_to(d, text.trim(), &chips::rebind_images(records, sent, &files), "\n\n");
     }
     d.attachments.extend(files);
     d.edit.focused = focus;
@@ -4121,6 +4204,16 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         s.ui.chat.composer.thumbs.load_now(&shot);
         s.ui.chat.snapshot.open = Some(("composer-snapshot-contents-0".into(), source));
     }),
+    // Attaching a picture to typed text puts its chip at the caret.
+    ("composer-image-chip", |s| {
+        image_chip_scene(s);
+    }),
+    // Removing a picture the text names asks first.
+    ("composer-image-chip-remove", |s| {
+        let shot = image_chip_scene(s);
+        let key = active_key(s);
+        remove_attachment(s, &key, &shot);
+    }),
     ("composer-list-continuation", |s| {
         on_replay_showcase(s);
         set_text(s, "Plan:\n1. Reproduce the drop\n2. Add a retry");
@@ -4577,6 +4670,59 @@ mod tests {
         let d = draft(&s).unwrap();
         assert_eq!(d.contexts, vec![element]);
         assert_eq!(outgoing(d).0, format!("Fix {} as in shot.png", link(&d.contexts[0])));
+    }
+
+    #[test]
+    fn images_chip_into_a_prompt_with_text_bind_at_send_and_ask_before_taking_their_chips() {
+        let mut s = App::new();
+        on_replay_showcase(&mut s);
+        let dir = std::env::temp_dir().join(format!("s5-image-chips-{}", s5_net::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = |name: &str| {
+            let path = dir.join(name);
+            image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 4)).save(&path).unwrap();
+            path.display().to_string()
+        };
+        let (first, second) = (png("first.png"), png("second.png"));
+        add_files(&mut s, [first.clone()]);
+        let d = draft(&s).unwrap();
+        assert_eq!((d.edit.pills().count(), d.contexts.len()), (0, 0), "FAILED: into an empty prompt only the tile goes");
+
+        set_text(&mut s, "Compare");
+        add_files(&mut s, [second.clone()]);
+        let d = draft(&s).unwrap();
+        let chip = chips::image_for(&d.contexts, &second).cloned().expect("FAILED: a prompt with text takes the chip");
+        let (text, records) = outgoing(d);
+        assert_eq!(text, format!("Compare ![second.png](t3-context://v1/image/{}) ", data::s(&chip, "contextId")));
+        assert_eq!(records.len(), 2, "FAILED: every image sends a record, chip or not");
+        assert_eq!((data::s(&records[0], chips::LOCAL_PATH), &records[1]), (first.as_str(), &chip));
+
+        // Only the second image was stored: the first's record goes, the second's binds.
+        let mut payload = json!({"type": "message.dispatch", "context": {"version": 1, "records": records}});
+        let stored = json!([{"type": "image", "id": "att-2", "name": "second.png", "mimeType": "image/png", "sizeBytes": 70}]);
+        bind(&mut payload, std::slice::from_ref(&second), &stored);
+        let bound = json!([{
+            "version": 1, "kind": "image", "contextId": data::s(&chip, "contextId"), "label": "second.png",
+            "attachmentId": "att-2", "name": "second.png", "mimeType": "image/png", "sizeBytes": 70,
+        }]);
+        assert_eq!(payload["context"]["records"], bound);
+
+        let key = active_key(&s);
+        remove_attachment(&mut s, &key, &first);
+        assert_eq!(crate::shell::confirm::current(&s), None, "FAILED: an image the text does not name goes at once");
+        assert_eq!(draft(&s).unwrap().attachments, vec![second.clone()]);
+        chips::insert_images(&mut draft_mut(&mut s).edit, std::slice::from_ref(&chip));
+        remove_attachment(&mut s, &key, &second);
+        let ask = "Remove second.png from the message?\nIt is referenced in your text; removing it also removes every reference.";
+        assert_eq!(crate::shell::confirm::current(&s), Some(ask));
+        crate::shell::confirm::respond(&mut s, false);
+        assert_eq!(draft(&s).unwrap().attachments.len(), 1, "FAILED: a cancel keeps the image and its chips");
+        remove_attachment(&mut s, &key, &second);
+        crate::shell::confirm::respond(&mut s, true);
+        let d = draft(&s).unwrap();
+        assert!(d.attachments.is_empty() && d.contexts.is_empty());
+        assert_eq!((d.edit.pills().count(), d.edit.text.trim()), (0, "Compare"), "FAILED: every chip goes with it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

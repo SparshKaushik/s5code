@@ -54,7 +54,7 @@ pub fn open_draft(s: &mut App, project: String, prompt: &str) {
     let route = Route::Home { project_id: Some(project) };
     let key = crate::chat::composer::draft_key(s, &route);
     s.ui.chat.composer.drafts.entry(key.clone()).or_default().edit.clear();
-    crate::chat::composer::restore_rewound(s, &key, prompt, &[], Vec::new(), true);
+    crate::chat::composer::restore_rewound(s, &key, prompt, &[], &[], Vec::new(), true);
     // The prompt ends in a space so the description goes after it.
     if prompt.ends_with(' ')
         && let Some(d) = s.ui.chat.composer.drafts.get_mut(&key)
