@@ -1,4 +1,5 @@
 //! Full (non-compact, non-windowed) thread projection event reducer.
+use crate::Change;
 use serde_json::{Value, json};
 
 pub(crate) fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -46,7 +47,8 @@ fn renumber(rows: &mut [Value]) {
         row["position"] = json!(i);
     }
 }
-fn recheck(p: &mut Value) {
+/// Drops the local rows the runs and attempts now hide; returns where rows went.
+fn recheck(p: &mut Value) -> Change {
     let statuses: std::collections::HashMap<_, _> = rows(p, "runs")
         .iter()
         .filter_map(|r| Some((r["id"].as_str()?, r["status"].as_str()?)))
@@ -61,9 +63,7 @@ fn recheck(p: &mut Value) {
         .filter(|i| i["type"] == "run_interrupt_request")
         .filter_map(|i| i["runId"].as_str())
         .collect();
-    let mut kept: Vec<_> = rows(p, "visibleTurnItems")
-        .iter()
-        .filter(|r| {
+    let keep = |r: &&Value| {
             if r["visibility"] != "local" {
                 return true;
             }
@@ -77,11 +77,13 @@ fn recheck(p: &mut Value) {
                 && !(i["type"] == "run_interrupt_result"
                     && roots.contains(&(run, i["nodeId"].as_str().unwrap_or("")))
                     && !requests.contains(run))
-        })
-        .cloned()
-        .collect();
+    };
+    let old = rows(p, "visibleTurnItems");
+    let first = old.iter().position(|r| !keep(&r));
+    let mut kept: Vec<_> = old.iter().filter(keep).cloned().collect();
     renumber(&mut kept);
     p["visibleTurnItems"] = json!(kept);
+    first.map_or(Change::None, Change::From)
 }
 fn restore_fields(item: &mut Value, previous: &Value, fields: &[&str]) {
     for field in fields {
@@ -104,9 +106,10 @@ fn restore_item(p: &Value, item: &mut Value) {
     }
 }
 
-pub(crate) fn apply(p: &mut Value, e: &Value) {
+/// Folds event `e` into projection `p`; returns how `visibleTurnItems` and `turnItems` changed.
+pub(crate) fn apply(p: &mut Value, e: &Value) -> (Change, Change) {
     if p.is_null() || e["threadId"] != p["thread"]["id"] {
-        return;
+        return Default::default();
     }
     let t = e["type"].as_str().unwrap_or("");
     let mut item = e["payload"].clone();
@@ -183,16 +186,16 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
         }
         "turn-item.updated" => {
             restore_item(p, &mut item);
-            let previous = rows(p, "turnItems").iter().rfind(|v| v["id"] == item["id"]);
+            let held = rows(p, "turnItems").iter().rposition(|v| v["id"] == item["id"]);
+            let turn_items = Change::At(held.unwrap_or(rows(p, "turnItems").len()));
+            let previous = held.map(|i| &rows(p, "turnItems")[i]);
             let recheck_all = item["type"] == "run_interrupt_request"
                 || previous.is_some_and(|v| v["type"] == "run_interrupt_request");
             if let Some(work) = previous.and_then(|v| v.get("deferredWork")) {
                 item["deferredWork"] = work.clone();
             }
             upsert(list(p, "turnItems"), item.clone());
-            if recheck_all {
-                recheck(p);
-            }
+            let shown = if recheck_all { recheck(p) } else { Change::None };
             let show = visible(p, &item);
             let rows = list(p, "visibleTurnItems");
             let old = rows.iter().rposition(|r| r["sourceItemId"] == item["id"]);
@@ -200,8 +203,9 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                 if let Some(i) = old {
                     rows.remove(i);
                     renumber(rows);
+                    return (shown.and(Change::From(i)), turn_items);
                 }
-                return;
+                return (shown, turn_items);
             }
             let mut row = json!({"position":0,"visibility":"local","sourceThreadId":item["threadId"],"sourceItemId":item["id"],"item":item});
             if let Some(i) = old {
@@ -211,7 +215,7 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                 {
                     row["position"] = rows[i]["position"].clone();
                     rows[i] = row;
-                    return;
+                    return (shown.and(Change::At(i)), turn_items);
                 }
                 rows.remove(i);
             }
@@ -227,6 +231,7 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                 .unwrap_or(rows.len());
             rows.insert(index, row);
             renumber(rows);
+            return (shown.and(Change::From(old.map_or(index, |i| i.min(index)))), turn_items);
         }
         _ => {
             let key = match t {
@@ -244,7 +249,7 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
                 "checkpoint.captured" => "checkpoints",
                 "context-handoff.updated" => "contextHandoffs",
                 "context-transfer.created" | "context-transfer.updated" => "contextTransfers",
-                _ => return,
+                _ => return Default::default(),
             };
             if let Some(old) = rows(p, key).iter().find(|v| v["id"] == item["id"]) {
                 if key == "providerTurns" && item["tokenUsage"].is_null() {
@@ -258,10 +263,11 @@ pub(crate) fn apply(p: &mut Value, e: &Value) {
             }
             upsert(list(p, key), item);
             if key == "runs" || key == "attempts" {
-                recheck(p);
+                return (recheck(p), Change::None);
             }
         }
     }
+    Default::default()
 }
 
 fn pull_request_key(link: &Value) -> (String, String, u64) {
@@ -317,32 +323,39 @@ fn page_rows(p: &Value, older: &[Value], keep: impl Fn(&Value) -> bool) -> (Vec<
     (page, page_keys, added)
 }
 
-/// `mergeOlderHistoryIntoProjection` for a history page: its rows lead the window.
-pub(crate) fn merge_older(p: &mut Value, older: &[Value]) {
+/// `mergeOlderHistoryIntoProjection` for a history page: its rows lead the window. Returns how
+/// `visibleTurnItems` and `turnItems` changed.
+pub(crate) fn merge_older(p: &mut Value, older: &[Value]) -> (Change, Change) {
     if p.is_null() || older.is_empty() {
-        return;
+        return Default::default();
     }
     let (page, page_keys, added) = page_rows(p, older, |_| true);
     if page.is_empty() {
-        return;
+        return Default::default();
     }
-    let rest = rows(p, "visibleTurnItems").iter().filter(|r| !page_keys.contains(&projected_key(r))).cloned();
+    let held = rows(p, "visibleTurnItems");
+    let rest: Vec<Value> = held.iter().filter(|r| !page_keys.contains(&projected_key(r))).cloned().collect();
+    // Rows the page holds again move up to it; otherwise the window only moved down.
+    let shown = if rest.len() == held.len() { Change::Prepend(page.len()) } else { Change::From(0) };
     let mut visible_rows: Vec<Value> = page.into_iter().chain(rest).collect();
     renumber(&mut visible_rows);
     p["visibleTurnItems"] = json!(visible_rows);
-    list(p, "turnItems").extend(added);
+    let items = list(p, "turnItems");
+    let turn_items = if added.is_empty() { Change::None } else { Change::From(items.len()) };
+    items.extend(added);
+    (shown, turn_items)
 }
 
 /// `mergeOlderHistoryIntoProjection`'s `work` branch: a page of the work deferred behind
 /// `anchor_id` joins the anchor's run of rows in ordinal order, and the anchor keeps
 /// `next_cursor` or, with none, drops its `deferredWork` placeholder.
-pub(crate) fn merge_work(p: &mut Value, anchor_id: &str, older: &[Value], next_cursor: Option<&str>) {
+pub(crate) fn merge_work(p: &mut Value, anchor_id: &str, older: &[Value], next_cursor: Option<&str>) -> (Change, Change) {
     let shown = rows(p, "visibleTurnItems");
-    let Some(start) = shown.iter().position(|r| r["sourceItemId"] == anchor_id) else { return };
+    let Some(start) = shown.iter().position(|r| r["sourceItemId"] == anchor_id) else { return Default::default() };
     let anchor = shown[start].clone();
     let deferred = &anchor["item"]["deferredWork"];
     if !deferred.is_object() {
-        return;
+        return Default::default();
     }
     let first = anchor["item"]["ordinal"].as_i64().unwrap_or(0);
     let last = deferred["lastOrdinal"].as_i64().unwrap_or(i64::MAX);
@@ -379,10 +392,14 @@ pub(crate) fn merge_work(p: &mut Value, anchor_id: &str, older: &[Value], next_c
     renumber(&mut next);
     p["visibleTurnItems"] = json!(next);
     let items = list(p, "turnItems");
+    let mut turn_items = if added.is_empty() { Change::None } else { Change::From(items.len()) };
     if anchor["visibility"] == "local" {
+        let at = items.iter().rposition(|v| v["id"] == updated["item"]["id"]).unwrap_or(items.len());
+        turn_items = turn_items.and(Change::At(at));
         upsert(items, updated["item"].clone());
     }
     items.extend(added);
+    (Change::From(start), turn_items)
 }
 
 /// The rows `old` shows ahead of `new`'s window, for a fresh snapshot to keep: those before the

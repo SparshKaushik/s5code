@@ -32,6 +32,77 @@ pub struct ThreadView {
     /// A bounded snapshot's opaque cursor for the page before its window.
     pub history_cursor: Option<String>,
     pub has_more_history: bool,
+    /// What the latest revisions changed in the item lists, oldest first (`edits_since`).
+    pub edits: Vec<Edit>,
+}
+
+/// How a revision changed one of the projection's item lists (`visibleTurnItems`,
+/// `turnItems`), so a view can derive again only what moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Change {
+    #[default]
+    None,
+    /// The row at this index was replaced in place, or added at the end there.
+    At(usize),
+    /// Rows from this index on may differ, or have moved.
+    From(usize),
+    /// This many rows were added before the first; the others are unchanged, only moved down.
+    Prepend(usize),
+}
+
+impl Change {
+    /// This change, then `next`, as one.
+    pub fn and(self, next: Change) -> Change {
+        let first = |c: Change| match c {
+            Change::None => usize::MAX,
+            Change::At(i) | Change::From(i) => i,
+            Change::Prepend(_) => 0,
+        };
+        match (self, next) {
+            (Change::None, c) | (c, Change::None) => c,
+            (Change::At(a), Change::At(b)) if a == b => Change::At(a),
+            (a, b) => Change::From(first(a).min(first(b))),
+        }
+    }
+}
+
+/// One revision's changes to the projection's item lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub revision: u64,
+    pub visible: Change,
+    pub turn_items: Change,
+}
+
+/// How many revisions' edits a view keeps: a view that missed more derives afresh.
+const EDITS: usize = 64;
+
+impl ThreadView {
+    /// Moves to the next revision, recording what it changed.
+    fn bump(&mut self, (visible, turn_items): (Change, Change)) {
+        self.revision += 1;
+        self.edits.push(Edit { revision: self.revision, visible, turn_items });
+        if self.edits.len() > EDITS {
+            self.edits.remove(0);
+        }
+    }
+
+    /// The edits since `revision`, oldest first, while the log still reaches back to it.
+    pub fn edits_since(&self, revision: u64) -> Option<&[Edit]> {
+        if revision == self.revision {
+            return Some(&[]);
+        }
+        let at = self.edits.iter().position(|e| e.revision == revision + 1)?;
+        let edits = &self.edits[at..];
+        let whole = edits.iter().zip(revision + 1..).all(|(e, r)| e.revision == r) && edits.last().is_some_and(|e| e.revision == self.revision);
+        whole.then_some(edits)
+    }
+
+    /// Folds an `OrchestrationV2` thread event into the projection.
+    pub fn apply(&mut self, event: &Value) {
+        let changed = projection::apply(&mut self.projection, event);
+        self.bump(changed);
+    }
 }
 
 /// A thread read through a peer link, kept apart from the owner's direct projection.
@@ -840,15 +911,15 @@ impl ThreadView {
                     projection::merge_older(&mut fresh, &kept);
                 }
                 self.projection = fresh;
-                self.revision += 1;
+                self.edits.clear();
+                self.bump((Change::From(0), Change::From(0)));
             }
             "synchronized" => self.synchronized = true,
             "event" => {
                 let seq = item["sequence"].as_u64().unwrap_or(0);
                 if seq > self.sequence {
-                    projection::apply(&mut self.projection, &item["event"]);
+                    self.apply(&item["event"]);
                     self.sequence = seq;
-                    self.revision += 1;
                 }
             }
             _ => {}
@@ -888,7 +959,7 @@ impl LinkedThreadView {
         {
             return Some(false);
         }
-        projection::merge_older(&mut thread.projection, projection::rows(page, "items"));
+        let changed = projection::merge_older(&mut thread.projection, projection::rows(page, "items"));
         for agent in projection::rows(page, "subagents") {
             if !projection::rows(&thread.projection, "subagents").iter().any(|v| v["id"] == agent["id"]) {
                 if let Some(agents) = thread.projection["subagents"].as_array_mut() {
@@ -898,7 +969,7 @@ impl LinkedThreadView {
         }
         thread.history_cursor = next.map(str::to_owned);
         thread.has_more_history = next.is_some();
-        thread.revision += 1;
+        thread.bump(changed);
         Some(true)
     }
 }
@@ -936,8 +1007,8 @@ impl State {
         if view.history_cursor.as_deref() != Some(cursor) {
             return;
         }
-        projection::merge_older(&mut view.projection, projection::rows(page, "items"));
-        view.revision += 1;
+        let changed = projection::merge_older(&mut view.projection, projection::rows(page, "items"));
+        view.bump(changed);
         view.history_cursor = page["nextCursor"].as_str().map(str::to_owned);
         view.has_more_history = page["hasMoreHistory"] == true;
     }
@@ -961,8 +1032,8 @@ impl State {
             return Err("Work history did not advance.".into());
         }
         let Some(view) = self.thread_views.get_mut(thread_id) else { return Ok(false) };
-        projection::merge_work(&mut view.projection, anchor, projection::rows(page, "items"), next);
-        view.revision += 1;
+        let changed = projection::merge_work(&mut view.projection, anchor, projection::rows(page, "items"), next);
+        view.bump(changed);
         Ok(next.is_some())
     }
     fn fold(&mut self, route: Route, item: Value) {

@@ -316,12 +316,13 @@ fn escapes_fold(kind: &str) -> bool {
 /// the turn still running have none, nor does a checkpoint the provider's conversation can't
 /// return to; with older history unloaded (`paged`), the first loaded run is not the start.
 pub fn revert_targets(p: &Value, paged: bool) -> HashMap<String, (String, String)> {
-    let ready: Vec<&Value> = array(p, "checkpoints").iter().filter(|c| s(c, "status") == "ready").collect();
-    let rewindable = rewindable(p);
-    let start = ready.iter().rfind(|c| c["ordinalWithinScope"] == 0 && c["appRunOrdinal"].is_null()).filter(|_| !paged && rewindable.contains(&0));
-    let after = |run: &str| ready.iter().rfind(|c| s(c, "runId") == run).filter(|c| c["appRunOrdinal"].as_i64().is_some_and(|n| rewindable.contains(&n)));
-    let runs: HashMap<_, _> = array(p, "runs").iter().map(|r| (s(r, "id"), r)).collect();
-    let entries: Vec<(&Value, bool)> = if p["visibleTurnItems"].is_array() {
+    let (runs, prompts) = revert_prompts(revert_entries(p));
+    Rewind::new(p, paged).targets(&runs, &prompts, None)
+}
+
+/// The items `revert_targets` walks, in timeline order, each with whether it is inherited.
+pub(super) fn revert_entries(p: &Value) -> Vec<(&Value, bool)> {
+    if p["visibleTurnItems"].is_array() {
         let mut visible: Vec<_> = array(p, "visibleTurnItems").iter().collect();
         visible.sort_by_key(|v| v["position"].as_i64().unwrap_or(0));
         visible.into_iter().map(|v| (&v["item"], s(v, "visibility") == "inherited")).collect()
@@ -329,31 +330,90 @@ pub fn revert_targets(p: &Value, paged: bool) -> HashMap<String, (String, String
         let mut items: Vec<_> = array(p, "turnItems").iter().collect();
         items.sort_by_key(|v| v["ordinal"].as_i64().unwrap_or(0));
         items.into_iter().map(|i| (i, false)).collect()
-    };
-    let mut target: HashMap<&str, Option<&&Value>> = HashMap::new();
-    let mut previous: Option<&str> = None;
-    let mut out = HashMap::new();
+    }
+}
+
+/// What revert targets read beside the prompts: the thread's start checkpoint, the ready
+/// checkpoint after each run, and which runs still go.
+pub struct Rewind<'p> {
+    start: Option<(&'p str, &'p str)>,
+    after: HashMap<&'p str, (&'p str, &'p str)>,
+    runs: HashMap<&'p str, &'p Value>,
+}
+
+impl<'p> Rewind<'p> {
+    pub fn new(p: &'p Value, paged: bool) -> Self {
+        let ready: Vec<&Value> = array(p, "checkpoints").iter().filter(|c| s(c, "status") == "ready").collect();
+        let rewindable = rewindable(p);
+        let place = |c: &&'p Value| (s(c, "scopeId"), s(c, "id"));
+        let start = ready
+            .iter()
+            .rfind(|c| c["ordinalWithinScope"] == 0 && c["appRunOrdinal"].is_null())
+            .filter(|_| !paged && rewindable.contains(&0))
+            .map(place);
+        let mut last: HashMap<&str, &Value> = HashMap::new();
+        for c in &ready {
+            last.insert(s(c, "runId"), c);
+        }
+        let after = last
+            .into_iter()
+            .filter(|(_, c)| c["appRunOrdinal"].as_i64().is_some_and(|n| rewindable.contains(&n)))
+            .map(|(run, c)| (run, place(&c)))
+            .collect();
+        Rewind { start, after, runs: array(p, "runs").iter().map(|r| (s(r, "id"), r)).collect() }
+    }
+
+    /// Where the prompts of the run after `previous` rewind to (the start for the first run).
+    pub fn target(&self, previous: Option<&str>) -> Option<(&'p str, &'p str)> {
+        match previous {
+            None => self.start,
+            Some(run) => self.after.get(run).copied(),
+        }
+    }
+
+    /// The turn still runs: its prompts have nowhere to rewind to yet.
+    pub fn active(&self, run: &str) -> bool {
+        self.runs.get(run).is_some_and(|r| run_active(r))
+    }
+
+    /// The targets of `revert_prompts`' prompts, the first of `runs` following run `previous`.
+    pub fn targets(&self, runs: &[impl AsRef<str>], prompts: &[(impl AsRef<str>, usize)], previous: Option<&str>) -> HashMap<String, (String, String)> {
+        let mut out = HashMap::new();
+        for (id, at) in prompts {
+            let run = runs[*at].as_ref();
+            if self.active(run) {
+                continue;
+            }
+            let before = if *at == 0 { previous } else { Some(runs[at - 1].as_ref()) };
+            if let Some((scope, checkpoint)) = self.target(before) {
+                out.insert(id.as_ref().to_owned(), (scope.to_owned(), checkpoint.to_owned()));
+            }
+        }
+        out
+    }
+}
+
+/// What `revert_targets` reads of the items: the runs they name, in the order each first
+/// appears, and the prompts that can rewind, each with its run's place among those.
+pub(super) fn revert_prompts<'a>(entries: impl IntoIterator<Item = (&'a Value, bool)>) -> (Vec<&'a str>, Vec<(&'a str, usize)>) {
+    let mut runs: Vec<&str> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    let mut prompts = Vec::new();
     for (item, inherited) in entries {
         let kind = s(item, "type");
         let run = s(item, "runId");
         if inherited || run.is_empty() || !matches!(kind, "user_message" | "assistant_message" | "notification") {
             continue;
         }
-        if !target.contains_key(run) {
-            target.insert(run, match previous { None => start, Some(prev) => after(prev) });
-            previous = Some(run);
-        }
-        if kind != "user_message"
-            || !matches!(s(item, "inputIntent"), "turn_start" | "queued_turn" | "")
-            || runs.get(run).is_some_and(|r| run_active(r))
-        {
-            continue;
-        }
-        if let Some(Some(c)) = target.get(run) {
-            out.insert(s(item, "id").to_owned(), (s(c, "scopeId").to_owned(), s(c, "id").to_owned()));
+        let place = *at.entry(run).or_insert_with(|| {
+            runs.push(run);
+            runs.len() - 1
+        });
+        if kind == "user_message" && matches!(s(item, "inputIntent"), "turn_start" | "queued_turn" | "") {
+            prompts.push((s(item, "id"), place));
         }
     }
-    out
+    (runs, prompts)
 }
 
 /// `deriveAvailableRevertTurnCounts`: the turn counts the provider conversation can rewind to —
@@ -369,15 +429,28 @@ fn rewindable(p: &Value) -> HashSet<i64> {
     }
     out.insert(0);
     let turns = array(p, "providerTurns");
+    // Each attempt's latest turn (the last of equal ordinals, as `max_by_key` picks).
+    let mut latest: HashMap<&str, &Value> = HashMap::new();
+    let mut by_id: HashMap<&str, &Value> = HashMap::new();
+    for t in turns {
+        let ordinal = t["ordinal"].as_i64().unwrap_or(0);
+        if latest.get(s(t, "runAttemptId")).is_none_or(|prev| prev["ordinal"].as_i64().unwrap_or(0) <= ordinal) {
+            latest.insert(s(t, "runAttemptId"), t);
+        }
+        by_id.entry(s(t, "id")).or_insert(t);
+    }
+    let mut attempts: HashMap<&str, &Value> = HashMap::new();
+    for a in array(p, "attempts") {
+        attempts.entry(s(a, "id")).or_insert(a);
+    }
     for run in array(p, "runs") {
         let attempt = s(run, "activeAttemptId");
         if attempt.is_empty() {
             continue;
         }
-        let latest = turns.iter().filter(|t| s(t, "runAttemptId") == attempt).max_by_key(|t| t["ordinal"].as_i64().unwrap_or(0));
-        let turn = latest.or_else(|| {
-            let id = s(array(p, "attempts").iter().find(|a| s(a, "id") == attempt)?, "providerTurnId");
-            turns.iter().find(|t| !id.is_empty() && s(t, "id") == id)
+        let turn = latest.get(attempt).copied().or_else(|| {
+            let id = s(attempts.get(attempt)?, "providerTurnId");
+            by_id.get(id).copied().filter(|_| !id.is_empty())
         });
         if let (Some(_), Some(n)) = (turn.filter(|t| s(t, "providerThreadId") == active), run["ordinal"].as_i64()) {
             out.insert(n);
@@ -402,7 +475,11 @@ pub(super) fn ordered(p: &Value) -> Vec<&Value> {
 /// Superseded attempts' items, by id, with their attempt's id: a finished turn's open fold
 /// nests each attempt's work under its own "Superseded attempt" (deriveSupersededAttemptFolds).
 pub fn fold_attempts(p: &Value, visibility: Visibility) -> HashMap<String, String> {
-    let mut items = ordered(p);
+    fold_attempts_in(p, ordered(p), visibility)
+}
+
+/// `fold_attempts` over some of the turn items: attempts run inside one run.
+pub(super) fn fold_attempts_in<'a>(p: &'a Value, mut items: Vec<&'a Value>, visibility: Visibility) -> HashMap<String, String> {
     items.retain(|i| !hidden(i) && !hidden_by(visibility, i));
     superseded(p, &items).0.into_iter().map(|(item, attempt)| (item.to_owned(), attempt.to_owned())).collect()
 }
@@ -414,7 +491,7 @@ pub fn derive(p: &Value, visibility: Visibility) -> Vec<Row<'_>> {
 /// The rows, and the replies that show their meta (showAssistantMeta): each turn's last reply
 /// once the turn has settled. Other replies, such as a stopped turn's earlier ones, show none.
 pub fn derive_with_meta(p: &Value, visibility: Visibility) -> (Vec<Row<'_>>, HashSet<&str>) {
-    let mut items = ordered(p);
+    let items = ordered(p);
     if items.is_empty() && !p["visibleTurnItems"].is_array() && !array(p, "messages").is_empty() {
         let messages = array(p, "messages");
         let meta: HashSet<&str> = messages
@@ -426,14 +503,84 @@ pub fn derive_with_meta(p: &Value, visibility: Visibility) -> (Vec<Row<'_>>, Has
         let rows: Vec<Row> = messages.iter().map(|m| if s(m, "role") == "user" { Row::User(m) } else { Row::Assistant(m) }).collect();
         return (rows, meta);
     }
-    let pending: HashMap<_, _> = array(p, "runtimeRequests")
-        .iter()
-        .filter(|r| s(r, "status") == "pending")
-        .map(|r| (s(r, "id"), r))
-        .collect();
+    let pending = pending_requests(p);
+    let asked = asked(&items, &pending);
+    let mut part = derive_part(p, items, visibility, &|native| asked.contains(native));
+    let after = tail_rows(p, visibility, &Tail {
+        seen: &|id| part.seen.contains(id),
+        working: &|run| part.working.contains(run),
+        compacting: &|run| part.compacting.contains(run),
+        busy: &|run| part.busy.contains(run),
+    });
+    part.rows.extend(after);
+    (part.rows, part.meta)
+}
+
+/// Pending runtime requests by id.
+pub(super) fn pending_requests(p: &Value) -> HashMap<&str, &Value> {
+    array(p, "runtimeRequests").iter().filter(|r| s(r, "status") == "pending").map(|r| (s(r, "id"), r)).collect()
+}
+
+/// Some of the turn items' rows (`derive_with_meta` without the rows after the last item), and
+/// what those rows read of these items. Every map the derivation keeps is per turn, run or
+/// attempt, so items that share none of those with any outside them (`listing` spans, which
+/// start at a prompt) derive alone to the same rows they show among all the items.
+pub(super) struct Part<'a> {
+    pub rows: Vec<Row<'a>>,
+    pub meta: HashSet<&'a str>,
+    /// Pending requests shown on an item's row.
+    pub seen: HashSet<&'a str>,
+    /// Live runs with their Working row.
+    pub working: HashSet<&'a str>,
+    pub compacting: HashSet<&'a str>,
+    /// Live runs whose latest shown item still runs or streams.
+    pub busy: HashSet<&'a str>,
+}
+
+/// What the rows after the last item read of all the parts.
+pub(super) struct Tail<'f> {
+    pub seen: &'f dyn Fn(&str) -> bool,
+    pub working: &'f dyn Fn(&str) -> bool,
+    pub compacting: &'f dyn Fn(&str) -> bool,
+    pub busy: &'f dyn Fn(&str) -> bool,
+}
+
+/// The rows after the last item: requests no item shows, a Working row for each live run
+/// without one, and Thinking while nothing waits on the user.
+pub(super) fn tail_rows<'a>(p: &'a Value, visibility: Visibility, parts: &Tail) -> Vec<Row<'a>> {
+    let pending = pending_requests(p);
+    let mut rows = Vec::new();
+    for (id, request) in &pending {
+        if !(parts.seen)(*id) {
+            rows.push(Row::Request { request: *request, item: None });
+        }
+    }
+    for run in array(p, "runs") {
+        if run_active(run) && !(parts.working)(s(run, "id")) {
+            rows.push(working_row(run, (parts.compacting)(s(run, "id"))));
+        }
+    }
+    // Nothing thinks while a request waits on the user or the context compacts (ThinkingTimelineRow).
+    if pending.is_empty() {
+        for run in array(p, "runs").iter().filter(|r| run_active(r)) {
+            let id = s(run, "id");
+            // Zen hides the work and the reply in progress, so the run thinks until its answer lands.
+            if (parts.compacting)(id) || (visibility != Visibility::Zen && (parts.busy)(id)) {
+                continue;
+            }
+            rows.push(Row::Thinking { id: format!("thinking:{id}") });
+        }
+    }
+    rows
+}
+
+/// `items`' rows, in timeline order. `asked` names the native tools a pending approval stands
+/// for, among all the items.
+pub(super) fn derive_part<'a>(p: &'a Value, mut items: Vec<&'a Value>, visibility: Visibility, asked: &dyn Fn(&str) -> bool) -> Part<'a> {
+    let pending = pending_requests(p);
     let runs: HashMap<_, _> = array(p, "runs").iter().map(|r| (s(r, "id"), r)).collect();
     let active = |run_id: &str| runs.get(run_id).is_some_and(|r| run_active(r));
-    let shadowed = shadowed_by_approval(&items, &pending);
+    let shadowed = shadowed_by_approval(&items, asked);
     items.retain(|i| !hidden(i) && !shadowed.contains(s(i, "id")));
     // A stopped turn stays unfolded, as the web leaves interrupted runs open.
     let interrupted: HashSet<&str> = items
@@ -609,33 +756,15 @@ pub fn derive_with_meta(p: &Value, visibility: Visibility) -> (Vec<Row<'_>>, Has
             };
         }
     }
-    for (id, request) in &pending {
-        if !seen_requests.contains(*id) {
-            rows.push(Row::Request { request, item: None });
-        }
-    }
-    for run in array(p, "runs") {
-        if run_active(run) && !working.contains(s(run, "id")) {
-            rows.push(working_row(run, compacting.contains(s(run, "id"))));
-        }
-    }
     let settled = |reply: &Value| {
         let run = s(reply, "runId");
         !run.is_empty() && !active(run) && terminal.get(run) == Some(&s(reply, "id"))
     };
-    let mut rows = attach_meta(group_tools(rows), settled);
-    // Nothing thinks while a request waits on the user or the context compacts (ThinkingTimelineRow).
-    if pending.is_empty() {
-        for run in array(p, "runs").iter().filter(|r| run_active(r)) {
-            let id = s(run, "id");
-            // Zen hides the work and the reply in progress, so the run thinks until its answer lands.
-            if compacting.contains(id) || (!zen && latest.get(id).is_some_and(|i| item_active(i) || i["streaming"] == true)) {
-                continue;
-            }
-            rows.push(Row::Thinking { id: format!("thinking:{id}") });
-        }
-    }
-    (rows, meta)
+    // Rows after these (`tail_rows`) are neither tools nor replies, so grouping and meta placement
+    // end with them.
+    let rows = attach_meta(group_tools(rows), settled);
+    let busy = latest.into_iter().filter(|(_, i)| item_active(i) || i["streaming"] == true).map(|(run, _)| run).collect();
+    Part { rows, meta, seen: seen_requests, working, compacting, busy }
 }
 
 /// Runs of two or more groupable items of one turn, outside any fold, become one tool group;
@@ -741,25 +870,39 @@ pub(super) fn hidden(item: &Value) -> bool {
 /// A tool waiting on approval shows once, as its approval row: the unfinished tool item the
 /// pending request was raised for (the same native item) stays out, as the web's neutral
 /// in-progress entries do.
-fn shadowed_by_approval<'a>(items: &[&'a Value], pending: &HashMap<&str, &Value>) -> HashSet<&'a str> {
-    fn native(item: &Value) -> Option<&str> {
-        item["nativeItemRef"]["nativeId"].as_str().filter(|n| !n.is_empty())
+fn shadowed_by_approval<'a>(items: &[&'a Value], asked: &dyn Fn(&str) -> bool) -> HashSet<&'a str> {
+    let mut out = HashSet::new();
+    for &item in items {
+        if let Some(native) = open_tool(item)
+            && asked(native)
+        {
+            out.insert(s(item, "id"));
+        }
     }
+    out
+}
+
+/// The native item a turn item stands for.
+pub(super) fn native(item: &Value) -> Option<&str> {
+    item["nativeItemRef"]["nativeId"].as_str().filter(|n| !n.is_empty())
+}
+
+/// An unfinished tool's native id: what a pending approval for that native item hides.
+pub(super) fn open_tool(item: &Value) -> Option<&str> {
+    let tool = !matches!(s(item, "type"), "approval_request" | "user_input_request");
+    let open = matches!(s(item, "status"), "pending" | "running" | "waiting");
+    native(item).filter(|_| tool && open)
+}
+
+/// The native items pending approvals stand for.
+pub(super) fn asked<'a>(items: &[&'a Value], pending: &HashMap<&str, &Value>) -> HashSet<&'a str> {
     let mut asked = HashSet::new();
     for &item in items {
         if s(item, "type") == "approval_request" && pending.contains_key(s(item, "requestId")) {
             asked.extend(native(item));
         }
     }
-    let mut out = HashSet::new();
-    for &item in items {
-        let tool = !matches!(s(item, "type"), "approval_request" | "user_input_request");
-        let open = matches!(s(item, "status"), "pending" | "running" | "waiting");
-        if tool && open && native(item).is_some_and(|n| asked.contains(n)) {
-            out.insert(s(item, "id"));
-        }
-    }
-    out
+    asked
 }
 
 /// toolActivity.ts `toolNameToken`: namespaced names (`mcp__x`, `a.b`, `a/b`) classify as nothing.

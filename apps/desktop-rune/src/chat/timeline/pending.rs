@@ -154,6 +154,12 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     changed
 }
 
+/// `thread`'s list opens where it was left, not at its end.
+pub(super) fn resumes_mid_scroll(app: &App, thread: &str) -> bool {
+    let positions = app.ui.chat.timeline.pending.positions.borrow();
+    positions.saved.iter().any(|(t, _)| t == thread) || positions.restore.as_ref().is_some_and(|(t, _)| t == thread)
+}
+
 /// Each thread's scroll offset, kept when its list goes and given back when it returns.
 #[derive(Default)]
 pub struct Positions {

@@ -111,23 +111,28 @@ pub(super) fn row_keys(rows: &[Row]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     rows.iter()
         .map(|row| {
-            let id = match row {
-                Row::User(item) | Row::Assistant(item) | Row::Item(item) => s(item, "id"),
-                Row::Working { id, .. }
-                | Row::Work { id, .. }
-                | Row::Tools { id, .. }
-                | Row::Thinking { id, .. }
-                | Row::Attempt { id, .. }
-                | Row::Subagents { id, .. }
-                | Row::Meta { id, .. } => id.as_str(),
-                Row::Request { request, .. } => s(request, "id"),
-            };
-            let key = format!("timeline-row-{id}");
+            let key = row_key_base(row);
             let n = seen.entry(key.clone()).or_default();
             *n += 1;
             if *n == 1 { key } else { format!("{key}-{n}") }
         })
         .collect()
+}
+
+/// A row's key before `row_keys` numbers repeats.
+pub(super) fn row_key_base(row: &Row) -> String {
+    let id = match row {
+        Row::User(item) | Row::Assistant(item) | Row::Item(item) => s(item, "id"),
+        Row::Working { id, .. }
+        | Row::Work { id, .. }
+        | Row::Tools { id, .. }
+        | Row::Thinking { id, .. }
+        | Row::Attempt { id, .. }
+        | Row::Subagents { id, .. }
+        | Row::Meta { id, .. } => id.as_str(),
+        Row::Request { request, .. } => s(request, "id"),
+    };
+    format!("timeline-row-{id}")
 }
 
 fn toggle(app: &mut App, id: &str) {
@@ -882,7 +887,7 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = attachments::poll(app, tx) | question::poll(app) | actions::poll(app) | plan::poll(app) | secret::poll(app) | feedback::poll(app) | mcp_sign_in::poll(app)
         | link::poll(app) | banners::poll(app) | child_approvals::poll(app) | subagent::poll(app) | worktree_setup::poll(app) | background_setup::poll(app)
         | inspector::poll(app) | md_links::poll(app) | history::poll(app, tx) | citation::poll(app, tx) | crate::chat::server_update::poll(app)
-        | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app);
+        | pending::poll(app, tx) | crate::chat::guest::poll(app) | katex::poll(app) | announcer::poll(app) | listing::poll(app, tx);
     let mut pending = std::mem::take(&mut app.ui.chat.timeline.responding);
     pending.retain(|id, (env, rpc, fallback)| {
         let reply = app.src.net().and_then(|net| net.take_reply(*rpc))
@@ -1180,7 +1185,7 @@ impl Frame {
     fn key(&self, i: usize) -> &str {
         match self.slot(i) {
             Some(Slot::Extra(x)) => x.key(),
-            Some(Slot::Core(c)) => &self.listing.keys[c],
+            Some(Slot::Core(c)) => self.listing.key(c),
             Some(Slot::Sent(n)) => &self.sent[n].key,
             None => "",
         }
@@ -1226,6 +1231,8 @@ struct Around<'a> {
     change: Option<&'a Value>,
     /// Its first find match index.
     mark: Option<usize>,
+    /// Its place in the listing; sent messages have none.
+    at: Option<usize>,
 }
 
 /// The workflow opening draws this prompt.
@@ -1247,7 +1254,7 @@ fn row_version(app: &App, f: &Frame, row: &Row, around: &Around, stamp: &dyn Fn(
         Row::User(item) if !opens(f, item) => {
             let text = s(item, "text");
             (stamp(item), around.steer, attachments::memo_stamp(app, item)?, markdown::signals(app, text)).hash(&mut h);
-            f.listing.targets.get(s(item, "id")).hash(&mut h);
+            f.listing.target(s(item, "id")).hash(&mut h);
             if !item["modelSwitch"].is_null() {
                 lifecycle::model_switch_label(&item["modelSwitch"], crate::chat::composer::providers(app)).hash(&mut h);
             }
@@ -1279,15 +1286,15 @@ fn build_slot(app: &App, f: &Frame, i: usize) -> El {
         Some(Slot::Extra(x)) => extra_view(app, f, x),
         Some(Slot::Core(c)) => {
             let core = &f.listing;
-            let row = core.rows[c].map(&|r: &listing::Ref| r.get(app, p));
-            let change = core.changes[c].as_ref().map(|r| r.get(app, p));
-            let around = Around { key: &core.keys[c], steer: core.steer[c], meta: core.meta[c], change, mark: mark(c) };
+            let row = core.row(app, p, c);
+            let change = core.change(app, p, c);
+            let around = Around { key: core.key(c), steer: core.steer(c), meta: core.meta(c), change, mark: mark(c), at: Some(c) };
             transcript_row(app, f, p, row, &around, &|item: &Value| core.stamp(c, item))
         }
         Some(Slot::Sent(n)) => {
             let sent = &f.sent[n];
             let item = pending::sent(app, &sent.id).unwrap_or(&listing::NULL);
-            let around = Around { key: &sent.key, steer: sent.steer, meta: false, change: None, mark: mark(f.listing.len() + n) };
+            let around = Around { key: &sent.key, steer: sent.steer, meta: false, change: None, mark: mark(f.listing.len() + n), at: None };
             transcript_row(app, f, p, Row::User(item), &around, &listing::value_stamp)
         }
     }
@@ -1450,7 +1457,7 @@ fn build_row(app: &App, f: &Frame, p: &Value, r: Row, around: &Around) -> El {
                                 .gap(8.0)
                                 .center_y()
                                 .children(opener)
-                                .child(actions::user(app, thread_id, item, &f.listing.targets, t))
+                                .child(actions::user(app, thread_id, item, f.listing.target(s(item, "id")), t))
                                 .group_opacity(0.0, 1.0),
                         )
                     }))
@@ -1525,7 +1532,7 @@ fn build_row(app: &App, f: &Frame, p: &Value, r: Row, around: &Around) -> El {
                 body = body.child(history::work_skeleton(t));
             }
             if expanded {
-                let attempts = f.listing.nested(p);
+                let attempts = around.at.map(|c| f.listing.nested(p, c)).unwrap_or_default();
                 for part in work::nest(&items, &attempts) {
                     let plain = match part {
                         work::Part::Attempt(fold, members) => {
@@ -1603,7 +1610,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
         })
         .collect();
     let anchor_row = pending::anchor(app, thread_id).filter(|_| routed).and_then(|id| {
-        plan.user_row(id).map(|at| plan.keys[at].clone()).or_else(|| sent.iter().find(|m| m.id == id).map(|m| m.key.clone()))
+        plan.user_row(id).map(|at| plan.key(at).to_owned()).or_else(|| sent.iter().find(|m| m.id == id).map(|m| m.key.clone()))
     });
     let shown = |extra: Extra, body: Option<El>| body.is_some().then_some(extra);
     let lead: Vec<Extra> = [shown(Extra::History, history::view(app, thread_id, t)), shown(Extra::Parent, parent_divider(app, thread_id, t))].into_iter().flatten().collect();
@@ -1631,7 +1638,7 @@ pub fn view(app: &App, cx: &mut Cx<App>, t: &T, thread_id: &str, lane: &crate::c
         }
     }
     let p = &view.projection;
-    let transcript = plan.rows.iter().map(|r| r.map(&|r: &listing::Ref| r.get(app, p)));
+    let transcript = plan.rows(app, p);
     let marks = find::starts(app, transcript.chain(sent.iter().map(|m| Row::User(pending::sent(app, &m.id).unwrap_or(&listing::NULL)))));
     let frame = Rc::new(Frame {
         thread: thread_id.to_owned(),
