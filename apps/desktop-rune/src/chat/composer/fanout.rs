@@ -194,7 +194,7 @@ pub(super) fn send(s: &mut App, alternate: bool, background: bool, layout_checke
     let mut messages = messages.into_iter();
     if staged.is_empty() {
         for (payload, launch, outgoing, _) in messages {
-            deliver(net, composer, payload, launch, json!([]), outgoing);
+            deliver(net, composer, payload, launch, json!([]), &[], outgoing);
         }
     } else if let Some((payload, launch, outgoing, message_id)) = messages.next() {
         let thread_id = launch.clone().unwrap_or_default();

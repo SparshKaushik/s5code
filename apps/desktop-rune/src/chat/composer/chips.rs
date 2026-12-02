@@ -218,6 +218,138 @@ pub fn outgoing(edit: &TextEdit, contexts: &[Value]) -> (String, Vec<Value>) {
     (out, used)
 }
 
+/// The draft-only field tying an image chip's record to its queued file; binding at send swaps
+/// it for the stored attachment's id.
+pub const LOCAL_PATH: &str = "localPath";
+
+/// imageContextReference: the record behind a queued image's inline chip.
+pub fn image(path: &str) -> Value {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    json!({
+        "version": 1, "kind": "image", "contextId": context_id("image", &s5_net::uuid()),
+        "label": sanitize_label(name, "image"), "name": name, LOCAL_PATH: path,
+    })
+}
+
+fn local_path(record: &Value) -> Option<&str> {
+    record.get(LOCAL_PATH).and_then(Value::as_str)
+}
+
+/// The image record queued for `path`, if the draft has one.
+pub fn image_for<'a>(contexts: &'a [Value], path: &str) -> Option<&'a Value> {
+    contexts.iter().find(|r| local_path(r) == Some(path))
+}
+
+/// `stripInlineContextReferences(prompt).trim() !== ""`: the prompt holds something besides
+/// context chips, so a new image goes in as a chip (useComposerAttachmentIntake).
+pub fn has_text(edit: &TextEdit) -> bool {
+    let mut chips: Vec<Range<usize>> = edit.pills().filter(|(_, id)| id.starts_with(PILL)).map(|(r, _)| r).collect();
+    chips.sort_by_key(|r| r.start);
+    let mut at = 0;
+    for range in chips {
+        if !edit.text[at..range.start.max(at)].trim().is_empty() {
+            return true;
+        }
+        at = at.max(range.end);
+    }
+    !edit.text[at..].trim().is_empty()
+}
+
+/// Puts a chip per image at the caret (inlineContextReferenceReplacement): a space before when the
+/// caret follows a word, the chips space-separated, a space after.
+pub fn insert_images(edit: &mut TextEdit, records: &[Value]) {
+    if records.is_empty() {
+        return;
+    }
+    let (start, _) = edit.range();
+    if edit.text[..start].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        edit.insert(" ");
+    }
+    for record in records {
+        edit.insert_pill(pill_id(record), &sanitize_label(s(record, "label"), "image"));
+        edit.insert(" ");
+    }
+}
+
+/// Whether the prompt still shows `record`'s chip.
+pub fn shows(edit: &TextEdit, record: &Value) -> bool {
+    let id = pill_id(record);
+    edit.pills().any(|(_, p)| p == id)
+}
+
+/// removeInlineContextReference: every chip for `record` goes, with a space beside it.
+pub fn strip(edit: &mut TextEdit, record: &Value) {
+    let id = pill_id(record);
+    loop {
+        let found = edit.pills().find(|(_, p)| *p == id).map(|(r, _)| r);
+        let Some(range) = found else { break };
+        let (start, end) = if edit.text[range.end..].starts_with(' ') {
+            (range.start, range.end + 1)
+        } else if edit.text[..range.start].ends_with(' ') {
+            (range.start - 1, range.end)
+        } else {
+            (range.start, range.end)
+        };
+        edit.set_selection(start, end);
+        edit.insert("");
+    }
+}
+
+/// The image records a send carries: one per queued image that goes (web binds every
+/// attachment), its chip's record when it has one. A picked element's crop stays with its chip.
+pub fn attached_images(contexts: &[Value], paths: &[String]) -> Vec<Value> {
+    paths
+        .iter()
+        .filter(|p| {
+            let name = p.rsplit(['/', '\\']).next().unwrap_or(p.as_str());
+            super::attachments::is_image(name) && !name.starts_with("preview-annotation-")
+        })
+        .map(|p| image_for(contexts, p).cloned().unwrap_or_else(|| image(p)))
+        .collect()
+}
+
+/// BoundComposerAttachment: each image record takes the id, type and size of the attachment
+/// stored from its file, `paths[i]` being where `stored[i]` came from. A record whose file was not
+/// stored as an image goes.
+pub fn bind_images(records: &mut Vec<Value>, paths: &[String], stored: &[Value]) {
+    records.retain_mut(|record| {
+        let Some(path) = local_path(record) else { return true };
+        let Some(at) = paths.iter().position(|p| p == path).and_then(|i| stored.get(i)).filter(|a| s(a, "type") != "file") else {
+            return false;
+        };
+        let mut bound = json!({
+            "version": 1, "kind": "image", "contextId": s(record, "contextId"),
+            "label": sanitize_label(s(record, "label"), "image"), "attachmentId": s(at, "id"),
+            "name": s(at, "name"), "mimeType": s(at, "mimeType"), "sizeBytes": at["sizeBytes"],
+        });
+        if at["source"].is_object() {
+            bound["source"] = at["source"].clone();
+        }
+        *record = bound;
+        true
+    });
+}
+
+/// A rewound message's image records, back on the copies its attachments downloaded to
+/// (`files[i]` from `attachments[i]`); one whose image did not come back goes, so its chip
+/// reads as its name.
+pub fn rebind_images(records: &[Value], attachments: &[Value], files: &[String]) -> Vec<Value> {
+    records
+        .iter()
+        .filter_map(|record| {
+            if s(record, "kind") != "image" {
+                return Some(record.clone());
+            }
+            let at = attachments.iter().position(|a| !s(a, "id").is_empty() && s(a, "id") == s(record, "attachmentId"))?;
+            let path = files.get(at)?;
+            let mut copy = image(path);
+            copy["contextId"] = record["contextId"].clone();
+            copy["label"] = json!(sanitize_label(s(record, "label"), "image"));
+            Some(copy)
+        })
+        .collect()
+}
+
 /// A picked element's crop (`preview-annotation-{id}.png`) goes only with its chip.
 pub fn keeps_attachment(path: &str, sent: &[Value]) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -953,6 +1085,78 @@ mod tests {
         edit.insert(" this");
         assert_eq!(outgoing(&edit, &[]), ("$review this".to_owned(), Vec::new()));
         assert_eq!(skill_label(&json!({"name": "x", "displayName": "  "})), "x");
+    }
+
+    #[test]
+    fn only_text_besides_context_chips_counts_as_text() {
+        let mut edit = TextEdit::new("");
+        assert!(!has_text(&edit));
+        edit.insert_pill(pill_id(&image("/x/a.png")), "a.png");
+        edit.insert("  ");
+        assert!(!has_text(&edit), "FAILED: a prompt of chips is empty to the image intake");
+        edit.insert_pill("src/main.rs", "main.rs");
+        assert!(has_text(&edit), "FAILED: a path mention is text, as its link is on the web");
+        let mut edit = TextEdit::new("Why ");
+        edit.set_caret(4);
+        edit.insert_pill(pill_id(&image("/x/a.png")), "a.png");
+        assert!(has_text(&edit));
+    }
+
+    #[test]
+    fn image_chips_go_in_at_the_caret_and_all_of_them_strip_out() {
+        let shot = image("/tmp/shot one.png");
+        assert_eq!(s(&shot, "kind"), "image");
+        assert!(s(&shot, "contextId").starts_with("image_"));
+        assert_eq!((s(&shot, "label"), s(&shot, "name"), s(&shot, LOCAL_PATH)), ("shot one.png", "shot one.png", "/tmp/shot one.png"));
+        let mut edit = TextEdit::new("Look at");
+        edit.set_caret(7);
+        insert_images(&mut edit, &[shot.clone(), shot.clone()]);
+        let (text, used) = outgoing(&edit, std::slice::from_ref(&shot));
+        let chip = format!("![shot one.png](t3-context://v1/image/{})", s(&shot, "contextId"));
+        assert_eq!(text, format!("Look at {chip} {chip} "), "FAILED: a space before the chips after a word, one after each");
+        assert_eq!(used, vec![shot.clone()]);
+        let (shown, read) = display(&text);
+        assert_eq!(shown, "Look at shot one.png shot one.png ", "FAILED: the sent bubble reads the chips as their names");
+        assert_eq!((read[0].kind.as_str(), read[0].id.as_str()), ("image", s(&shot, "contextId")));
+        assert!(shows(&edit, &shot));
+        strip(&mut edit, &shot);
+        assert!(!shows(&edit, &shot), "FAILED: every reference goes");
+        assert_eq!(edit.text, "Look at ");
+    }
+
+    #[test]
+    fn every_queued_image_sends_a_record_bound_to_its_stored_attachment() {
+        let chip = image("/q/chip.png");
+        let paths = ["/q/chip.png", "/q/plain.png", "/q/notes.txt", "/q/preview-annotation-a1.png"].map(str::to_owned);
+        let mut records = attached_images(std::slice::from_ref(&chip), &paths);
+        assert_eq!(records.len(), 2, "FAILED: files and a picked element's crop carry no image record");
+        assert_eq!(records[0], chip, "FAILED: a chip's image keeps its record");
+        assert_eq!(s(&records[1], LOCAL_PATH), "/q/plain.png");
+        let terminal = terminal("t1", "Terminal 1", 1, 1, "ls");
+        records.push(terminal.clone());
+        // The stored list puts inline images first; the plain image was stored as a file.
+        let stored = [
+            json!({"type": "image", "id": "att-1", "name": "chip.png", "mimeType": "image/png", "sizeBytes": 70, "source": {"app": "Safari"}}),
+            json!({"type": "file", "id": "att-2", "name": "plain.png", "mimeType": "image/png", "sizeBytes": 90}),
+        ];
+        bind_images(&mut records, &["/q/chip.png".to_owned(), "/q/plain.png".to_owned()], &stored);
+        let bound = json!({
+            "version": 1, "kind": "image", "contextId": s(&chip, "contextId"), "label": "chip.png",
+            "attachmentId": "att-1", "name": "chip.png", "mimeType": "image/png", "sizeBytes": 70, "source": {"app": "Safari"},
+        });
+        assert_eq!(records, vec![bound, terminal], "FAILED: an image not stored as one sends no record; other records stay");
+    }
+
+    #[test]
+    fn a_rewound_messages_image_chips_land_on_their_downloaded_copies() {
+        let sent = json!({"version": 1, "kind": "image", "contextId": "image_a", "label": "a.png", "attachmentId": "att-a", "name": "a.png", "mimeType": "image/png", "sizeBytes": 1});
+        let lost = json!({"version": 1, "kind": "image", "contextId": "image_b", "label": "b.png", "attachmentId": "att-b", "name": "b.png", "mimeType": "image/png", "sizeBytes": 1});
+        let other = terminal("t1", "Terminal 1", 1, 1, "ls");
+        let attachments = [json!({"type": "image", "id": "att-a", "name": "a.png"})];
+        let back = rebind_images(&[sent, lost, other.clone()], &attachments, &["/r/0/a.png".to_owned()]);
+        assert_eq!(back.len(), 2, "FAILED: an image that did not come back reads as its name");
+        assert_eq!((s(&back[0], "contextId"), s(&back[0], LOCAL_PATH)), ("image_a", "/r/0/a.png"));
+        assert_eq!(back[1], other);
     }
 
     #[test]

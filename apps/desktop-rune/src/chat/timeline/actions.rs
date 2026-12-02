@@ -771,7 +771,7 @@ fn land(app: &mut App, p: Pending) {
     let thread = p.rewind.thread;
     let key = crate::chat::composer::draft_key(app, &Route::Thread(thread.clone()));
     let focus = matches!(app.frame_route(), Route::Thread(open) if *open == thread);
-    crate::chat::composer::restore_rewound(app, &key, &recallable(&p.rewind.text), &p.rewind.records, p.files, focus);
+    crate::chat::composer::restore_rewound(app, &key, &recallable(&p.rewind.text), &p.rewind.records, &p.rewind.attachments, p.files, focus);
     if p.resend && focus {
         crate::chat::composer::submit(app);
     }
