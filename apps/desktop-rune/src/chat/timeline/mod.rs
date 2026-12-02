@@ -1805,6 +1805,95 @@ mod tests {
         assert!(built < PAIRS, "FAILED: scrolling far builds only the rows it brings in, not all {} ({built})", PAIRS * 2);
     }
 
+    /// The whole window as `main` runs it, with its poll and its wheel hook, on a long thread: a
+    /// trackpad fling over the transcript only moves the list's mounted window, so it runs no
+    /// view (the sidebar, the composer and the details card stay as they were built).
+    #[test]
+    fn a_trackpad_fling_over_a_long_thread_runs_no_app_view() {
+        use rune::{Cx, El, GesturePhase, WheelEvent};
+        use std::cell::Cell;
+        const COPIES: usize = 400;
+        thread_local! {
+            static VIEWS: Cell<usize> = const { Cell::new(0) };
+            static POLLED: Cell<usize> = const { Cell::new(0) };
+        }
+        fn view(s: &crate::App, cx: &mut Cx<crate::App>) -> El {
+            VIEWS.with(|n| n.set(n.get() + 1));
+            crate::view(s, cx)
+        }
+        fn poll(s: &mut crate::App, t: f64, tx: &mut rune::Tx) -> bool {
+            let changed = crate::poll(s, t, tx);
+            if changed {
+                POLLED.with(|n| n.set(n.get() + 1));
+            }
+            changed
+        }
+        let spec = rune::AppSpec { poll: Some(poll), on_key: Some(crate::on_key), ..rune::AppSpec::new("S5 Code", (1280.0, 800.0), crate::App::new, view) };
+        let mut rt = rune::App::new(spec).on_wheel(crate::on_wheel).headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.check_live_only(false);
+        let s = &mut rt.state;
+        crate::scene_clock(s);
+        let id = s.state().threads.iter().find(|t| t["title"] == "Replay showcase").map(|t| crate::data::s(t, "id").to_owned()).expect("the fixtures hold Replay showcase");
+        let crate::data::Source::Fixture(state) = &mut s.src else { unreachable!("App::new runs on fixtures") };
+        // The recorded turn, repeated: a few thousand rows of the server's own projection shape.
+        let view_of = state.thread_views.get_mut(&id).expect("Replay showcase has a projection");
+        let turn = view_of.projection["visibleTurnItems"].as_array().cloned().unwrap_or_default();
+        let mut visible = Vec::with_capacity(turn.len() * COPIES);
+        for copy in 0..COPIES {
+            for (at, entry) in turn.iter().enumerate() {
+                let mut entry = entry.clone();
+                entry["position"] = (copy * turn.len() + at).into();
+                entry["sourceItemId"] = format!("{}~{copy}", crate::data::s(&entry, "sourceItemId")).into();
+                entry["item"]["id"] = format!("{}~{copy}", crate::data::s(&entry["item"], "id")).into();
+                visible.push(entry);
+            }
+        }
+        view_of.projection["visibleTurnItems"] = visible.into();
+        s.navigate(crate::Route::Thread(id));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let rows = |rt: &rune::Runtime<crate::App>| -> Vec<(String, f32)> {
+            rt.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("timeline-row-")).map(|k| (k, e.rect[1]))).collect()
+        };
+        let mounted = rows(&rt);
+        assert!(!mounted.is_empty() && mounted.len() < turn.len() * COPIES / 4, "FAILED: the thread opens with a window of its rows mounted ({})", mounted.len());
+        let (last, before) = mounted.iter().max_by(|a, b| a.1.total_cmp(&b.1)).cloned().expect("a mounted row");
+
+        VIEWS.with(|n| n.set(0));
+        POLLED.with(|n| n.set(0));
+        let at = |dy: f32, phase: GesturePhase, momentum: bool| WheelEvent::new(0.0, dy).at(760.0, 360.0).phase(phase).precise(true).momentum(momentum);
+        let mut frames = 0;
+        for _ in 0..3 {
+            rt.wheel_event(at(0.0, GesturePhase::Began, false));
+            rt.frame(1.0 / 60.0);
+            for _ in 0..12 {
+                rt.wheel_event(at(30.0, GesturePhase::Moved, false));
+                rt.frame(1.0 / 60.0);
+                frames += 1;
+            }
+            rt.wheel_event(at(0.0, GesturePhase::Ended, false));
+            rt.frame(1.0 / 60.0);
+            let mut dy = 40.0;
+            while dy > 1.0 {
+                rt.wheel_event(at(dy, GesturePhase::Moved, true));
+                rt.frame(1.0 / 60.0);
+                frames += 1;
+                dy *= 0.9;
+            }
+            rt.wheel_event(at(0.0, GesturePhase::Ended, true));
+            rt.frame(1.0 / 60.0);
+        }
+        let after = rows(&rt).into_iter().find(|(k, _)| *k == last).map_or(f32::INFINITY, |(_, y)| y);
+        assert!(after > before + 300.0, "FAILED: the flings scrolled the transcript up: its last row moved from {before} to {after}");
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (views, polled) = (VIEWS.with(Cell::get), POLLED.with(Cell::get));
+        // The minimap may ask when Previous or Next turn starts or stops having somewhere to go.
+        assert!(views <= 3, "FAILED: a fling of {frames} wheel frames runs no app view ({views} ran; poll reported a change {polled} times)");
+    }
+
     #[test]
     fn long_user_messages_fold() {
         assert!(!collapses("short"));

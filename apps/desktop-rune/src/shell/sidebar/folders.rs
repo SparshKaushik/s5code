@@ -616,8 +616,9 @@ mod tests {
     fn a_folded_folders_dot_reads_only_the_threads_it_hides() {
         let t = crate::theme::theme(true);
         let mut model = super::super::Model::build(&crate::App::new());
-        model.threads.truncate(1);
-        model.threads[0].pending_approval = true;
+        let threads = std::rc::Rc::make_mut(&mut model.threads);
+        threads.truncate(1);
+        threads[0].pending_approval = true;
         let folder = Folder { group: groups(&[project("p", "P", "/p", Value::Null)], &grouping("separate")).remove(0), rows: vec![0] };
         assert_eq!(dot(&t, &model, &folder), Some(t.sb.warning_foreground), "FAILED: a hidden thread that needs you shows");
         model.route = Some(model.threads[0].id.clone());

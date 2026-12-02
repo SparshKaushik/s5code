@@ -657,12 +657,38 @@ pub struct Ctx<'a> {
 pub fn ctx(s: &App) -> Ctx<'_> {
     match route(s) {
         Route::Thread(id) => {
-            let thread = s.state().threads.iter().find(|t| data::s(t, "id") == id);
-            let project = thread.and_then(|t| project_by_id(s, data::s(t, "projectId")));
+            let st = s.state();
+            let thread = remembered_row(s, &st.threads, &id, &THREAD_AT);
+            let project = thread.and_then(|t| remembered_row(s, &st.projects, data::s(t, "projectId"), &PROJECT_AT));
             Ctx { thread, project }
         }
         _ => Ctx { thread: None, project: crate::chat::home::draft_project(s) },
     }
+}
+
+thread_local! {
+    /// Where `ctx` last found the routed thread and its project: the composer, the details pane
+    /// and their polls ask many times a frame, and each ask scanned every row.
+    static THREAD_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
+    static PROJECT_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The first of `rows` whose id is `id`, read at the index it was found at while the live rows
+/// are unchanged. Fixture rows change in place without a revision, so they are always scanned.
+fn remembered_row<'a>(s: &App, rows: &'a [Value], id: &str, at: &'static std::thread::LocalKey<std::cell::Cell<Option<(data::RowsStamp, usize)>>>) -> Option<&'a Value> {
+    let stamp = data::rows_stamp(s, rows);
+    if let Some(stamp) = stamp
+        && let Some((seen, i)) = at.get()
+        && seen == stamp
+        && let Some(row) = rows.get(i).filter(|r| data::s(r, "id") == id)
+    {
+        return Some(row);
+    }
+    let i = rows.iter().position(|r| data::s(r, "id") == id)?;
+    if let Some(stamp) = stamp {
+        at.set(Some((stamp, i)));
+    }
+    Some(&rows[i])
 }
 
 pub fn project_by_id<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
@@ -4176,6 +4202,37 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The routed thread is read where it was last found while the live rows hold, and found
+    /// again when they or the route change.
+    #[test]
+    fn the_routed_thread_and_project_follow_the_live_rows() {
+        let mut s = App::new();
+        let mut net = s5_net::Net::offline();
+        *net.state_mut() = s.state().clone();
+        s.src = data::Source::Live(net);
+        let ids: Vec<String> = s.state().threads.iter().map(|t| data::s(t, "id").to_owned()).collect();
+        let found = |s: &App| ctx(s).thread.map(|t| data::s(t, "id").to_owned());
+        s.route = Route::Thread(ids[1].clone());
+        assert_eq!(found(&s).as_ref(), Some(&ids[1]));
+        assert_eq!(found(&s).as_ref(), Some(&ids[1]), "FAILED: asked again, the same row");
+        {
+            let st = s.src.net().expect("live").state_mut();
+            st.threads.remove(0);
+            st.shell_revision += 1;
+        }
+        assert_eq!(found(&s).as_ref(), Some(&ids[1]), "FAILED: a row that moved is found at its new place");
+        s.route = Route::Thread(ids[2].clone());
+        assert_eq!(found(&s).as_ref(), Some(&ids[2]), "FAILED: another route reads its own thread");
+        let project = ctx(&s).thread.map(|t| data::s(t, "projectId").to_owned());
+        assert_eq!(ctx(&s).project.map(|p| data::s(p, "id").to_owned()), project, "FAILED: the thread's own project");
+        {
+            let st = s.src.net().expect("live").state_mut();
+            st.threads.retain(|t| data::s(t, "id") != ids[2]);
+            st.shell_revision += 1;
+        }
+        assert_eq!(found(&s), None, "FAILED: a thread gone from the shell is gone");
+    }
 
     #[test]
     fn a_menu_edits_the_typed_draft_while_its_modal_holds_focus() {

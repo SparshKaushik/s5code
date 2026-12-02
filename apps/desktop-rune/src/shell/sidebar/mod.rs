@@ -54,7 +54,7 @@ pub struct Dragging {
 }
 
 /// A client-side write the server has not echoed yet, dropped once the row's `updatedAt` moves.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Patch {
     pub seen_updated_at: i64,
     pub pinned: Option<bool>,
@@ -142,6 +142,8 @@ pub struct Ui {
     pub focus_to: Option<String>,
     /// Project ids the list is filtered to (the web's `projectScopeKeys`); empty shows all.
     pub project_scope: Vec<String>,
+    /// `Model::threads` for a live source, kept until a row or anything else it reads changes.
+    threads_memo: std::cell::RefCell<Option<(ThreadsKey, std::rc::Rc<Vec<Thread>>)>>,
     pub scope_open: bool,
     /// The scope picker's group order, frozen while it is open so a pin doesn't move the row.
     pub scope_order: Vec<String>,
@@ -447,7 +449,7 @@ fn scene_on(s: &mut App, title: &str) {
 
 /// Everything a frame needs, derived once from server state plus pending client writes.
 pub struct Model {
-    pub threads: Vec<Thread>,
+    pub threads: std::rc::Rc<Vec<Thread>>,
     pub sections: Sections,
     pub projects: HashMap<String, String>,
     pub drivers: HashMap<String, String>,
@@ -506,6 +508,56 @@ pub fn env_keys(s: &App) -> std::collections::HashMap<String, String> {
     crate::env::keys(s).into_iter().filter_map(|key| crate::env::environment_id(s, &key).map(|id| (id, key))).collect()
 }
 
+/// Everything `sidebar_threads` reads over the live rows. Shell items bump `shell_revision`,
+/// `env::merge` rewrites the merged rows, and a replaced list moves its buffer.
+#[derive(PartialEq)]
+struct ThreadsKey {
+    state: usize,
+    revision: u64,
+    rows: (usize, usize),
+    merged: (usize, Vec<(String, u64)>),
+    active: String,
+    patches: HashMap<String, Patch>,
+    scope: Vec<String>,
+    tags: HashMap<String, Vec<String>>,
+    env_keys: HashMap<String, String>,
+}
+
+fn threads_key(s: &App) -> Option<ThreadsKey> {
+    if !matches!(s.src, crate::data::Source::Live(_)) {
+        return None;
+    }
+    let state = s.state();
+    let ui = &s.ui.shell.sidebar;
+    Some(ThreadsKey {
+        state: std::ptr::from_ref(state) as usize,
+        revision: state.shell_revision,
+        rows: (state.threads.as_ptr() as usize, state.threads.len()),
+        merged: crate::env::merge_key(s),
+        active: s.ui.env.active.clone(),
+        patches: ui.patches.clone(),
+        scope: ui.project_scope.clone(),
+        tags: hidden_tags(s),
+        env_keys: env_keys(s),
+    })
+}
+
+/// The sidebar's rows over the source's threads, parsed once per change of what they read.
+fn model_threads(s: &App) -> std::rc::Rc<Vec<Thread>> {
+    let Some(key) = threads_key(s) else {
+        return std::rc::Rc::new(sidebar_threads(s, s.state().threads.iter()).collect());
+    };
+    let memo = &s.ui.shell.sidebar.threads_memo;
+    if let Some((at, threads)) = memo.borrow().as_ref()
+        && *at == key
+    {
+        return threads.clone();
+    }
+    let threads = std::rc::Rc::new(sidebar_threads(s, s.state().threads.iter()).collect::<Vec<_>>());
+    *memo.borrow_mut() = Some((key, threads.clone()));
+    threads
+}
+
 fn sidebar_threads<'a>(s: &'a App, rows: impl Iterator<Item = &'a Value> + 'a) -> impl Iterator<Item = Thread> + 'a {
     let ui = &s.ui.shell.sidebar;
     let scope = &ui.project_scope;
@@ -524,7 +576,7 @@ impl Model {
     pub fn build(s: &App) -> Model {
         let state = s.state();
         let ui = &s.ui.shell.sidebar;
-        let threads = sidebar_threads(s, state.threads.iter()).collect::<Vec<_>>();
+        let threads = model_threads(s);
         let config = state.config.as_ref();
         let boring = boring(s);
         // The boring sidebar has no Working section.
@@ -707,6 +759,17 @@ fn patched(mut t: Thread, patches: &HashMap<String, Patch>) -> Thread {
 /// The tag filter over every loaded environment (`useHiddenThreadKeys`): the hidden thread keys,
 /// and whether any environment hides tags (`useAnyEnvironmentHiding`).
 pub fn tag_hidden(s: &App) -> (HashSet<String>, bool) {
+    let tags = hidden_tags(s);
+    if tags.is_empty() {
+        return (HashSet::new(), false);
+    }
+    let keys: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
+    let rows: Vec<(&str, &Value)> = keys.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
+    (logic::hidden_threads(&rows, &tags), true)
+}
+
+/// Each environment's hidden tags, where its settings hide tagged threads.
+pub fn hidden_tags(s: &App) -> HashMap<String, Vec<String>> {
     let mut tags = HashMap::new();
     for key in crate::env::keys(s) {
         let found = if key == s.ui.env.active {
@@ -718,12 +781,7 @@ pub fn tag_hidden(s: &App) -> (HashSet<String>, bool) {
             tags.insert(key, found);
         }
     }
-    if tags.is_empty() {
-        return (HashSet::new(), false);
-    }
-    let keys: Vec<String> = s.state().threads.iter().map(|v| crate::env::of(s, v)).collect();
-    let rows: Vec<(&str, &Value)> = keys.iter().map(String::as_str).zip(s.state().threads.iter()).collect();
-    (logic::hidden_threads(&rows, &tags), true)
+    tags
 }
 
 pub fn env_key<'a>(s: &'a App, th: &'a Thread) -> &'a str {
@@ -2160,6 +2218,30 @@ mod tests {
         Thread::from_shell(&json!({"id": id, "projectId": "p", "title": id}))
     }
 
+    /// A live source's rows parse once: a shell change, a client patch or a scope reads anew.
+    #[test]
+    fn live_rows_parse_once_until_a_row_a_patch_or_the_scope_changes() {
+        let mut s = App::new();
+        let mut net = s5_net::Net::offline();
+        *net.state_mut() = s.state().clone();
+        s.src = crate::data::Source::Live(net);
+        let first = Model::build(&s).threads;
+        assert!(std::rc::Rc::ptr_eq(&first, &Model::build(&s).threads), "FAILED: unchanged rows are parsed once");
+        let id = first[0].id.clone();
+        s.ui.shell.sidebar.patches.insert(id.clone(), Patch { seen_updated_at: i64::MIN, title: Some("Renamed".into()), ..Default::default() });
+        assert_eq!(Model::build(&s).thread(&id).map(|t| t.title.clone()).as_deref(), Some("Renamed"), "FAILED: a client write shows at once");
+        s.ui.shell.sidebar.patches.clear();
+        {
+            let state = s.src.net().expect("live").state_mut();
+            let row = state.threads.iter_mut().find(|t| crate::data::s(t, "id") == id).expect("listed");
+            row["title"] = "From the server".into();
+            state.shell_revision += 1;
+        }
+        assert_eq!(Model::build(&s).thread(&id).map(|t| t.title.clone()).as_deref(), Some("From the server"), "FAILED: a shell item's change shows");
+        s.ui.shell.sidebar.project_scope = vec!["elsewhere".into()];
+        assert!(Model::build(&s).thread(&id).is_none(), "FAILED: scoping the list filters the remembered rows");
+    }
+
     #[test]
     fn a_snooze_time_that_passed_while_the_menu_was_open_warns() {
         let mut s = App::new();
@@ -2231,7 +2313,7 @@ mod tests {
     fn tree_arrows_find_the_first_child_and_the_parent() {
         let group = folders::Group { key: "g".into(), label: "app".into(), members: vec!["p".into()], representative: "p".into(), root: "/p".into(), pinned: false, archived: false };
         let model = Model {
-            threads: ["pin", "a1", "a2", "s1", "s2"].map(thread).to_vec(),
+            threads: std::rc::Rc::new(["pin", "a1", "a2", "s1", "s2"].map(thread).to_vec()),
             sections: Sections { pinned: vec![0], active: vec![1, 2], settled: vec![3, 4], ..Default::default() },
             projects: HashMap::new(),
             drivers: HashMap::new(),

@@ -80,9 +80,34 @@ pub(super) fn override_explanation(kind: &str) -> &'static str {
     }
 }
 
+thread_local! {
+    /// Whether any live row asks its parent, by the rows it read: the poll and the view ask
+    /// every frame, and almost always none does.
+    static ANY_ASKS: std::cell::Cell<Option<(crate::data::RowsStamp, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+fn any_asks(app: &App) -> bool {
+    let threads = &app.state().threads;
+    let stamp = crate::data::rows_stamp(app, threads);
+    if let Some(stamp) = stamp
+        && let Some((seen, asks)) = ANY_ASKS.get()
+        && seen == stamp
+    {
+        return asks;
+    }
+    let asks = threads.iter().any(asks_parent);
+    if let Some(stamp) = stamp {
+        ANY_ASKS.set(Some((stamp, asks)));
+    }
+    asks
+}
+
 /// The route thread's children on this environment that ask; answers go through `App::src`.
 fn asking(app: &App) -> Vec<&Value> {
     let Route::Thread(parent) = app.frame_route() else { return Vec::new() };
+    if !any_asks(app) {
+        return Vec::new();
+    }
     children(&app.state().threads, parent).into_iter().filter(|c| env::of(app, c) == app.ui.env.active).collect()
 }
 
@@ -155,5 +180,24 @@ mod tests {
         // a side chat asks even when idle.
         assert_eq!(ids, ["g", "h", "b"]);
         assert!(children(&threads, "").is_empty());
+    }
+
+    /// The live rows are read once per shell change, so a child that starts asking shows.
+    #[test]
+    fn a_child_that_starts_asking_shows_after_its_shell_change() {
+        let mut app = App::new();
+        let mut net = s5_net::Net::offline();
+        net.state_mut().threads = vec![json!({"id": "p", "status": "running"}), thread("a", "p", json!({}))];
+        app.src = crate::data::Source::Live(net);
+        app.route = Route::Thread("p".into());
+        assert!(asking(&app).is_empty());
+        assert!(asking(&app).is_empty(), "FAILED: asked again, still none");
+        {
+            let st = app.src.net().expect("live").state_mut();
+            st.threads[1]["pendingRuntimeRequest"] = json!({"kind": "command"});
+            st.shell_revision += 1;
+        }
+        let ids: Vec<_> = asking(&app).into_iter().map(|t| s(t, "id")).collect();
+        assert_eq!(ids, ["a"], "FAILED: the shell change that made it ask shows it");
     }
 }

@@ -311,6 +311,11 @@ fn on_key(s: &mut App, e: &KeyEvent, tx: &mut Tx) -> bool {
     crash::shield(s, |s| keys(s, e, tx)).unwrap_or(true)
 }
 
+/// The window is going: what waits on a throttle is written now.
+fn on_close(s: &mut App, _: &mut Tx) {
+    crash::shield(s, panel::flush_layouts);
+}
+
 fn on_wheel(s: &mut App, wheel: &rune::WheelWatch, tx: &mut Tx) {
     crash::shield(s, |s| shell::swipe::on_wheel(s, wheel, tx));
 }
@@ -391,7 +396,7 @@ fn main() {
         scenes: scenes(),
         ..AppSpec::new("S5 Code", desktop::initial_size(), App::new, view)
     };
-    let mut app = desktop::configure(RuneApp::new(spec).modifier_keys().on_wheel(on_wheel).prewarm_effects(rune::PrewarmEffects::BACKDROP_BLUR)).on_open_url(links::on_open_url).compositor(panel::DeviceViewport::default());
+    let mut app = desktop::configure(RuneApp::new(spec).modifier_keys().on_wheel(on_wheel).on_close(on_close).prewarm_effects(rune::PrewarmEffects::BACKDROP_BLUR)).on_open_url(links::on_open_url).compositor(panel::DeviceViewport::default());
     panel::popout::register(&mut app);
     desktop::capture::register(&mut app);
     desktop::permission_helper::register(&mut app);
