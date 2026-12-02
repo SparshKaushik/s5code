@@ -280,7 +280,9 @@ pub fn shows(edit: &TextEdit, record: &Value) -> bool {
 /// removeInlineContextReference: every chip for `record` goes, with a space beside it.
 pub fn strip(edit: &mut TextEdit, record: &Value) {
     let id = pill_id(record);
-    while let Some(range) = edit.pills().find(|(_, p)| *p == id).map(|(r, _)| r) {
+    loop {
+        let found = edit.pills().find(|(_, p)| *p == id).map(|(r, _)| r);
+        let Some(range) = found else { break };
         let (start, end) = if edit.text[range.end..].starts_with(' ') {
             (range.start, range.end + 1)
         } else if edit.text[..range.start].ends_with(' ') {
@@ -1113,6 +1115,9 @@ mod tests {
         let chip = format!("![shot one.png](t3-context://v1/image/{})", s(&shot, "contextId"));
         assert_eq!(text, format!("Look at {chip} {chip} "), "FAILED: a space before the chips after a word, one after each");
         assert_eq!(used, vec![shot.clone()]);
+        let (shown, read) = display(&text);
+        assert_eq!(shown, "Look at shot one.png shot one.png ", "FAILED: the sent bubble reads the chips as their names");
+        assert_eq!((read[0].kind.as_str(), read[0].id.as_str()), ("image", s(&shot, "contextId")));
         assert!(shows(&edit, &shot));
         strip(&mut edit, &shot);
         assert!(!shows(&edit, &shot), "FAILED: every reference goes");
