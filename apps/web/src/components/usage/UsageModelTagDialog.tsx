@@ -53,21 +53,13 @@ export function UsageModelTagDialog({ target, onClose, onTag, onClear }: UsageMo
     >
       <DialogPopup className="max-w-2xl overflow-hidden">
         <DialogHeader>
-          <DialogTitle>{gt("Tag {model}", { model: target?.label ?? "" })}</DialogTitle>
+          <DialogTitle>{gt`Tag ${{ model: target?.label ?? "" }}`}</DialogTitle>
           <DialogDescription>
             {target?.taggedAs !== null && target !== null
-              ? gt(
-                  "Currently counted as {model}. Pick a different model, or remove the tag to leave this usage unpriced.",
-                  { model: target.taggedAs },
-                )
+              ? gt`Currently counted as ${{ model: target.taggedAs }}. Pick a different model, or remove the tag to leave this usage unpriced.`
               : target?.untagged?.apiProvider
-                ? gt(
-                    "Served through {provider}. Pick the model it really is, and its rates apply to this usage everywhere.",
-                    { provider: target.untagged.apiProvider },
-                  )
-                : gt(
-                    "Pick the model this really is, and its rates apply to this usage everywhere.",
-                  )}
+                ? gt`Served through ${{ provider: target.untagged.apiProvider }}. Pick the model it really is, and its rates apply to this usage everywhere.`
+                : gt`Pick the model this really is, and its rates apply to this usage everywhere.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -75,7 +67,7 @@ export function UsageModelTagDialog({ target, onClose, onTag, onClear }: UsageMo
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={gt("Search models…")}
+            placeholder={gt`Search models…`}
           />
           <ScrollArea className="h-72">
             <div className="flex flex-col gap-1 pr-3">
@@ -85,7 +77,7 @@ export function UsageModelTagDialog({ target, onClose, onTag, onClear }: UsageMo
                 </p>
               ) : models.length === 0 ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">
-                  {isPending ? gt("Searching…") : gt("No models match that search.")}
+                  {isPending ? gt`Searching…` : gt`No models match that search.`}
                 </p>
               ) : (
                 models.map((model) => (

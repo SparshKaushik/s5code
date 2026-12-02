@@ -19,11 +19,32 @@ it("resolves the pinned SDK's native helpers from the standalone cache", async (
     const source = patchStandaloneCursorSdk(
       await NodeFSP.readFile(require.resolve("@cursor/sdk/bundled"), "utf8"),
     );
-    // Run the actual SDK resolver, with the filesystem primitives it imports.
-    const resolverSource = source.slice(
-      source.indexOf("function USt(e){"),
-      source.indexOf("function FSt(e){"),
-    );
+    // Run the actual SDK resolver, matching its minified helper bindings by shape so patch bumps don't churn the test.
+    const startMatch =
+      /function (\w+)\(([\w$]+)\)\{const directory=process\.env\.T3CODE_CURSOR_SDK_PLATFORM_DIR;/.exec(
+        source,
+      );
+    expect(startMatch).not.toBeNull();
+    const fnName = startMatch![1]!;
+    const endIdx = source.indexOf(`function `, startMatch!.index + startMatch![0].length);
+    const resolverSource = source.slice(startMatch!.index, endIdx);
+    const joinFn = /let \w+=(\w+)\(\w+,"node_modules",/.exec(resolverSource)?.[1];
+    const resolveFn = /startDir:\w+\((\w+)\(process\.argv\[1\]\)\)/.exec(resolverSource)?.[1];
+    const dirnameFn = /startDir:(\w+)\(\w+\(process\.argv\[1\]\)\)/.exec(resolverSource)?.[1];
+    const parseFn = /=(\w+)\(\w+\)\.root/.exec(resolverSource)?.[1];
+    const realpathFn = /;let \w+=(\w+)\(\w+\);if\(/.exec(resolverSource)?.[1];
+    const insideFn = /\.some\(\(\w+\)=>(\w+)\(\{candidatePath:/.exec(resolverSource)?.[1];
+    const sdkDirVar = /\.sdkModuleDir\?\?(\w+)/.exec(resolverSource)?.[1];
+    expect([
+      fnName,
+      joinFn,
+      resolveFn,
+      dirnameFn,
+      parseFn,
+      realpathFn,
+      insideFn,
+      sdkDirVar,
+    ]).not.toContain(undefined);
     const env: NodeJS.ProcessEnv = {
       T3CODE_CURSOR_SDK_PLATFORM_DIR: NodePath.join(directory, "cache"),
     };
@@ -35,13 +56,13 @@ it("resolves the pinned SDK's native helpers from the standalone cache", async (
         execPath: NodePath.join(directory, "bin/server"),
         env,
       },
-      MSt: NodePath.join,
-      M1e: NodePath.resolve,
-      mze: NodePath.dirname,
-      sYt: NodePath.parse,
-      lon: () => undefined,
-      con: () => false,
-      don: undefined,
+      [joinFn!]: NodePath.join,
+      [resolveFn!]: NodePath.resolve,
+      [dirnameFn!]: NodePath.dirname,
+      [parseFn!]: NodePath.parse,
+      [realpathFn!]: () => undefined,
+      [insideFn!]: () => false,
+      [sdkDirVar!]: undefined,
     }) as (input: {
       relativePath: string;
       excludedWorkspaceDirs: string[];
