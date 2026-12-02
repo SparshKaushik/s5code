@@ -610,6 +610,13 @@ pub fn merge_stamp(s: &App) -> (usize, u64) {
     (s.ui.env.foreign, s.ui.env.merged.values().fold(0, |sum, revision| sum.wrapping_add(*revision)))
 }
 
+/// `merge_stamp` without its sum: which parked revisions the merged rows hold, by key.
+pub fn merge_key(s: &App) -> (usize, Vec<(String, u64)>) {
+    let mut merged: Vec<(String, u64)> = s.ui.env.merged.iter().map(|(k, r)| (k.clone(), *r)).collect();
+    merged.sort();
+    (s.ui.env.foreign, merged)
+}
+
 fn state_mut(src: &mut Source) -> &mut s5_net::State {
     match src {
         Source::Live(net) => net.state_mut(),

@@ -107,6 +107,39 @@ pub struct Ui {
     clicked: Option<String>,
     applied_mode: Option<String>,
     sounds: Option<[sound::Sound; 2]>,
+    /// What the last `observe` read, while every environment was live.
+    seen: Option<Seen>,
+}
+
+/// Everything `observe` reads: settings, each environment's rows by address and revision, and
+/// what hides or flags a row. Unchanged, a pass finds nothing new, so it is skipped.
+#[derive(PartialEq)]
+struct Seen {
+    mode: String,
+    in_app: bool,
+    sources: Vec<(String, usize, u64, usize, usize, bool)>,
+    tags: HashMap<String, Vec<String>>,
+    env_keys: HashMap<String, String>,
+}
+
+/// Fixture rows change in place without a revision, so only live environments are remembered.
+fn seen(s: &App) -> Option<Seen> {
+    let mut sources = vec![];
+    for key in crate::env::keys(s) {
+        let src = crate::env::source(s, &key)?;
+        if !matches!(src, crate::data::Source::Live(_)) {
+            return None;
+        }
+        let st = src.state();
+        sources.push((key, std::ptr::from_ref(st) as usize, st.shell_revision, st.threads.as_ptr() as usize, st.archived.as_ptr() as usize, st.shell_ready));
+    }
+    Some(Seen {
+        mode: mode(s).to_owned(),
+        in_app: in_app(s),
+        sources,
+        tags: crate::shell::sidebar::hidden_tags(s),
+        env_keys: crate::shell::sidebar::env_keys(s),
+    })
 }
 
 fn mode(s: &App) -> &str {
@@ -248,6 +281,11 @@ fn poll_click(s: &mut App) -> bool {
 }
 
 fn observe(s: &mut App) -> bool {
+    let seen = seen(s);
+    if seen.is_some() && seen == s.ui.notify.seen {
+        return false;
+    }
+    s.ui.notify.seen = seen;
     let mode = mode(s).to_string();
     if s.ui.notify.applied_mode.as_deref() != Some(mode.as_str()) {
         s.ui.notify.applied_mode = Some(mode.clone());
@@ -676,6 +714,23 @@ mod tests {
     use super::*;
     use crate::data;
     use serde_json::json;
+
+    /// A pass over live environments is skipped only while nothing it reads moved.
+    #[test]
+    fn an_observation_is_skipped_only_while_the_live_rows_and_settings_hold() {
+        let mut s = App::new();
+        assert!(seen(&s).is_none(), "FAILED: fixture rows change in place, so they are always observed");
+        let mut net = s5_net::Net::offline();
+        *net.state_mut() = s.state().clone();
+        s.src = data::Source::Live(net);
+        let first = seen(&s);
+        assert!(first.is_some() && seen(&s) == first, "FAILED: unchanged live rows read the same");
+        s.src.net().expect("live").state_mut().shell_revision += 1;
+        assert!(seen(&s) != first, "FAILED: a shell change is observed");
+        let first = seen(&s);
+        s.client_settings.values.insert("notificationMode".into(), json!("notifications"));
+        assert!(seen(&s) != first, "FAILED: a mode change is observed");
+    }
 
     #[test]
     fn notifications_with_the_same_thread_id_keep_their_environment() {

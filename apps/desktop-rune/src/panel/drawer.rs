@@ -204,6 +204,8 @@ pub struct Ui {
     saved: Option<Value>,
     /// A height drag in progress: saved when it ends, not on every frame.
     resizing: bool,
+    /// When `persist` last compared the layouts with `saved`.
+    persist_checked: i64,
 }
 
 const STATE_FILE: &str = "terminal-state.json";
@@ -243,7 +245,7 @@ impl Ui {
 }
 
 /// Reads the saved layouts once, then writes them whenever they change (a drag, once it ends).
-pub(super) fn persist(app: &mut App) {
+pub(super) fn persist(app: &mut App, force: bool) {
     if cfg!(test) {
         return;
     }
@@ -256,7 +258,7 @@ pub(super) fn persist(app: &mut App) {
         ui.saved = Some(ui.to_json());
         return;
     }
-    if ui.resizing {
+    if ui.resizing || !super::persist_due(&mut ui.persist_checked, force) {
         return;
     }
     let next = ui.to_json();
@@ -759,7 +761,7 @@ fn cycle(app: &mut App, owner: Owner, thread: &str, id: &str, step: isize) -> bo
 
 /// Keeps the topbar toggle in step with the drawer of the thread on screen.
 pub fn poll(app: &mut App) -> bool {
-    persist(app);
+    persist(app, false);
     let reconciled = reconcile(app);
     reattach(app);
     let before = app.ui.chat.topbar.terminal_open;

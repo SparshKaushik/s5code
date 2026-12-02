@@ -175,6 +175,10 @@ pub fn on_wheel(s: &mut App, w: &WheelWatch, tx: &mut Tx) {
     s.ui.shell.swipe = swipe;
     if changed {
         tx.instant();
+    } else {
+        // The view reads only a tracking swipe: a plain scroll mustn't re-run it, or the
+        // transcript's `virtual_rows` can't remount alone.
+        tx.live_only();
     }
 }
 
@@ -184,10 +188,11 @@ pub fn poll(s: &mut App) -> bool {
     if !quiet || !matches!(s.ui.shell.swipe.gesture, Some(Gesture::Tracking { .. } | Gesture::Pending { .. })) {
         return false;
     }
+    let shown = tracking(s);
     let mut swipe = std::mem::take(&mut s.ui.shell.swipe);
     finish(&mut swipe, s);
     s.ui.shell.swipe = swipe;
-    true
+    shown
 }
 
 /// `SwipeIndicator`: a circle pinned to the main column's edge that peeks in up to half its

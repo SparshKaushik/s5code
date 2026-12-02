@@ -99,6 +99,8 @@ pub struct Ui {
     trails: std::collections::HashMap<(String, Surface), String>,
     /// What `right-panel.json` holds; `None` until the first poll reads it.
     saved: Option<Value>,
+    /// When `persist` last compared the layout with `saved`.
+    persist_checked: i64,
     pub waker: Option<Waker>,
     pub(crate) html_frames: html_frame::Frames,
     pub(crate) mcp_apps: mcp_app::Apps,
@@ -140,6 +142,7 @@ impl Default for Ui {
             stash_key: String::new(),
             trails: Default::default(),
             saved: None,
+            persist_checked: 0,
             waker: None,
             html_frames: Default::default(),
             mcp_apps: Default::default(),
@@ -837,7 +840,29 @@ pub(crate) fn write_state(path: &std::path::Path, value: &Value) -> bool {
     })
 }
 
-fn persist(app: &mut App) {
+/// How often the panel and drawer layouts are compared with what their files hold: each check
+/// serializes every thread's stash, too much for every frame. Closing the window writes at once.
+const PERSIST_EVERY_MS: i64 = 250;
+
+/// Whether a layout last compared at `checked` is due another comparison, noting it if so.
+fn persist_due(checked: &mut i64, force: bool) -> bool {
+    let now = crate::data::now_ms();
+    if !force && (now - *checked).abs() < PERSIST_EVERY_MS {
+        return false;
+    }
+    *checked = now;
+    true
+}
+
+/// Writes the panel and terminal layouts now, as the window closes.
+pub fn flush_layouts(app: &mut App) {
+    if matches!(app.src, crate::data::Source::Live(_)) {
+        drawer::persist(app, true);
+        persist(app, true);
+    }
+}
+
+fn persist(app: &mut App, force: bool) {
     if cfg!(test) {
         return;
     }
@@ -849,6 +874,9 @@ fn persist(app: &mut App) {
             ui.restore(&v);
         }
         ui.saved = Some(ui.to_json(open));
+        return;
+    }
+    if !persist_due(&mut ui.persist_checked, force) {
         return;
     }
     let next = ui.to_json(open);
@@ -921,8 +949,8 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut context_changed = false;
     if matches!(app.src, crate::data::Source::Live(_)) {
         // Terminal layouts load first, so a restored Terminal surface reuses its saved ids.
-        drawer::persist(app);
-        persist(app);
+        drawer::persist(app, false);
+        persist(app, false);
         context_changed |= switch_thread(app);
         let thread = diff_context(app).map(|(id, _)| id).unwrap_or_default();
         if app.ui.panel.thread != thread {
@@ -2190,6 +2218,14 @@ mod sheet_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layouts_are_compared_at_most_every_quarter_second_unless_the_window_closes() {
+        let mut checked = 0;
+        assert!(persist_due(&mut checked, false), "FAILED: the first check runs");
+        assert!(!persist_due(&mut checked, false), "FAILED: the next frame's waits");
+        assert!(persist_due(&mut checked, true), "FAILED: closing the window writes at once");
+    }
+
     #[test]
     fn the_launchers_profile_chevron_opens_its_menu_without_a_default_tab() {
         fn view(s: &App, _: &mut rune::Cx<App>) -> El {
