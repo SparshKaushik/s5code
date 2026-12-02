@@ -194,7 +194,7 @@ fn parent(s: &App) -> Option<(String, String)> {
     if id.is_empty() || data::s(lineage, "relationshipToParent") != "subagent" {
         return None;
     }
-    let title = s.state().threads.iter().find(|t| data::s(t, "id") == id).map(|t| data::s(t, "title")).filter(|t| !t.is_empty()).unwrap_or("Parent thread");
+    let title = s.state().thread_row(id).map(|t| data::s(t, "title")).filter(|t| !t.is_empty()).unwrap_or("Parent thread");
     Some((id.to_string(), title.to_string()))
 }
 
@@ -433,7 +433,7 @@ mod tests {
     use crate::{App, Route, data};
 
     fn title_of(s: &App, id: &str) -> String {
-        s.state().threads.iter().find(|t| data::s(t, "id") == id).map(|t| data::s(t, "title").to_string()).unwrap_or_default()
+        s.state().thread_row(id).map(|t| data::s(t, "title").to_string()).unwrap_or_default()
     }
 
     fn rename_to(s: &mut App, text: &str) {

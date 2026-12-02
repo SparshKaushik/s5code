@@ -2,11 +2,16 @@ use super::*;
 fn projection() -> Value {
     json!({"thread":{"id":"t","title":"kept"},"updatedAt":"old","runs":[],"attempts":[],"turnItems":[],"visibleTurnItems":[]})
 }
+/// Folds an event into `p` and, in the same step, into its typed model, which must then match
+/// the model read afresh from the folded `p`.
 fn event(p: &mut Value, ty: &str, payload: Value) {
-    projection::apply(
+    let mut typed = model::ThreadProjection::from_value(p);
+    projection::apply_with(
         p,
         &json!({"threadId":"t","type":ty,"payload":payload,"occurredAt":"now"}),
+        Some(&mut typed),
     );
+    assert_eq!(typed, model::ThreadProjection::from_value(p), "typed fold of {ty} agrees with the Value fold");
 }
 fn item(id: &str, ordinal: i32) -> Value {
     json!({"id":id,"threadId":"t","ordinal":ordinal,"runId":"r","type":"command_execution","output":"done"})
@@ -544,4 +549,70 @@ fn deferred_work_pages_fill_in_behind_their_anchor() {
     // Once nothing is deferred, a late reply changes nothing.
     assert_eq!(s.merge_work("t", "w1", "c2", &page(&[("x", 3)], Value::Null)), Ok(false));
     assert_eq!(ids(&s).len(), 6);
+}
+
+#[test]
+fn a_live_view_folds_its_typed_model_along_with_each_event() {
+    let mut view = ThreadView::live();
+    let mut p = projection();
+    p["turnItems"] = json!([item("a", 1)]);
+    p["visibleTurnItems"] = json!([{"visibility":"local","sourceThreadId":"t","sourceItemId":"a","position":0,"item":item("a", 1)}]);
+    view.fold(json!({"kind":"snapshot","snapshotSequence":1,"projection":p}));
+    let first = view.model();
+    assert!(Arc::ptr_eq(&first, &view.model()), "one build per revision");
+    drop(first);
+    let events = [
+        ("run.created", json!({"id":"r","status":"running","ordinal":1})),
+        ("turn-item.updated", item("b", 3)),
+        ("turn-item.updated", item("c", 2)),
+        ("turn-item.updated", json!({"id":"b","threadId":"t","ordinal":3,"runId":"r","type":"command_execution","output":"more"})),
+        ("runtime-request.updated", json!({"id":"q","kind":"approval","status":"pending"})),
+        ("subagent.updated", json!({"id":"s","childThreadId":"child","status":"running"})),
+        ("run-attempt.updated", json!({"id":"x","runId":"r","rootNodeId":"n","status":"superseded"})),
+        ("turn-item.updated", json!({"id":"i","threadId":"t","ordinal":4,"runId":"r","nodeId":"n","type":"run_interrupt_result"})),
+        ("turn-item.updated", json!({"id":"rq","threadId":"t","ordinal":5,"runId":"r","type":"run_interrupt_request"})),
+        ("run.updated", json!({"id":"r","status":"rolled_back"})),
+    ];
+    for (sequence, (ty, payload)) in events.into_iter().enumerate() {
+        let event = json!({"threadId":"t","type":ty,"payload":payload,"occurredAt":"now"});
+        view.fold(json!({"kind":"event","sequence":sequence + 2,"event":event}));
+        assert_eq!(*view.model(), model::ThreadProjection::from_value(&view.projection), "after {ty}");
+    }
+    let typed = view.model();
+    assert!(typed.visible.is_empty(), "the rolled-back run hides its items");
+    assert_eq!(typed.item("b").map(|i| i.ordinal), Some(3));
+    assert_eq!(typed.pending_requests().count(), 1);
+    assert!(!typed.running());
+
+    let mut state = State::live();
+    state.thread_views.insert("t".into(), view);
+    state.thread_views.get_mut("t").unwrap().history_cursor = Some("k".into());
+    let page = json!({"items":[{"visibility":"local","sourceThreadId":"t","sourceItemId":"old","position":0,"item":item("old", 0)}],"nextCursor":null,"hasMoreHistory":false});
+    state.merge_history("t", "k", &page);
+    let view = &state.thread_views["t"];
+    assert_eq!(*view.model(), model::ThreadProjection::from_value(&view.projection), "a merged page rebuilds the model");
+    assert_eq!(view.model().visible.len(), 1);
+}
+
+#[test]
+fn the_typed_shell_follows_folds_and_direct_edits() {
+    let (mut net, incoming, _commands) = offline();
+    net.state = State::live();
+    let thread = |id: &str, title: &str| json!({"id":id,"projectId":"p","title":title});
+    incoming.send(Incoming::Item(Route::Shell, json!({"kind":"snapshot","snapshot":{"snapshotSequence":1,"projects":[{"id":"p","title":"App"}],"threads":[thread("a","one")],"archivedThreads":[]}}))).unwrap();
+    net.drain();
+    let shell = net.state().shell();
+    assert!(Arc::ptr_eq(&shell, &net.state().shell()), "cached between changes");
+    assert_eq!(shell.thread("a").map(|t| &*t.title), Some("one"));
+    incoming.send(Incoming::Item(Route::Shell, json!({"kind":"thread.updated","sequence":2,"location":"active","thread":thread("a","two")}))).unwrap();
+    net.drain();
+    assert_eq!(net.state().shell().thread("a").map(|t| &*t.title), Some("two"));
+    net.state_mut().threads[0]["title"] = json!("three");
+    assert_eq!(net.state().shell().thread("a").map(|t| &*t.title), Some("three"));
+    let [_, threads, _] = net.shell_lists_mut();
+    threads.push(thread("b", "four"));
+    assert_eq!(net.state().shell().thread_position("b"), Some(1));
+    let mut copy = net.state().clone();
+    copy.threads[0]["title"] = json!("five");
+    assert_eq!(copy.shell().thread("a").map(|t| &*t.title), Some("five"), "a copy reads its own rows");
 }

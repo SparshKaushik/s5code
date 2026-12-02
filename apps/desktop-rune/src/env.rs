@@ -488,7 +488,7 @@ pub fn switch(s: &mut App, key: &str) {
     let Some(i) = s.ui.env.parked.iter().position(|(k, _)| k == key) else { return };
     let (_, next) = s.ui.env.parked.remove(i);
     let mut previous = std::mem::replace(&mut s.src, next);
-    strip(state_mut(&mut previous));
+    strip(&mut previous);
     let old = std::mem::replace(&mut s.ui.env.active, key.to_owned());
     s.ui.env.parked.push((old, previous));
     s.ui.env.merged.clear();
@@ -610,19 +610,16 @@ pub fn merge_stamp(s: &App) -> (usize, u64) {
     (s.ui.env.foreign, s.ui.env.merged.values().fold(0, |sum, revision| sum.wrapping_add(*revision)))
 }
 
-fn state_mut(src: &mut Source) -> &mut s5_net::State {
+/// The shell lists, edited without dropping a live connection's typed thread projections.
+fn lists(src: &mut Source) -> [&mut Vec<Value>; 3] {
     match src {
-        Source::Live(net) => net.state_mut(),
-        Source::Fixture(state) => state,
+        Source::Live(net) => net.shell_lists_mut(),
+        Source::Fixture(state) => [&mut state.projects, &mut state.threads, &mut state.archived],
     }
 }
 
-fn lists(state: &mut s5_net::State) -> [&mut Vec<Value>; 3] {
-    [&mut state.projects, &mut state.threads, &mut state.archived]
-}
-
-fn strip(state: &mut s5_net::State) {
-    for rows in lists(state) {
+fn strip(src: &mut Source) {
+    for rows in lists(src) {
         rows.retain(|r| r.get(TAG).is_none());
     }
 }
@@ -639,15 +636,14 @@ fn merge(s: &mut App) -> bool {
     if !moved && present == env.foreign {
         return false;
     }
-    let state = state_mut(&mut s.src);
-    strip(state);
+    strip(&mut s.src);
     env.owners.clear();
     env.merged.clear();
     env.foreign = 0;
     for (key, src) in &env.parked {
         let theirs = src.state();
         env.merged.insert(key.clone(), theirs.shell_revision);
-        let [projects, threads, archived] = lists(state);
+        let [projects, threads, archived] = lists(&mut s.src);
         for (from, into) in [(&theirs.projects, projects), (&theirs.threads, threads), (&theirs.archived, archived)] {
             for row in from {
                 let mut row = row.clone();

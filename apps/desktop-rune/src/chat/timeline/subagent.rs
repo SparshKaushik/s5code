@@ -316,7 +316,7 @@ fn resolve<'a>(thread: &Value, thread_id: &str, messages: &'a [Value], parent: O
 pub(super) fn opening<'a>(app: &'a App, thread_id: &str) -> Option<Opening<'a>> {
     let state = app.state();
     let p = &state.thread_views.get(thread_id)?.projection;
-    let thread = state.threads.iter().find(|r| s(r, "id") == thread_id).unwrap_or(&p["thread"]);
+    let thread = state.thread_row(thread_id).unwrap_or(&p["thread"]);
     let parent = s(&thread["lineage"], "parentThreadId");
     let parent = state.thread_views.get(parent).map(|v| rows::array(&v.projection, "subagents"));
     resolve(thread, thread_id, rows::array(p, "messages"), parent)
@@ -328,7 +328,7 @@ pub fn poll(app: &mut App) -> bool {
     let crate::Route::Thread(id) = app.frame_route() else { return false };
     let state = app.state();
     let Some(view) = state.thread_views.get(id) else { return false };
-    let Some(thread) = state.threads.iter().find(|r| s(r, "id") == id) else { return false };
+    let Some(thread) = state.thread_row(id) else { return false };
     let opens = crate::chat::subagent_bar::native(thread)
         && rows::array(&view.projection, "messages").iter().find(|m| s(m, "role") == "user").is_some_and(is_script_message);
     let parent = s(&thread["lineage"], "parentThreadId");

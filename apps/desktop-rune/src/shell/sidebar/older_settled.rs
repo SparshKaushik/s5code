@@ -146,14 +146,15 @@ pub(super) fn poll(s: &mut App) -> bool {
     }
     let cut = listed_cut(highest);
     let limit = settled_limit(ui);
-    let candidates = s.state().threads.iter().filter(|row| {
+    let candidate = |row: &serde_json::Value| {
         row["settledOverride"] == "settled"
             || ui
                 .patches
                 .get(crate::data::s(row, "id"))
                 .is_some_and(|patch| patch.settled == Some(true))
-    });
-    let listed = sidebar_threads(s, candidates)
+    };
+    let listed = sidebar_threads(s, candidate)
+        .into_iter()
         .filter(|thread| {
             !thread.hidden
                 && !thread.archived

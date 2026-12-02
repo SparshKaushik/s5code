@@ -28,7 +28,7 @@ fn wanted(app: &App) -> Option<String> {
         return None;
     }
     let Route::Thread(id) = app.frame_route() else { return None };
-    let thread = app.state().threads.iter().find(|t| s(t, "id") == id.as_str())?;
+    let thread = app.state().thread_row(id.as_str())?;
     (!thread["latestRunId"].is_null()).then(|| id.clone())
 }
 
@@ -75,7 +75,7 @@ fn current(app: &App) -> Option<(String, String)> {
         Some(fixture) => fixture,
         None => app.src.net_ref()?.resource(METHOD, json!({"threadId": thread}))?,
     };
-    let shell = app.state().threads.iter().find(|t| s(t, "id") == thread)?;
+    let shell = app.state().thread_row(&thread)?;
     let projection = &app.state().thread_views.get(&thread)?.projection;
     let runs = projection["runs"].as_array().map(Vec::as_slice).unwrap_or_default();
     let run = crate::chat::timeline::announced_run(projection);

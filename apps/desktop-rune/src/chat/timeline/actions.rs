@@ -468,7 +468,7 @@ pub fn assistant(app: &App, thread: &str, item: &Value, t: &T) -> El {
 }
 
 fn fork_from(app: &mut App, thread: &str, run: &str) {
-    let title = app.state().threads.iter().find(|t| s(t, "id") == thread).map(|t| s(t, "title").to_owned()).unwrap_or_default();
+    let title = app.state().thread_row(thread).map(|t| s(t, "title").to_owned()).unwrap_or_default();
     let target = s5_net::uuid();
     let Some(net) = app.src.net() else { return };
     let rpc = net.dispatch(json!({

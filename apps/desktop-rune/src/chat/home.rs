@@ -75,7 +75,7 @@ pub fn default_project(s: &App) -> Option<&Value> {
     if let Some(stamp) = stamp
         && let Some(id) = DEFAULT.with_borrow(|d| d.as_ref().filter(|(at, _)| *at == stamp).map(|(_, id)| id.clone()))
     {
-        return id.and_then(|id| st.projects.iter().find(|p| data::s(p, "id") == id));
+        return id.and_then(|id| st.project_row(&id));
     }
     let found = most_active(st);
     if let Some(stamp) = stamp {

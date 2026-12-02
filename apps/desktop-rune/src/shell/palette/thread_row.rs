@@ -122,7 +122,7 @@ pub(super) fn subtitle(s: &App, t: &T, v: &Value, th: &Thread, current: bool) ->
     let muted = t.c.contrast_muted_foreground.alpha_mul(0.7);
     let meta = |glyph: &'static rune::Icon| icon(glyph, 12.0).color(muted).shrink();
     let state = s.state();
-    let project = state.projects.iter().find(|p| data::s(p, "id") == th.project_id);
+    let project = state.project_row(&th.project_id);
     let title = project.map(|p| data::s(p, "title").trim()).filter(|t| !t.is_empty());
     let branch = th.branch.as_deref().map(str::trim).filter(|b| !b.is_empty());
     let driver = crate::chat::composer::provider(s, &th.provider).map(|p| data::s(p, "driver").to_owned());

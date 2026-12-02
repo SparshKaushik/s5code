@@ -138,7 +138,7 @@ fn snapshots(s: &App) -> Vec<Snapshot> {
 
 pub fn poll(s: &mut App) -> bool {
     let open = match s.frame_route() {
-        Route::Thread(id) => s.state().threads.iter().find(|v| crate::data::s(v, "id") == id).map(|v| logic::thread_key(&env::of(s, v), id)),
+        Route::Thread(id) => s.state().thread_row(id).map(|v| logic::thread_key(&env::of(s, v), id)),
         _ => None,
     };
     // Rows only change with a shell revision; nothing to say until one does.

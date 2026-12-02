@@ -387,7 +387,7 @@ pub(crate) fn upcoming_label(app: &App, iso: &str) -> String {
 }
 
 fn shell_row<'a>(app: &'a App, thread: &str) -> Option<&'a Value> {
-    app.state().threads.iter().find(|r| s(r, "id") == thread)
+    app.state().thread_row(thread)
 }
 
 fn toggle_recovery(app: &mut App, thread: &str, action: Action) {

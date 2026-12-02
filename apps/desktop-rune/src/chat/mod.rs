@@ -110,10 +110,9 @@ fn decode_route(v: &serde_json::Value) -> Option<Route> {
 
 fn route_exists(s: &App, route: &Route) -> bool {
     let state = s.state();
-    let has = |list: &[serde_json::Value], id: &str| list.iter().any(|v| crate::data::s(v, "id") == id);
     match route {
-        Route::Thread(id) => has(&state.threads, id) || has(&state.archived, id),
-        Route::Home { project_id: Some(id) } => has(&state.projects, id),
+        Route::Thread(id) => state.thread_row(id).is_some() || state.archived_row(id).is_some(),
+        Route::Home { project_id: Some(id) } => state.project_row(id).is_some(),
         _ => true,
     }
 }

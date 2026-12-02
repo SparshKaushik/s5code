@@ -424,7 +424,7 @@ fn watch_queued_edit(s: &mut App) -> bool {
     if runs.iter().any(|r| r["id"] == run.as_str() && r["status"] == "queued") {
         return false;
     }
-    let title = s.state().threads.iter().find(|t| data::s(t, "id") == thread).map(|t| data::s(t, "title").to_owned());
+    let title = s.state().thread_row(&thread).map(|t| data::s(t, "title").to_owned());
     let place = title.filter(|t| !t.is_empty()).map_or_else(String::new, |t| format!(" in \u{201c}{t}\u{201d}"));
     const TITLE: &str = "Queued message is no longer queued";
     match end_queued_edit(s) {
@@ -657,7 +657,7 @@ pub struct Ctx<'a> {
 pub fn ctx(s: &App) -> Ctx<'_> {
     match route(s) {
         Route::Thread(id) => {
-            let thread = s.state().threads.iter().find(|t| data::s(t, "id") == id);
+            let thread = s.state().thread_row(&id);
             let project = thread.and_then(|t| project_by_id(s, data::s(t, "projectId")));
             Ctx { thread, project }
         }
@@ -666,7 +666,7 @@ pub fn ctx(s: &App) -> Ctx<'_> {
 }
 
 pub fn project_by_id<'a>(s: &'a App, id: &str) -> Option<&'a Value> {
-    s.state().projects.iter().find(|p| data::s(p, "id") == id)
+    s.state().project_row(id)
 }
 
 pub fn providers(s: &App) -> &[Value] {

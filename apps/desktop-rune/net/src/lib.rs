@@ -2,7 +2,8 @@
 //! shell/config/thread streams folded into plain state, and the commands the UI sends.
 //!
 //! Rows stay `serde_json::Value` exactly as the server encodes them (see
-//! `packages/contracts/src/orchestrationV2.ts`), so the UI reads the same field names the web does.
+//! `packages/contracts/src/orchestrationV2.ts`), so the UI reads the same field names the web does;
+//! [`State::shell`] and [`ThreadView::model`] give the same rows typed (see [`model`]).
 //! Network I/O runs on background threads; the UI thread calls [`Net::drain`] from its poll hook
 //! and gets woken through the callback passed to [`Net::connect`].
 
@@ -32,6 +33,21 @@ pub struct ThreadView {
     /// A bounded snapshot's opaque cursor for the page before its window.
     pub history_cursor: Option<String>,
     pub has_more_history: bool,
+    /// [`ThreadView::model`]'s cache, by `revision`.
+    #[doc(hidden)]
+    pub derived: model::Derived<u64, model::ThreadProjection>,
+}
+
+impl ThreadView {
+    /// A view its [`Net`] folds, so its typed model can be cached between changes.
+    fn live() -> ThreadView {
+        ThreadView { derived: model::Derived::live(), ..ThreadView::default() }
+    }
+
+    /// The projection, typed: built once per revision, then folded along with each event.
+    pub fn model(&self) -> Arc<model::ThreadProjection> {
+        self.derived.get(self.revision, || model::ThreadProjection::from_value(&self.projection))
+    }
 }
 
 /// A thread read through a peer link, kept apart from the owner's direct projection.
@@ -70,6 +86,56 @@ pub struct State {
     /// The trace ID of the failure behind `Conn::Closed`, from the relay or the server's
     /// `traceparent`, so a failure can be reported. Cleared once connected.
     pub conn_trace: Option<String>,
+    /// [`State::shell`]'s cache.
+    shell_model: model::Derived<ShellKey, model::Shell>,
+}
+
+/// The shell revision and each list's buffer and length: any fold or list swap changes it.
+type ShellKey = (u64, [(usize, usize); 3]);
+
+impl State {
+    /// A state its [`Net`] folds, so typed views of it can be cached between changes.
+    fn live() -> State {
+        State { shell_model: model::Derived::live(), ..State::default() }
+    }
+
+    /// `projects`, `threads` and `archived`, typed and indexed by id.
+    pub fn shell(&self) -> Arc<model::Shell> {
+        let key = (self.shell_revision, [&self.projects, &self.threads, &self.archived].map(|rows| (rows.as_ptr() as usize, rows.len())));
+        self.shell_model.get(key, || model::Shell::new(&self.projects, &self.threads, &self.archived))
+    }
+
+    /// The first active thread row with this id, in any environment (`threads.find(id)`).
+    pub fn thread_row(&self, id: &str) -> Option<&Value> {
+        self.row(&self.threads, id, model::Shell::thread_position)
+    }
+
+    /// The first archived thread row with this id.
+    pub fn archived_row(&self, id: &str) -> Option<&Value> {
+        self.row(&self.archived, id, model::Shell::archived_position)
+    }
+
+    /// The first project row with this id, in any environment.
+    pub fn project_row(&self, id: &str) -> Option<&Value> {
+        self.row(&self.projects, id, model::Shell::project_position)
+    }
+
+    /// A row by id through the typed shell's index; a state nothing keeps typed is scanned, which
+    /// costs less than typing it for one lookup.
+    fn row<'a>(&self, rows: &'a [Value], id: &str, position: fn(&model::Shell, &str) -> Option<usize>) -> Option<&'a Value> {
+        if !self.shell_model.is_live() {
+            return rows.iter().find(|row| row["id"].as_str().unwrap_or("") == id);
+        }
+        position(&*self.shell(), id).and_then(|i| rows.get(i))
+    }
+
+    /// Drops every typed view, for a caller about to edit the rows directly.
+    fn forget_derived(&mut self) {
+        self.shell_model.clear();
+        for view in self.thread_views.values_mut() {
+            view.derived.clear();
+        }
+    }
 }
 
 pub use auth::{Auth, Dpop};
@@ -79,6 +145,7 @@ pub type Reply = Result<Value, Value>;
 
 mod auth;
 pub mod cloud;
+pub mod model;
 pub mod older_settled;
 mod pairing;
 mod projection;
@@ -134,6 +201,7 @@ impl Default for State {
             shell_revision: 0,
             keybindings_revision: 0,
             conn_trace: None,
+            shell_model: model::Derived::default(),
         }
     }
 }
@@ -176,7 +244,7 @@ impl Net {
             })
         });
         Self {
-            state: State::default(),
+            state: State::live(),
             tx,
             rx,
             replies: HashMap::new(),
@@ -199,7 +267,7 @@ impl Net {
         let (tx, _) = mpsc::channel();
         let (incoming_tx, rx) = mpsc::channel();
         Self {
-            state: State::default(),
+            state: State::live(),
             tx,
             rx,
             replies: HashMap::new(),
@@ -224,7 +292,7 @@ impl Net {
         let (incoming_tx, rx) = mpsc::channel();
         std::thread::spawn(move || commands.into_iter().for_each(drop));
         Self {
-            state: State::default(),
+            state: State::live(),
             tx,
             rx,
             replies: HashMap::new(),
@@ -332,8 +400,16 @@ impl Net {
     pub fn state(&self) -> &State {
         &self.state
     }
+    /// The state to edit directly. Typed views ([`State::shell`], [`ThreadView::model`]) are
+    /// dropped and rebuilt on their next read.
     pub fn state_mut(&mut self) -> &mut State {
+        self.state.forget_derived();
         &mut self.state
+    }
+    /// The shell lists to edit directly, keeping the thread views' typed models.
+    pub fn shell_lists_mut(&mut self) -> [&mut Vec<Value>; 3] {
+        self.state.shell_model.clear();
+        [&mut self.state.projects, &mut self.state.threads, &mut self.state.archived]
     }
     /// Moves finished replies and stream chunks to `to`, where the UI polls for them.
     pub fn hand_off(&mut self, to: &mut Net) {
@@ -345,7 +421,7 @@ impl Net {
     pub fn watch_linked_thread(&mut self, environment: &str, thread: &str) -> u64 {
         let watch = next_id();
         let route = Route::LinkedThread { watch, environment: environment.to_owned(), thread: thread.to_owned() };
-        self.linked_threads.insert(watch, (route.clone(), LinkedThreadView::default()));
+        self.linked_threads.insert(watch, (route.clone(), LinkedThreadView { thread: ThreadView::live(), ..LinkedThreadView::default() }));
         let _ = self.tx.send(Command::Watch(route));
         watch
     }
@@ -367,7 +443,7 @@ impl Net {
         }
         self.state
             .thread_views
-            .insert(thread_id.to_owned(), ThreadView::default());
+            .insert(thread_id.to_owned(), ThreadView::live());
         let _ = self
             .tx
             .send(Command::Watch(Route::Thread(thread_id.to_owned())));
@@ -841,12 +917,14 @@ impl ThreadView {
                 }
                 self.projection = fresh;
                 self.revision += 1;
+                self.derived.clear();
             }
             "synchronized" => self.synchronized = true,
             "event" => {
                 let seq = item["sequence"].as_u64().unwrap_or(0);
                 if seq > self.sequence {
-                    projection::apply(&mut self.projection, &item["event"]);
+                    let typed = self.derived.advance(&self.revision, self.revision + 1);
+                    projection::apply_with(&mut self.projection, &item["event"], typed);
                     self.sequence = seq;
                     self.revision += 1;
                 }
