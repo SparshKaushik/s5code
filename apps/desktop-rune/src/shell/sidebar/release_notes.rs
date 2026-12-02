@@ -343,7 +343,7 @@ fn bullet(item: &str, t: &T) -> El {
         }
         None => text(item.to_owned()),
     };
-    row().gap(6.0).child(text("•").font(theme::TEXT_XS).color(t.c.muted_foreground)).child(body.font(theme::TEXT_XS).color(t.c.foreground).wrap().grow(1.0).shrink())
+    row().gap(6.0).child(text("•").font(theme::TEXT_XS).color(t.c.muted_foreground)).child(body.font(theme::TEXT_XS).color(t.c.foreground).wrap_anywhere().grow(1.0).shrink())
 }
 
 /// `SidebarUpdateReleaseNotes`, anchored over the pill.
@@ -383,14 +383,14 @@ pub fn view(s: &App, t: &T, on_hover: fn(&mut App, bool), layers: &mut Vec<El>) 
             section = section.child(text(label).font(theme::XS_MEDIUM).color(t.c.foreground));
         }
         if let Some(intro) = &note.intro {
-            section = section.child(text(intro.clone()).font(theme::TEXT_XS).color(t.c.foreground).wrap());
+            section = section.child(text(intro.clone()).font(theme::TEXT_XS).color(t.c.foreground).wrap_anywhere());
         } else {
             for item in &note.items {
                 section = section.child(bullet(item, t));
             }
         }
         if let Some(footer) = &note.footer {
-            section = section.child(text(footer.clone()).font(theme::XS_MEDIUM).wrap());
+            section = section.child(text(footer.clone()).font(theme::XS_MEDIUM).wrap_anywhere());
         }
         let omitted = note.total_items.saturating_sub(note.items.len());
         let label = note.stats.clone().unwrap_or_else(|| match omitted {

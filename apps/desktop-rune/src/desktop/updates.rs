@@ -752,7 +752,7 @@ pub fn confirm(s: &App, t: &T, layers: &mut Vec<El>) {
         .on_close(close);
     if let Some(notes) = notes {
         let notes: String = notes.chars().take(1200).collect();
-        dialog = dialog.child(text(notes).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap().max_h(240.0));
+        dialog = dialog.child(text(notes).font(theme::TEXT_SM).color(t.c.muted_foreground).wrap_anywhere().w_full().max_h(240.0));
     }
     dialog
         .child(
@@ -799,7 +799,8 @@ fn fixture(s: &mut App, status: Status, staged: bool) {
     ui.fixture = true;
     ui.release = Some(Release {
         version: "0.1.3".into(),
-        notes: "Faster device streaming, a Speech menu, and fixes for notifications.".into(),
+        // Alpha notes end in a compare URL with no spaces, which must wrap inside the dialog.
+        notes: "Faster device streaming, a Speech menu, and fixes for notifications.\nChanges: https://github.com/SparshKaushik/s5code/compare/99b1992084000429b6946f1cebf2323eaf7750d1...d8589e5eba4116b59ae7613c8967bae1e684f4a3".into(),
         url: String::new(),
         name: "S5-Code-Rune-0.1.3-macos-arm64.zip".into(),
         sha256: "0".repeat(64),
