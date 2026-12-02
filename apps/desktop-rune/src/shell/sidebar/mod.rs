@@ -2260,7 +2260,10 @@ mod tests {
     fn live_rows_parse_once_until_a_row_a_patch_or_the_scope_changes() {
         let mut s = App::new();
         let mut net = s5_net::Net::offline();
-        *net.state_mut() = s.state().clone();
+        // The fixture's rows in the connection's own state, which caches its typed shell.
+        let (projects, threads, archived) = (s.state().projects.clone(), s.state().threads.clone(), s.state().archived.clone());
+        let state = net.state_mut();
+        (state.projects, state.threads, state.archived) = (projects, threads, archived);
         s.src = crate::data::Source::Live(net);
         let first = Model::build(&s).threads;
         assert!(std::rc::Rc::ptr_eq(&first, &Model::build(&s).threads), "FAILED: unchanged rows are parsed once");
