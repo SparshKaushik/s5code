@@ -80,9 +80,34 @@ pub(super) fn override_explanation(kind: &str) -> &'static str {
     }
 }
 
+thread_local! {
+    /// Whether any live row asks its parent, by the rows it read: the poll and the view ask
+    /// every frame, and almost always none does.
+    static ANY_ASKS: std::cell::Cell<Option<(crate::data::RowsStamp, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+fn any_asks(app: &App) -> bool {
+    let threads = &app.state().threads;
+    let stamp = crate::data::rows_stamp(app, threads);
+    if let Some(stamp) = stamp
+        && let Some((seen, asks)) = ANY_ASKS.get()
+        && seen == stamp
+    {
+        return asks;
+    }
+    let asks = threads.iter().any(asks_parent);
+    if let Some(stamp) = stamp {
+        ANY_ASKS.set(Some((stamp, asks)));
+    }
+    asks
+}
+
 /// The route thread's children on this environment that ask; answers go through `App::src`.
 fn asking(app: &App) -> Vec<&Value> {
     let Route::Thread(parent) = app.frame_route() else { return Vec::new() };
+    if !any_asks(app) {
+        return Vec::new();
+    }
     children(&app.state().threads, parent).into_iter().filter(|c| env::of(app, c) == app.ui.env.active).collect()
 }
 

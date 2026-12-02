@@ -666,22 +666,17 @@ pub fn ctx(s: &App) -> Ctx<'_> {
     }
 }
 
-/// The live rows a lookup read, by address and revision, plus what `env::merge` copied in.
-type RowsStamp = (usize, u64, usize, usize, (usize, u64));
-
 thread_local! {
     /// Where `ctx` last found the routed thread and its project: the composer, the details pane
     /// and their polls ask many times a frame, and each ask scanned every row.
-    static THREAD_AT: std::cell::Cell<Option<(RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
-    static PROJECT_AT: std::cell::Cell<Option<(RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
+    static THREAD_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
+    static PROJECT_AT: std::cell::Cell<Option<(data::RowsStamp, usize)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The first of `rows` whose id is `id`, read at the index it was found at while the live rows
 /// are unchanged. Fixture rows change in place without a revision, so they are always scanned.
-fn remembered_row<'a>(s: &App, rows: &'a [Value], id: &str, at: &'static std::thread::LocalKey<std::cell::Cell<Option<(RowsStamp, usize)>>>) -> Option<&'a Value> {
-    let st = s.state();
-    let stamp = matches!(s.src, data::Source::Live(_))
-        .then(|| (std::ptr::from_ref(st) as usize, st.shell_revision, rows.as_ptr() as usize, rows.len(), crate::env::merge_stamp(s)));
+fn remembered_row<'a>(s: &App, rows: &'a [Value], id: &str, at: &'static std::thread::LocalKey<std::cell::Cell<Option<(data::RowsStamp, usize)>>>) -> Option<&'a Value> {
+    let stamp = data::rows_stamp(s, rows);
     if let Some(stamp) = stamp
         && let Some((seen, i)) = at.get()
         && seen == stamp

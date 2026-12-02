@@ -34,6 +34,16 @@ impl Source {
     }
 }
 
+/// The active source's `rows` (one of its lists) by address, length and shell revision, plus what
+/// `env::merge` copied in: a lookup over them may be remembered while this holds. `None` for
+/// fixtures, whose rows change in place without a revision.
+pub type RowsStamp = (usize, u64, usize, usize, (usize, u64));
+
+pub fn rows_stamp(s: &crate::App, rows: &[Value]) -> Option<RowsStamp> {
+    let st = s.state();
+    matches!(s.src, Source::Live(_)).then(|| (std::ptr::from_ref(st) as usize, st.shell_revision, rows.as_ptr() as usize, rows.len(), crate::env::merge_stamp(s)))
+}
+
 pub fn empty_state() -> State {
     State::default()
 }
