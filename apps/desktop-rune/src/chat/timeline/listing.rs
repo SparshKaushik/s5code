@@ -749,8 +749,19 @@ impl Session {
             from = Some(k - 1);
             region = Some(self.parts[k - 1].base);
         }
+        // A page that landed above a list holding its top derives with the old first span, whose
+        // first row needn't have opened a turn.
+        let mut head = (shift > 0 && self.top() == shift).then(|| end(0));
+        if head.is_some() && (from == Some(0) || last == 0) {
+            (head, from, region) = (None, Some(0), Some(0));
+        }
         let mut slots = Vec::with_capacity(self.parts.len() + 1);
-        for (k, placed) in self.parts.iter().enumerate().take(from.unwrap_or(last + 1)) {
+        if let Some(h) = head {
+            for r in split(&cuts(visible, 0..h), 0..h) {
+                slots.push(Slot::New(r.start, r.len(), scan(&visible[r])));
+            }
+        }
+        for (k, placed) in self.parts.iter().enumerate().take(from.unwrap_or(last + 1)).skip(usize::from(head.is_some())) {
             if dirty.iter().any(|r| hit(k, r)) {
                 slots.push(Slot::Dirty(placed.clone(), scan(&visible[placed.base..placed.base + placed.span.len])));
             } else {
