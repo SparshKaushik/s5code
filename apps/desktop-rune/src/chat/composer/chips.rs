@@ -218,25 +218,40 @@ pub fn outgoing(edit: &TextEdit, contexts: &[Value]) -> (String, Vec<Value>) {
     (out, used)
 }
 
-/// The draft-only field tying an image chip's record to its queued file; binding at send swaps
-/// it for the stored attachment's id.
+/// The draft-only field tying an attachment chip's record to its queued file; binding at send
+/// swaps it for the stored attachment's id.
 pub const LOCAL_PATH: &str = "localPath";
+
+fn attachment_record(kind: &str, path: &str) -> Value {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    json!({
+        "version": 1, "kind": kind, "contextId": context_id(kind, &s5_net::uuid()),
+        "label": sanitize_label(name, kind), "name": name, LOCAL_PATH: path,
+    })
+}
 
 /// imageContextReference: the record behind a queued image's inline chip.
 pub fn image(path: &str) -> Value {
+    attachment_record("image", path)
+}
+
+/// fileContextReference: the record behind a queued file's inline chip.
+pub fn file(path: &str) -> Value {
+    attachment_record("file", path)
+}
+
+/// The record a queued `path` takes: an image's for a picture, else a file's.
+pub fn attachment(path: &str) -> Value {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    json!({
-        "version": 1, "kind": "image", "contextId": context_id("image", &s5_net::uuid()),
-        "label": sanitize_label(name, "image"), "name": name, LOCAL_PATH: path,
-    })
+    if super::attachments::is_image(name) { image(path) } else { file(path) }
 }
 
 fn local_path(record: &Value) -> Option<&str> {
     record.get(LOCAL_PATH).and_then(Value::as_str)
 }
 
-/// The image record queued for `path`, if the draft has one.
-pub fn image_for<'a>(contexts: &'a [Value], path: &str) -> Option<&'a Value> {
+/// The image or file record queued for `path`, if the draft has one.
+pub fn record_for<'a>(contexts: &'a [Value], path: &str) -> Option<&'a Value> {
     contexts.iter().find(|r| local_path(r) == Some(path))
 }
 
@@ -255,9 +270,9 @@ pub fn has_text(edit: &TextEdit) -> bool {
     !edit.text[at..].trim().is_empty()
 }
 
-/// Puts a chip per image at the caret (inlineContextReferenceReplacement): a space before when the
-/// caret follows a word, the chips space-separated, a space after.
-pub fn insert_images(edit: &mut TextEdit, records: &[Value]) {
+/// Puts a chip per attachment at the caret (inlineContextReferenceReplacement): a space before
+/// when the caret follows a word, the chips space-separated, a space after.
+pub fn insert_attachments(edit: &mut TextEdit, records: &[Value]) {
     if records.is_empty() {
         return;
     }
@@ -266,7 +281,7 @@ pub fn insert_images(edit: &mut TextEdit, records: &[Value]) {
         edit.insert(" ");
     }
     for record in records {
-        edit.insert_pill(pill_id(record), &sanitize_label(s(record, "label"), "image"));
+        edit.insert_pill(pill_id(record), &sanitize_label(s(record, "label"), s(record, "kind")));
         edit.insert(" ");
     }
 }
@@ -295,34 +310,53 @@ pub fn strip(edit: &mut TextEdit, record: &Value) {
     }
 }
 
-/// The image records a send carries: one per queued image that goes (web binds every
-/// attachment), its chip's record when it has one. A picked element's crop stays with its chip.
-pub fn attached_images(contexts: &[Value], paths: &[String]) -> Vec<Value> {
+/// reconcileAttachmentContextReferences: a queued file goes with its deleted chip and comes
+/// back when undo restores the chip; images outlive theirs. A file record lives in the draft
+/// only once its chip went in, so a file never chipped stays. Returns whether a file moved.
+pub fn reconcile_files(edit: &TextEdit, contexts: &[Value], attachments: &mut Vec<String>) -> bool {
+    let mut changed = false;
+    for record in contexts.iter().filter(|r| s(r, "kind") == "file") {
+        let Some(path) = local_path(record) else { continue };
+        let queued = attachments.iter().any(|a| a == path);
+        if queued != shows(edit, record) {
+            if queued {
+                attachments.retain(|a| a != path);
+            } else {
+                attachments.push(path.to_owned());
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The image and file records a send carries: one per queued attachment that goes (web binds
+/// every attachment), its chip's record when it has one. A picked element's crop stays with
+/// its chip.
+pub fn attached(contexts: &[Value], paths: &[String]) -> Vec<Value> {
     paths
         .iter()
-        .filter(|p| {
-            let name = p.rsplit(['/', '\\']).next().unwrap_or(p.as_str());
-            super::attachments::is_image(name) && !name.starts_with("preview-annotation-")
-        })
-        .map(|p| image_for(contexts, p).cloned().unwrap_or_else(|| image(p)))
+        .filter(|p| !p.rsplit(['/', '\\']).next().unwrap_or(p.as_str()).starts_with("preview-annotation-"))
+        .map(|p| record_for(contexts, p).cloned().unwrap_or_else(|| attachment(p)))
         .collect()
 }
 
-/// BoundComposerAttachment: each image record takes the id, type and size of the attachment
-/// stored from its file, `paths[i]` being where `stored[i]` came from. A record whose file was not
-/// stored as an image goes.
-pub fn bind_images(records: &mut Vec<Value>, paths: &[String], stored: &[Value]) {
+/// BoundComposerAttachment (attachmentContextRecord): each record takes the id, type and size of
+/// the attachment stored from its file, `paths[i]` being where `stored[i]` came from. A record
+/// whose file was not stored, or an image's stored only as a file, goes.
+pub fn bind(records: &mut Vec<Value>, paths: &[String], stored: &[Value]) {
     records.retain_mut(|record| {
         let Some(path) = local_path(record) else { return true };
-        let Some(at) = paths.iter().position(|p| p == path).and_then(|i| stored.get(i)).filter(|a| s(a, "type") != "file") else {
+        let kind = s(record, "kind").to_owned();
+        let Some(at) = paths.iter().position(|p| p == path).and_then(|i| stored.get(i)).filter(|a| kind == "file" || s(a, "type") != "file") else {
             return false;
         };
         let mut bound = json!({
-            "version": 1, "kind": "image", "contextId": s(record, "contextId"),
-            "label": sanitize_label(s(record, "label"), "image"), "attachmentId": s(at, "id"),
+            "version": 1, "kind": kind, "contextId": s(record, "contextId"),
+            "label": sanitize_label(s(record, "label"), &kind), "attachmentId": s(at, "id"),
             "name": s(at, "name"), "mimeType": s(at, "mimeType"), "sizeBytes": at["sizeBytes"],
         });
-        if at["source"].is_object() {
+        if kind == "image" && at["source"].is_object() {
             bound["source"] = at["source"].clone();
         }
         *record = bound;
@@ -330,21 +364,22 @@ pub fn bind_images(records: &mut Vec<Value>, paths: &[String], stored: &[Value])
     });
 }
 
-/// A rewound message's image records, back on the copies its attachments downloaded to
-/// (`files[i]` from `attachments[i]`); one whose image did not come back goes, so its chip
-/// reads as its name.
-pub fn rebind_images(records: &[Value], attachments: &[Value], files: &[String]) -> Vec<Value> {
+/// A rewound message's image and file records, back on the copies its attachments downloaded
+/// to (`files[i]` from `attachments[i]`); one whose attachment did not come back goes, so its
+/// chip reads as its name.
+pub fn rebind(records: &[Value], attachments: &[Value], files: &[String]) -> Vec<Value> {
     records
         .iter()
         .filter_map(|record| {
-            if s(record, "kind") != "image" {
+            let kind = s(record, "kind");
+            if kind != "image" && kind != "file" {
                 return Some(record.clone());
             }
             let at = attachments.iter().position(|a| !s(a, "id").is_empty() && s(a, "id") == s(record, "attachmentId"))?;
             let path = files.get(at)?;
-            let mut copy = image(path);
+            let mut copy = attachment_record(kind, path);
             copy["contextId"] = record["contextId"].clone();
-            copy["label"] = json!(sanitize_label(s(record, "label"), "image"));
+            copy["label"] = json!(sanitize_label(s(record, "label"), kind));
             Some(copy)
         })
         .collect()
@@ -1110,7 +1145,7 @@ mod tests {
         assert_eq!((s(&shot, "label"), s(&shot, "name"), s(&shot, LOCAL_PATH)), ("shot one.png", "shot one.png", "/tmp/shot one.png"));
         let mut edit = TextEdit::new("Look at");
         edit.set_caret(7);
-        insert_images(&mut edit, &[shot.clone(), shot.clone()]);
+        insert_attachments(&mut edit, &[shot.clone(), shot.clone()]);
         let (text, used) = outgoing(&edit, std::slice::from_ref(&shot));
         let chip = format!("![shot one.png](t3-context://v1/image/{})", s(&shot, "contextId"));
         assert_eq!(text, format!("Look at {chip} {chip} "), "FAILED: a space before the chips after a word, one after each");
@@ -1125,38 +1160,71 @@ mod tests {
     }
 
     #[test]
-    fn every_queued_image_sends_a_record_bound_to_its_stored_attachment() {
+    fn every_queued_attachment_sends_a_record_bound_to_its_stored_attachment() {
         let chip = image("/q/chip.png");
-        let paths = ["/q/chip.png", "/q/plain.png", "/q/notes.txt", "/q/preview-annotation-a1.png"].map(str::to_owned);
-        let mut records = attached_images(std::slice::from_ref(&chip), &paths);
-        assert_eq!(records.len(), 2, "FAILED: files and a picked element's crop carry no image record");
-        assert_eq!(records[0], chip, "FAILED: a chip's image keeps its record");
-        assert_eq!(s(&records[1], LOCAL_PATH), "/q/plain.png");
+        let notes = file("/q/notes.txt");
+        let paths = ["/q/chip.png", "/q/plain.png", "/q/notes.txt", "/q/raw.log", "/q/preview-annotation-a1.png"].map(str::to_owned);
+        let mut records = attached(&[chip.clone(), notes.clone()], &paths);
+        assert_eq!(records.len(), 4, "FAILED: a picked element's crop carries no record");
+        assert_eq!((&records[0], &records[2]), (&chip, &notes), "FAILED: a chip's attachment keeps its record");
+        assert_eq!((s(&records[1], "kind"), s(&records[1], LOCAL_PATH)), ("image", "/q/plain.png"));
+        assert_eq!((s(&records[3], "kind"), s(&records[3], LOCAL_PATH)), ("file", "/q/raw.log"), "FAILED: a file without a chip sends a file record");
+        assert!(s(&records[3], "contextId").starts_with("file_"));
         let terminal = terminal("t1", "Terminal 1", 1, 1, "ls");
         records.push(terminal.clone());
-        // The stored list puts inline images first; the plain image was stored as a file.
+        // The stored list puts inline images first; the plain image was stored as a file, and
+        // the log never was.
         let stored = [
             json!({"type": "image", "id": "att-1", "name": "chip.png", "mimeType": "image/png", "sizeBytes": 70, "source": {"app": "Safari"}}),
             json!({"type": "file", "id": "att-2", "name": "plain.png", "mimeType": "image/png", "sizeBytes": 90}),
+            json!({"type": "file", "id": "att-3", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 5, "source": {"app": "Safari"}}),
         ];
-        bind_images(&mut records, &["/q/chip.png".to_owned(), "/q/plain.png".to_owned()], &stored);
-        let bound = json!({
+        bind(&mut records, &["/q/chip.png", "/q/plain.png", "/q/notes.txt"].map(str::to_owned), &stored);
+        let image_bound = json!({
             "version": 1, "kind": "image", "contextId": s(&chip, "contextId"), "label": "chip.png",
             "attachmentId": "att-1", "name": "chip.png", "mimeType": "image/png", "sizeBytes": 70, "source": {"app": "Safari"},
         });
-        assert_eq!(records, vec![bound, terminal], "FAILED: an image not stored as one sends no record; other records stay");
+        let file_bound = json!({
+            "version": 1, "kind": "file", "contextId": s(&notes, "contextId"), "label": "notes.txt",
+            "attachmentId": "att-3", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 5,
+        });
+        assert_eq!(records, vec![image_bound, file_bound, terminal], "FAILED: an image stored as a file, or a file not stored, sends no record; other records stay");
     }
 
     #[test]
-    fn a_rewound_messages_image_chips_land_on_their_downloaded_copies() {
+    fn a_file_goes_with_its_deleted_chip_and_comes_back_on_undo() {
+        let notes = file("/q/notes.txt");
+        let shot = image("/q/shot.png");
+        let mut edit = TextEdit::new("See");
+        edit.set_caret(3);
+        insert_attachments(&mut edit, &[notes.clone(), shot.clone()]);
+        assert_eq!(outgoing(&edit, &[notes.clone(), shot.clone()]).0, format!("See [notes.txt](t3-context://v1/file/{}) ![shot.png](t3-context://v1/image/{}) ", s(&notes, "contextId"), s(&shot, "contextId")));
+        let contexts = [notes.clone(), shot.clone()];
+        let mut queued = vec!["/q/notes.txt".to_owned(), "/q/shot.png".to_owned(), "/q/old.txt".to_owned()];
+        assert!(!reconcile_files(&edit, &contexts, &mut queued), "FAILED: chips in place move nothing");
+        strip(&mut edit, &shot);
+        assert!(!reconcile_files(&edit, &contexts, &mut queued), "FAILED: an image outlives its deleted chip");
+        strip(&mut edit, &notes);
+        assert!(reconcile_files(&edit, &contexts, &mut queued));
+        assert_eq!(queued, vec!["/q/shot.png".to_owned(), "/q/old.txt".to_owned()], "FAILED: the file goes with its chip; one never chipped stays");
+        edit.undo();
+        assert!(shows(&edit, &notes));
+        assert!(reconcile_files(&edit, &contexts, &mut queued));
+        assert!(queued.contains(&"/q/notes.txt".to_owned()), "FAILED: undo brings the file back with its chip");
+    }
+
+    #[test]
+    fn a_rewound_messages_attachment_chips_land_on_their_downloaded_copies() {
         let sent = json!({"version": 1, "kind": "image", "contextId": "image_a", "label": "a.png", "attachmentId": "att-a", "name": "a.png", "mimeType": "image/png", "sizeBytes": 1});
         let lost = json!({"version": 1, "kind": "image", "contextId": "image_b", "label": "b.png", "attachmentId": "att-b", "name": "b.png", "mimeType": "image/png", "sizeBytes": 1});
+        let notes = json!({"version": 1, "kind": "file", "contextId": "file_c", "label": "notes.txt", "attachmentId": "att-c", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 1});
         let other = terminal("t1", "Terminal 1", 1, 1, "ls");
-        let attachments = [json!({"type": "image", "id": "att-a", "name": "a.png"})];
-        let back = rebind_images(&[sent, lost, other.clone()], &attachments, &["/r/0/a.png".to_owned()]);
-        assert_eq!(back.len(), 2, "FAILED: an image that did not come back reads as its name");
+        let attachments = [json!({"type": "image", "id": "att-a", "name": "a.png"}), json!({"type": "file", "id": "att-c", "name": "notes.txt"})];
+        let back = rebind(&[sent, lost, notes, other.clone()], &attachments, &["/r/0/a.png".to_owned(), "/r/1/notes.txt".to_owned()]);
+        assert_eq!(back.len(), 3, "FAILED: an image that did not come back reads as its name");
         assert_eq!((s(&back[0], "contextId"), s(&back[0], LOCAL_PATH)), ("image_a", "/r/0/a.png"));
-        assert_eq!(back[1], other);
+        assert_eq!((s(&back[1], "kind"), s(&back[1], "contextId"), s(&back[1], LOCAL_PATH)), ("file", "file_c", "/r/1/notes.txt"), "FAILED: a file chip lands on its copy");
+        assert_eq!(back[2], other);
     }
 
     #[test]
