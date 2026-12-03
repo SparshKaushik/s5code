@@ -773,7 +773,7 @@ enum Tone {
 }
 
 /// `describeUpdateCapsule`: the label, its tone, the slow machine's status, and the action.
-fn describe(run: &Run, percent: Option<f32>, now: i64) -> (Tone, String, Option<String>, Option<&'static str>) {
+fn describe(run: &Run, percent: Option<f32>, now: i64) -> (Tone, String, Option<(&'static str, String)>, Option<&'static str>) {
     match run.phase {
         Phase::Countdown(at) => return (Tone::Default, format!("Restart in {}s", ((at - now).max(0) + 999) / 1000), None, Some("Later")),
         Phase::Installing => return (Tone::Default, "Restarting…".to_owned(), None, None),
@@ -783,7 +783,7 @@ fn describe(run: &Run, percent: Option<f32>, now: i64) -> (Tone, String, Option<
     if let Some(slowest) = active.iter().min_by_key(|m| m.started_at)
         && now - slowest.started_at >= SLOW_AFTER_MS
     {
-        return (Tone::Slow, slowest.label.clone(), Some(format!("{} {}", machine_status(run, slowest), elapsed(now - slowest.started_at))), None);
+        return (Tone::Slow, slowest.label.clone(), Some((machine_status(run, slowest), elapsed(now - slowest.started_at))), None);
     }
     let done = run.machines.iter().filter(|m| machine_status(run, m) == "done").count();
     let of = format!("{done} of {} updated", run.machines.len());
@@ -824,7 +824,16 @@ fn percent(s: &App) -> Option<f32> {
 fn capsule(s: &App, t: &T, run: &Run) -> El {
     let now = crate::data::now_ms();
     let (tone, label, slow, action) = describe(run, percent(s), now);
-    let aria = slow.as_ref().map_or(label.clone(), |slow| format!("{label} {slow}"));
+    let aria = slow.as_ref().map_or(label.clone(), |(status, elapsed)| format!("{label} {status} {elapsed}"));
+    // One line that truncates as a whole: the label, then the slow machine's elapsed time.
+    let ink = if tone == Tone::Failed { t.c.destructive } else { t.sb.sidebar_foreground };
+    let shown = match &slow {
+        Some((_, elapsed)) => {
+            let at = label.len() + 1;
+            rich(format!("{label} {elapsed}"), vec![Span::new(at, at + elapsed.len()).color(t.sb.warning_foreground)])
+        }
+        None => text(label),
+    };
     let mut body = row()
         .key("sb-update-capsule")
         .h(32.0)
@@ -846,8 +855,7 @@ fn capsule(s: &App, t: &T, run: &Run) -> El {
                 .cursor(Cursor::Pointer)
                 .hover(t.sb.sidebar_row_hover)
                 .radius(radius::FULL)
-                .child(text(label).font(theme::TEXT_XS).color(if tone == Tone::Failed { t.c.destructive } else { t.sb.sidebar_foreground }).truncate())
-                .children(slow.map(|slow| text(format!(" {slow}")).font(theme::TEXT_XS).color(t.sb.warning_foreground)))
+                .child(shown.font(theme::TEXT_XS.features("'tnum' 1")).color(ink).truncate().shrink())
                 .on_press(|s: &mut App| s.ui.shell.sidebar.everything.capsule_open ^= true),
         );
     body = match tone {
@@ -1220,7 +1228,7 @@ mod tests {
         assert_eq!(describe(&busy, None, now).1, "1 of 2 updated");
         assert_eq!(machine_status(&busy, &busy.machines[1]), "updating providers");
         let slow = describe(&busy, None, now + SLOW_AFTER_MS);
-        assert_eq!((slow.0, slow.1.as_str(), slow.2.as_deref()), (Tone::Slow, "Mini", Some("updating providers 3m")));
+        assert_eq!((slow.0, slow.1.as_str(), slow.2.as_deref()), (Tone::Slow, "Mini", Some(("updating providers", "3m".to_owned()))));
 
         let downloading = run(Phase::Downloading, vec![machine("Box", now, Some(vec![]))]);
         assert_eq!(describe(&downloading, Some(42.7), now).1, "Downloading 42%");
