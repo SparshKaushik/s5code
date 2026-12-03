@@ -316,10 +316,12 @@ mod tests {
         let long = "y".repeat(composer::attachments::PASTED_TEXT_THRESHOLD);
         assert!(composer::paste_at_end(&mut s, &long, None, false));
         let d = &s.ui.chat.composer.drafts["t1"];
-        assert_eq!((d.edit.text.as_str(), d.attachments.len()), ("hi x", 1), "FAILED: a long stray paste folds into pasted-text.txt");
+        assert_eq!(d.attachments.len(), 1, "FAILED: a long stray paste folds into pasted-text.txt");
+        assert!(d.edit.text.starts_with("hi x ") && d.edit.pills().count() == 1, "FAILED: its file chip lands at the end");
+        let folded = d.edit.text.len();
         assert!(composer::paste_at_end(&mut s, &long, None, true));
         let d = &s.ui.chat.composer.drafts["t1"];
-        assert_eq!((d.edit.text.len(), d.attachments.len()), (4 + long.len(), 1), "FAILED: Paste as Text lands verbatim at the end");
+        assert_eq!((d.edit.text.len(), d.attachments.len()), (folded + long.len(), 1), "FAILED: Paste as Text lands verbatim at the end");
         s.ui.shell.palette.open = true;
         assert!(!type_to_composer(&mut s, &e, &mut tx), "an open palette keeps its keys");
     }
