@@ -1228,7 +1228,7 @@ mod tests {
         assert_eq!(describe(&busy, None, now).1, "1 of 2 updated");
         assert_eq!(machine_status(&busy, &busy.machines[1]), "updating providers");
         let slow = describe(&busy, None, now + SLOW_AFTER_MS);
-        assert_eq!((slow.0, slow.1.as_str(), slow.2.as_deref()), (Tone::Slow, "Mini", Some(("updating providers", "3m".to_owned()))));
+        assert_eq!((slow.0, slow.1.as_str(), slow.2), (Tone::Slow, "Mini", Some(("updating providers", "3m".to_owned()))));
 
         let downloading = run(Phase::Downloading, vec![machine("Box", now, Some(vec![]))]);
         assert_eq!(describe(&downloading, Some(42.7), now).1, "Downloading 42%");
