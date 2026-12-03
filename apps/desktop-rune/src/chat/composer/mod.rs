@@ -143,6 +143,8 @@ pub struct Ui {
     queued_saves: Vec<(u64, u64, String)>,
     queued_uploads: Vec<(u64, attachments::Upload)>,
     editing_attachments: Vec<Value>,
+    /// Kept files whose chips were deleted from the edit; undo brings them back.
+    editing_dropped: Vec<Value>,
     editing_records: Vec<Value>,
     /// The draft whose send was refused for its length; the message follows the prompt.
     length_error: Option<String>,
@@ -335,6 +337,17 @@ fn active_key(s: &App) -> String {
     }
 }
 
+/// A queued message under edit drops a stored file with its deleted chip, as a draft does.
+fn reconcile_kept_files(s: &mut App) {
+    if editing_run(s).is_none() {
+        return;
+    }
+    let key = active_key(s);
+    let composer = &mut s.ui.chat.composer;
+    let Some(d) = composer.drafts.get(&key) else { return };
+    chips::reconcile_kept_files(&d.edit, &d.contexts, &mut composer.editing_attachments, &mut composer.editing_dropped);
+}
+
 fn draft<'a>(s: &'a App) -> Option<&'a Draft> {
     s.ui.chat.composer.drafts.get(&active_key(s))
 }
@@ -365,6 +378,7 @@ pub fn edit_queued(s: &mut App, thread: &str, run: &str, text: &str) {
     composer.editing_revision += 1;
     composer.editing = Some((thread.to_owned(), run.to_owned()));
     composer.editing_attachments = kept;
+    composer.editing_dropped.clear();
     composer.editing_records = records.clone();
     let d = draft_mut(s);
     d.edit = TextEdit::new("");
@@ -404,6 +418,7 @@ fn end_queued_edit(s: &mut App) -> EditExit {
     let Some((thread, run)) = composer.editing.take() else { return EditExit::Clean };
     let edit = composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
     composer.editing_attachments.clear();
+    composer.editing_dropped.clear();
     composer.editing_records.clear();
     let changed = edit.as_ref().is_some_and(|d| d.edit.text != composer.editing_original || !d.attachments.is_empty());
     let thread_empty = composer.drafts.get(&thread).is_none_or(|d| d.edit.text.trim().is_empty() && d.attachments.is_empty());
@@ -452,6 +467,7 @@ fn finish_queued_save(s: &mut App, revision: u64, thread: &str, result: Result<V
     if let Some((thread, run)) = composer.editing.take() {
         composer.drafts.remove(&format!("queued-edit:{thread}:{run}"));
         composer.editing_attachments.clear();
+        composer.editing_dropped.clear();
         composer.editing_records.clear();
         if focus {
             draft_mut(s).edit.focused = true;
@@ -2667,6 +2683,7 @@ pub fn view(s: &App, cx: &mut Cx<App>, t: &T, lane: &Lane) -> El {
                 typed(s);
                 let d = draft_mut(s);
                 chips::reconcile_files(&d.edit, &d.contexts, &mut d.attachments);
+                reconcile_kept_files(s);
                 s.ui.chat.composer.menu_active = 0;
                 s.ui.chat.composer.stash.open = false;
                 menu::refresh(s);

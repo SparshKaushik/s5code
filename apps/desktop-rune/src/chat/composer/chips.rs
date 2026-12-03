@@ -330,6 +330,25 @@ pub fn reconcile_files(edit: &TextEdit, contexts: &[Value], attachments: &mut Ve
     changed
 }
 
+/// `reconcile_files` for a queued message under edit, whose files are stored already: a kept
+/// file whose chip was deleted moves to `dropped`, and back to `kept` when undo restores the chip.
+/// Images stay, as in a draft.
+pub fn reconcile_kept_files(edit: &TextEdit, contexts: &[Value], kept: &mut Vec<Value>, dropped: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    for record in contexts.iter().filter(|r| s(r, "kind") == "file" && local_path(r).is_none()) {
+        let id = s(record, "attachmentId");
+        if id.is_empty() {
+            continue;
+        }
+        let (from, to) = if shows(edit, record) { (&mut *dropped, &mut *kept) } else { (&mut *kept, &mut *dropped) };
+        if let Some(i) = from.iter().position(|a| a["id"] == id) {
+            to.push(from.remove(i));
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// The image and file records a send carries: one per queued attachment that goes (web binds
 /// every attachment), its chip's record when it has one. A picked element's crop stays with
 /// its chip.
@@ -1211,6 +1230,30 @@ mod tests {
         assert!(shows(&edit, &notes));
         assert!(reconcile_files(&edit, &contexts, &mut queued));
         assert!(queued.contains(&"/q/notes.txt".to_owned()), "FAILED: undo brings the file back with its chip");
+    }
+
+    #[test]
+    fn a_kept_file_goes_with_its_deleted_chip_in_a_queued_edit_and_comes_back_on_undo() {
+        let notes = json!({"version": 1, "kind": "file", "contextId": "file_c", "label": "notes.txt", "attachmentId": "att-c", "name": "notes.txt", "mimeType": "text/plain", "sizeBytes": 1});
+        let shot = json!({"version": 1, "kind": "image", "contextId": "image_a", "label": "a.png", "attachmentId": "att-a", "name": "a.png", "mimeType": "image/png", "sizeBytes": 1});
+        let mut edit = TextEdit::new("See ");
+        edit.set_caret(4);
+        edit.insert_pill(pill_id(&notes), "notes.txt");
+        edit.insert(" ");
+        edit.insert_pill(pill_id(&shot), "a.png");
+        let contexts = [notes.clone(), shot.clone()];
+        let (c, a, old) = (json!({"type": "file", "id": "att-c"}), json!({"type": "image", "id": "att-a"}), json!({"type": "file", "id": "att-old"}));
+        let (mut kept, mut dropped) = (vec![c.clone(), a.clone(), old.clone()], Vec::new());
+        assert!(!reconcile_kept_files(&edit, &contexts, &mut kept, &mut dropped), "FAILED: chips in place move nothing");
+        strip(&mut edit, &shot);
+        assert!(!reconcile_kept_files(&edit, &contexts, &mut kept, &mut dropped), "FAILED: an image outlives its deleted chip");
+        strip(&mut edit, &notes);
+        assert!(reconcile_kept_files(&edit, &contexts, &mut kept, &mut dropped));
+        assert_eq!((kept.clone(), dropped.clone()), (vec![a.clone(), old.clone()], vec![c.clone()]), "FAILED: the file goes with its chip; one never chipped stays");
+        edit.undo();
+        assert!(shows(&edit, &notes));
+        assert!(reconcile_kept_files(&edit, &contexts, &mut kept, &mut dropped));
+        assert!(kept.contains(&c) && dropped.is_empty(), "FAILED: undo brings the file back with its chip");
     }
 
     #[test]
