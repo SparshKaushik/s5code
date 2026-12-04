@@ -3,6 +3,7 @@ import { SERVER_HOME_DIR_NAME } from "@t3tools/shared/serverHome";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
+  listExistingPosixCliDirs,
   listLoginShellCandidates,
   mergePathEntries,
   mergePathValues,
@@ -125,6 +126,14 @@ function hydratePosixPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): vo
   const launchctlPath =
     platform === "darwin" && !shellEnvironment.PATH ? readPathFromLaunchctl() : undefined;
   applyLoginShellEnvironment(env, platform, shellEnvironment, launchctlPath);
+  if (!shellEnvironment.PATH && !launchctlPath) {
+    const withCliDirs = mergePathEntries(
+      env.PATH,
+      listExistingPosixCliDirs(env, platform).join(":"),
+      platform,
+    );
+    if (withCliDirs) env.PATH = withCliDirs;
+  }
 }
 
 export function hydratePosixHome(

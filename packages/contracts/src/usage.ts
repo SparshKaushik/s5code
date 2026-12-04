@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 
 import {
   ForwardCompatibleArray,
+  NonBlankString,
   NonNegativeInt,
   TrimmedNonEmptyString,
   TrimmedString,
@@ -124,7 +125,7 @@ export const UsageBucket = Schema.Struct({
    */
   apiProvider: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Source directory, so overlapping multi-home environments merge once per source. */
-  sourcePath: Schema.optional(TrimmedNonEmptyString),
+  sourcePath: Schema.optional(NonBlankString),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
   cacheSavingsUsd: Schema.Number,
@@ -165,7 +166,7 @@ export type UsageBucket = typeof UsageBucket.Type;
 export const UsageSourceFingerprint = Schema.Struct({
   hostId: TrimmedNonEmptyString,
   provider: UsageProviderKind,
-  resolvedHomePath: TrimmedNonEmptyString,
+  resolvedHomePath: NonBlankString,
   /** Transcript directory device:inode distinguishes machines sharing a hostname and home path. */
   volumeId: Schema.String,
   /**
