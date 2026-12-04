@@ -35,10 +35,7 @@ import {
   type ScreenDiff,
 } from "./mobile-audit/diff.ts";
 
-class MobileAuditError extends Schema.TaggedError<
-  MobileAuditError,
-  { readonly brand: unique symbol }
->()("MobileAuditError", {
+export class MobileAuditError extends Schema.TaggedError<MobileAuditError>()("MobileAuditError", {
   operation: Schema.String,
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),

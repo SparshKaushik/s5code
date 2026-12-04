@@ -6,13 +6,13 @@ import sharp from "sharp";
 
 import type { AuditViewport, OverlayBox } from "./diff.ts";
 
-class MobileAuditRenderError extends Schema.TaggedError<
-  MobileAuditRenderError,
-  { readonly brand: unique symbol }
->()("MobileAuditRenderError", {
-  path: Schema.String,
-  cause: Schema.Defect(),
-}) {
+export class MobileAuditRenderError extends Schema.TaggedError<MobileAuditRenderError>()(
+  "MobileAuditRenderError",
+  {
+    path: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
   override get message(): string {
     return `Failed to render annotated audit image for ${this.path}.`;
   }
