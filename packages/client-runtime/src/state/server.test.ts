@@ -1825,6 +1825,7 @@ describe("usage summary revision deduplication", () => {
           const bucket = {
             day: UsageDay.make("2026-08-01"),
             provider: "claude" as const,
+            apiProvider: "",
             model: "claude-fable-5",
             totals: {
               uncachedInputTokens: 10,
@@ -1833,9 +1834,11 @@ describe("usage summary revision deduplication", () => {
               outputTokens: 5,
               reasoningTokens: 0,
             },
+            inputTokensEstimated: false,
             costUsd: 0.01,
             cacheSavingsUsd: 0,
             costSource: "modelPriced" as const,
+            pricedAs: null,
             records: 1,
             unpricedRecords: 0,
             sessions: 1,
@@ -1961,6 +1964,7 @@ describe("usage summary revision deduplication", () => {
             timeZone: "UTC",
             sinceDay: UsageDay.make("2026-08-01"),
             untilDay: UsageDay.make("2026-08-01"),
+            modelAliases: [],
           };
           const query = atoms.usageSummary({
             environmentId: TARGET.environmentId,
@@ -2019,6 +2023,7 @@ describe("usage summary revision deduplication", () => {
     const bucket = {
       day: UsageDay.make("2026-08-01"),
       provider: "claude" as const,
+      apiProvider: "",
       model: "claude-fable-5",
       totals: {
         uncachedInputTokens: 10,
@@ -2027,9 +2032,11 @@ describe("usage summary revision deduplication", () => {
         outputTokens: 5,
         reasoningTokens: 0,
       },
+      inputTokensEstimated: false,
       costUsd: 0.01,
       cacheSavingsUsd: 0,
       costSource: "modelPriced" as const,
+      pricedAs: null,
       records: 1,
       unpricedRecords: 0,
       sessions: 1,

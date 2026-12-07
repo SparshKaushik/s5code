@@ -146,7 +146,7 @@ const FAKE_T3 = `#!/bin/sh
 printf '%s\\n' "$*" >>"$HOME/t3-calls"
 case "$1 $2" in
   "--version "*) ;;
-  "__ssh-helper runtime-port") [ -f "$3" ] && printf '%s 4321' "$PPID" ;;
+  "__ssh-helper runtime-port") [ -f "$3" ] && printf '%s 4321' "${process.pid}" ;;
   "__ssh-helper wait-ready") ;;
   "auth pairing") printf '{"id":"p1","credential":"TOKEN","scopes":[],"expiresAt":"2026-01-01T00:00:00.000Z"}\\n' ;;
   *) exit 1 ;;
