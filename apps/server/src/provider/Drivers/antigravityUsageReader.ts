@@ -318,7 +318,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
               db
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
                 .all()
-                .map((row) => row["name"]),
+                .map((row: Record<string, unknown>) => row["name"]),
             ),
         );
         // Not a conversation store, e.g. agy's conversation_summaries.db index.

@@ -261,7 +261,9 @@ describe("hosted thread links", () => {
   it("escapes every id character a sentence or path could claim, and reads it back", () => {
     const thread = ref("env.1", "thread:delegated/mcp%3A1.");
     const link = hostedThreadLink(thread);
-    expect(link).toBe("https://app.s5code.touchtech.club/threads/env%2E1/thread%3Adelegated%2Fmcp%253A1%2E");
+    expect(link).toBe(
+      "https://app.s5code.touchtech.club/threads/env%2E1/thread%3Adelegated%2Fmcp%253A1%2E",
+    );
     expect(parseThreadLinkHref(link)).toEqual({ ...thread, hosted: true });
     expect(hostedThreadLink(thread, "https://preview.t3.codes/")).toMatch(
       /^https:\/\/preview\.t3\.codes\/threads\//,
@@ -285,17 +287,25 @@ describe("hosted thread links", () => {
   });
 
   it("reads only a bare thread path on the hosted app", () => {
-    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1")).toEqual({
-      ...ref("env-1", "thread-1"),
-      hosted: true,
-    });
-    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env.1/task.foo")).toEqual({
-      ...ref("env.1", "task.foo"),
-      hosted: true,
-    });
+    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1")).toEqual(
+      {
+        ...ref("env-1", "thread-1"),
+        hosted: true,
+      },
+    );
+    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env.1/task.foo")).toEqual(
+      {
+        ...ref("env.1", "task.foo"),
+        hosted: true,
+      },
+    );
     expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/local/task.")).toBeNull();
-    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1?prompt=go")).toBeNull();
-    expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1/extra")).toBeNull();
+    expect(
+      parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1?prompt=go"),
+    ).toBeNull();
+    expect(
+      parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1/thread-1/extra"),
+    ).toBeNull();
     expect(parseThreadLinkHref("https://app.s5code.touchtech.club/threads/env-1")).toBeNull();
     expect(parseThreadLinkHref("https://app.s5code.touchtech.club/env-1/thread-1")).toBeNull();
     expect(parseThreadLinkHref("https://evil.test/threads/env-1/thread-1")).toBeNull();
@@ -331,16 +341,20 @@ describe("hosted thread links", () => {
       ].join("\n"),
     );
     expect(
-      relabelThreadLinks("https://app.s5code.touchtech.club/threads/there/t1", local, () => undefined),
+      relabelThreadLinks(
+        "https://app.s5code.touchtech.club/threads/there/t1",
+        local,
+        () => undefined,
+      ),
     ).toBe("Thread on another machine");
-    expect(threadLinkRefs("Open https://app.s5code.touchtech.club/threads/there/t%3A1", local)).toEqual([
-      ref("there", "t:1"),
-    ]);
-    expect(threadLinkRefs("https://app.s5code.touchtech.club/threads/local/task.foo", local)).toEqual([
-      ref("local", "task.foo"),
-    ]);
-    expect(threadLinkRefs("https://app.s5code.touchtech.club/threads/local/task.foo?prompt=go", local)).toEqual(
-      [],
-    );
+    expect(
+      threadLinkRefs("Open https://app.s5code.touchtech.club/threads/there/t%3A1", local),
+    ).toEqual([ref("there", "t:1")]);
+    expect(
+      threadLinkRefs("https://app.s5code.touchtech.club/threads/local/task.foo", local),
+    ).toEqual([ref("local", "task.foo")]);
+    expect(
+      threadLinkRefs("https://app.s5code.touchtech.club/threads/local/task.foo?prompt=go", local),
+    ).toEqual([]);
   });
 });

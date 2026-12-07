@@ -58,9 +58,8 @@ const makeToolFailures = () => {
 };
 
 /** The latest failed call of each tool in each thread; remembers nothing without `layer`. */
-const ToolFailures = Context.Reference<ReturnType<typeof makeToolFailures>>(
-  "t3/mcp/ToolFailures",
-  { defaultValue: () => ({ note: () => {}, latest: () => undefined }) },
-);
+const ToolFailures = Context.Reference<ReturnType<typeof makeToolFailures>>("t3/mcp/ToolFailures", {
+  defaultValue: () => ({ note: () => {}, latest: () => undefined }),
+});
 
 export const layer = Layer.sync(ToolFailures, makeToolFailures);

@@ -158,7 +158,6 @@ export interface LocalFileTracerOptions extends TraceSinkOptions {
   readonly sink?: TraceSink;
 }
 
-
 interface SerializableSpan {
   readonly name: string;
   readonly traceId: string;
