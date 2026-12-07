@@ -19,6 +19,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

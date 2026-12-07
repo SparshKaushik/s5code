@@ -196,29 +196,33 @@ it.each([
 
 it.effect("lists ElevenLabs voices by name and sends its key only in its own header", () =>
   Effect.gen(function* () {
-    const upstream = vi.fn<typeof fetch>(async (url) =>
-      String(url).includes("/v2/voices")
-        ? Response.json({ voices: [{ voice_id: "voice-123", name: "Rachel" }] })
-        : String(url).endsWith("/v1/models")
-          ? Response.json([
-              {
-                model_id: "eleven_multilingual_v2",
-                name: "Multilingual v2",
-                can_do_text_to_speech: true,
-              },
-              {
-                model_id: "eleven_english_sts_v2",
-                name: "Speech to speech",
-                can_do_text_to_speech: false,
-              },
-            ])
-          : new Response(
-              `${JSON.stringify({
-                audio_base64: Buffer.from([73, 68, 51, 1]).toString("base64"),
-                alignment: null,
-              })}\n`,
-              { headers: { "content-type": "application/json" } },
-            ),
+    const upstream = vi.fn<typeof fetch>(
+      Object.assign(
+        async (url: Parameters<typeof fetch>[0]) =>
+          String(url).includes("/v2/voices")
+            ? Response.json({ voices: [{ voice_id: "voice-123", name: "Rachel" }] })
+            : String(url).endsWith("/v1/models")
+              ? Response.json([
+                  {
+                    model_id: "eleven_multilingual_v2",
+                    name: "Multilingual v2",
+                    can_do_text_to_speech: true,
+                  },
+                  {
+                    model_id: "eleven_english_sts_v2",
+                    name: "Speech to speech",
+                    can_do_text_to_speech: false,
+                  },
+                ])
+              : new Response(
+                  `${JSON.stringify({
+                    audio_base64: Buffer.from([73, 68, 51, 1]).toString("base64"),
+                    alignment: null,
+                  })}\n`,
+                  { headers: { "content-type": "application/json" } },
+                ),
+        { preconnect: () => {} },
+      ),
     );
     yield* Effect.gen(function* () {
       const service = yield* CloudSpeech.CloudSpeech;
@@ -294,25 +298,33 @@ it.effect("places ElevenLabs word timings of later pieces after the earlier piec
       index === 0 ? 0xff : index === 1 ? 0xfb : index === 2 ? 0x50 : 0,
     );
     const pieceSeconds = (2 * 1152) / 44100;
-    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
-      const { text } = JSON.parse(String(init?.body)) as { text: string };
-      const characters = Array.from(text);
-      return new Response(
-        [
-          {
-            audio_base64: null,
-            alignment: {
-              characters,
-              character_start_times_seconds: characters.map((_, index) => index / 100),
-              character_end_times_seconds: characters.map((_, index) => (index + 1) / 100),
-            },
-          },
-          { audio_base64: Buffer.from([...frame, ...frame]).toString("base64"), alignment: null },
-        ]
-          .map((chunk) => JSON.stringify(chunk))
-          .join("\n"),
-      );
-    });
+    const upstream = vi.fn<typeof fetch>(
+      Object.assign(
+        async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          const { text } = JSON.parse(String(init?.body)) as { text: string };
+          const characters = Array.from(text);
+          return new Response(
+            [
+              {
+                audio_base64: null,
+                alignment: {
+                  characters,
+                  character_start_times_seconds: characters.map((_, index) => index / 100),
+                  character_end_times_seconds: characters.map((_, index) => (index + 1) / 100),
+                },
+              },
+              {
+                audio_base64: Buffer.from([...frame, ...frame]).toString("base64"),
+                alignment: null,
+              },
+            ]
+              .map((chunk) => JSON.stringify(chunk))
+              .join("\n"),
+          );
+        },
+        { preconnect: () => {} },
+      ),
+    );
     const text = Array.from({ length: 250 }, (_, index) => `w${index}.`).join(" ");
     const words = yield* Effect.gen(function* () {
       const service = yield* CloudSpeech.CloudSpeech;
@@ -364,17 +376,21 @@ it.effect.each(["xai", "openrouter"] as const)(
         },
         { id: "minimax/speech-test:free", supported_voices: null },
       ];
-      const upstream = vi.fn<typeof fetch>(async (url) =>
-        String(url).endsWith("/voices")
-          ? Response.json({ voices: [{ voice_id: "reader" }] })
-          : String(url).includes("/models")
-            ? Response.json({ data: openRouterModels })
-            : new Response(new Uint8Array([73, 68, 51, 1]), {
-                headers: {
-                  "content-type":
-                    provider === "openrouter" ? "audio/pcm;rate=44100;channels=1" : "audio/pcm",
-                },
-              }),
+      const upstream = vi.fn<typeof fetch>(
+        Object.assign(
+          async (url: Parameters<typeof fetch>[0]) =>
+            String(url).endsWith("/voices")
+              ? Response.json({ voices: [{ voice_id: "reader" }] })
+              : String(url).includes("/models")
+                ? Response.json({ data: openRouterModels })
+                : new Response(new Uint8Array([73, 68, 51, 1]), {
+                    headers: {
+                      "content-type":
+                        provider === "openrouter" ? "audio/pcm;rate=44100;channels=1" : "audio/pcm",
+                    },
+                  }),
+          { preconnect: () => {} },
+        ),
       );
       const settingsLayer = ServerSettings.ServerSettingsService.layerTest();
       const program = Effect.gen(function* () {

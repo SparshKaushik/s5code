@@ -134,11 +134,14 @@ describe("CLIProxyAPI hub failures", () => {
     Effect.gen(function* () {
       const redirectModes: Array<string | undefined> = [];
       // Stands in for fetch: following the hub's redirect would reach a host that answers.
-      const fetch: typeof globalThis.fetch = async (_url, init) => {
-        redirectModes.push(init?.redirect);
-        if (init?.redirect === "error") throw new TypeError("fetch failed");
-        return Response.json({ files: [] });
-      };
+      const fetch: typeof globalThis.fetch = Object.assign(
+        async (_url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+          redirectModes.push(init?.redirect);
+          if (init?.redirect === "error") throw new TypeError("fetch failed");
+          return Response.json({ files: [] });
+        },
+        { preconnect: () => {} },
+      );
       const api = yield* makeCliproxyApi.pipe(
         Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, fetch),

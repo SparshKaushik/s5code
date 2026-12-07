@@ -1531,7 +1531,7 @@ function rtfCodePageDecoder(value: number): RtfDecoder | undefined {
   const label =
     RTF_CODE_PAGES.get(value) ?? (value >= 1250 && value <= 1258 ? `windows-${value}` : undefined);
   if (!label) return undefined;
-  const decoder = new TextDecoder(label);
+  const decoder = new TextDecoder(label as ConstructorParameters<typeof TextDecoder>[0]);
   if (value !== 10007) return decoder;
   // Microsoft CP10007 uses these three characters where the WHATWG decoder uses Mac OS 9 mappings.
   return {

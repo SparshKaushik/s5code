@@ -231,12 +231,15 @@ describe("ConnectReachability endpoint probe", () => {
       using _connect = mockEdgeConnect();
       const redirectModes: Array<RequestInit["redirect"]> = [];
       // Following the redirect would reach a host that answers 200.
-      const fetch: typeof globalThis.fetch = async (_url, init) => {
-        redirectModes.push(init?.redirect);
-        return init?.redirect === "manual"
-          ? new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })
-          : new Response("{}", { status: 200 });
-      };
+      const fetch: typeof globalThis.fetch = Object.assign(
+        async (_url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+          redirectModes.push(init?.redirect);
+          return init?.redirect === "manual"
+            ? new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })
+            : new Response("{}", { status: 200 });
+        },
+        { preconnect: () => {} },
+      );
       const result = yield* ConnectReachability.ConnectReachability.use(
         (reachability) => reachability.check,
       ).pipe(
