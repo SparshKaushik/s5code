@@ -14,6 +14,7 @@ import {
   physicalSourceIdOf,
   readPhysicalSourceId,
   readTranscriptRecords,
+  transcriptLineGate,
 } from "./usageTranscriptReader.ts";
 
 let dir: string;

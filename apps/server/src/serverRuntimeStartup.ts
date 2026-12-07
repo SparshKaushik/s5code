@@ -343,7 +343,7 @@ const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>)
  * Web mode prints the one-time pairing URL; the browser opens on the pairing page without it,
  * because another OS account can read the launcher's command line.
  */
-export const openStartupBrowser = Effect.gen(function* () {
+const openStartupBrowser = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const target =
     serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);

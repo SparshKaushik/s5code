@@ -1,5 +1,4 @@
 import * as Config from "effect/Config";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -366,20 +365,6 @@ export const resolveSignalEndpoint = (
     },
   });
 };
-
-/** Give OTLP exporters the accepted resource attributes so their own decoding cannot fail. */
-export const layerResourceAttributes = (attributes: Readonly<Record<string, string>>) =>
-  ConfigProvider.layerAdd(
-    ConfigProvider.fromEnv({
-      env: {
-        [RESOURCE_ATTRIBUTES]: Object.entries(attributes)
-          .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-          .join(","),
-      },
-      preserveEmptyStrings: true,
-    }),
-    { asPrimary: true },
-  );
 
 export const none: OtelEnvironment = {
   disabled: false,

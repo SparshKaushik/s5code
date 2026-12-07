@@ -108,10 +108,6 @@
       "types": "./src/logging.ts",
       "import": "./src/logging.ts"
     },
-    "./releaseResource": {
-      "types": "./src/releaseResource.ts",
-      "import": "./src/releaseResource.ts"
-    },
     "./routineSpan": {
       "types": "./src/routineSpan.ts",
       "import": "./src/routineSpan.ts"

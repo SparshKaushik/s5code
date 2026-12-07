@@ -396,7 +396,7 @@ function sumCategories(cost: UsageCategoryCost): number {
 }
 
 /** Single-pass pricing and cache-savings calculation to avoid repeating rate resolution per record. */
-export function priceUsageWithCacheSavings(
+function priceUsageWithCacheSavings(
   table: RateTable,
   record: PricedRecord,
   overrides?: RateTable,

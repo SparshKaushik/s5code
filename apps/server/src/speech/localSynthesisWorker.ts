@@ -1,6 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - native inference and IPC cleanup need killable Promise boundaries outside the Effect runtime.
 import * as NodeChildProcess from "node:child_process";
-import * as NodeSea from "node:sea";
 import {
   bindAudioCpp,
   type AudioCppAlignedWord,
@@ -151,8 +150,13 @@ export async function runLocalSynthesisWorker() {
   await run(import.meta.url);
 }
 
+// Bun has no `node:sea`; a static import would kill the compiled server binary at startup.
+const isRunningAsSea = () =>
+  (process.getBuiltinModule?.("node:sea") as typeof import("node:sea") | undefined)?.isSea() ===
+  true;
+
 const workerArgs = () =>
-  NodeSea.isSea()
+  isRunningAsSea()
     ? ["__speech-worker", "synthesis"]
     : ["--input-type=module", "-e", `const baseUrl = ${JSON.stringify(import.meta.url)};${entry}`];
 

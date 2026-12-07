@@ -485,6 +485,7 @@ export const layerBrowserApiCors = Layer.unwrap(
       allowedOrigins: (origin: string) => DESKTOP_RENDERER_ORIGIN_SET.has(origin),
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
+      exposedHeaders: browserApiCorsExposedHeaders,
       maxAge: 600,
     });
     const devCors = devOrigin
@@ -509,17 +510,29 @@ export const layerBrowserApiCors = Layer.unwrap(
             // Effect's CORS middleware applies ordinary response headers in a pre-response hook. Some
             // packaged server adapters bypass that hook, while their OPTIONS path still works. Set the
             // header directly as a fallback without replacing an origin already added upstream.
-            return withPackagedCors.pipe(
+            const origin = request.headers.origin;
+            const usePackaged = origin !== undefined && DESKTOP_RENDERER_ORIGIN_SET.has(origin);
+            return (usePackaged ? withPackagedCors : withWildcardCors).pipe(
               Effect.map((response) => {
-                if (Option.isSome(Headers.get(response.headers, "access-control-allow-origin"))) {
-                  return response;
+                let next = response;
+                if (Option.isNone(Headers.get(next.headers, "access-control-allow-origin"))) {
+                  next = HttpServerResponse.setHeader(
+                    next,
+                    "access-control-allow-origin",
+                    usePackaged ? origin : "*",
+                  );
                 }
-                const origin = request.headers.origin;
-                return HttpServerResponse.setHeader(
-                  response,
-                  "access-control-allow-origin",
-                  origin !== undefined && DESKTOP_RENDERER_ORIGIN_SET.has(origin) ? origin : "*",
-                );
+                if (
+                  browserApiCorsExposedHeaders.length > 0 &&
+                  Option.isNone(Headers.get(next.headers, "access-control-expose-headers"))
+                ) {
+                  next = HttpServerResponse.setHeader(
+                    next,
+                    "access-control-expose-headers",
+                    browserApiCorsExposedHeaders.join(", "),
+                  );
+                }
+                return next;
               }),
             );
           }

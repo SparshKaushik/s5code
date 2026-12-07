@@ -1,9 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Uses node:fs stats (ctime), dirent walks, and direct readonly node:sqlite reads for high-throughput conversation scanning.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import { pipe } from "effect/Function";
+
+import { DatabaseSync } from "../sqliteCompat.ts";
 
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as Effect from "effect/Effect";
@@ -297,7 +298,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
     });
   return yield* Effect.acquireUseRelease(
     decode(() => {
-      const db = new NodeSqlite.DatabaseSync(path, { readOnly: true, allowExtension: false });
+      const db = new DatabaseSync(path, { readOnly: true, allowExtension: false });
       try {
         db.exec("PRAGMA busy_timeout = 100");
         db.exec("BEGIN");
