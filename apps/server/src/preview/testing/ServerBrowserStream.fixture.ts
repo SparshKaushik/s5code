@@ -117,7 +117,13 @@ for (const slow of [false, true]) {
               if (slow && message.width === 640) socket.send(JSON.stringify({ type: "ack" }));
               return;
             }
-            frames.push(new Uint8Array(event.data));
+            const data = new Uint8Array(event.data);
+            // The empty message ahead of the first frame times the link; viewers only ack it.
+            if (data.byteLength === 0) {
+              socket.send(JSON.stringify({ type: "ack" }));
+              return;
+            }
+            frames.push(data);
             if (!slow) {
               socket.send(JSON.stringify({ type: "reload" }));
               socket.send(JSON.stringify({ type: "ack" }));
