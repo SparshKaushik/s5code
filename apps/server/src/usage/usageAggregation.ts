@@ -165,6 +165,180 @@ export function canonicalModelFilter(
   };
 }
 
+export interface PreAggregatedDayBucket {
+  readonly day: UsageDay;
+  readonly provider: UsageRecord["provider"];
+  readonly model: string;
+  readonly apiProvider: string;
+  readonly totals: UsageTokenTotals;
+  readonly costUsd: number;
+  readonly cacheSavingsUsd: number;
+  readonly categoryCostUsd: UsageCategoryCost | null;
+  readonly fastCostUsd: number;
+  readonly ultrafastCostUsd: number;
+  readonly speedPremiumUsd: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly inputTokensEstimated: boolean;
+  readonly unpricedTokens: number;
+  readonly providerReportedRecords: number;
+  readonly userTaggedRecords: number;
+  readonly pricedAs: string | null;
+  readonly sessionIds: readonly string[];
+}
+
+export interface PreAggregatedFileRollup {
+  readonly buckets: readonly PreAggregatedDayBucket[];
+  /** Distinct days of all raw records in the file, before modelFilter, for exact scannedFiles counts. */
+  readonly rawDays: readonly string[];
+}
+
+export type PreAggregateOptions = Pick<
+  AggregateOptions,
+  "timeZone" | "pricer" | "modelAliases" | "rateModel" | "modelFilter"
+>;
+
+/**
+ * Pre-aggregates an isolated file's records into per-(day, provider, model, apiProvider) buckets independent of
+ * the date window, so repeated scans across windows or unchanged historical files skip per-record pricing.
+ */
+export function preAggregateFileRecords(
+  records: readonly UsageRecord[],
+  options: PreAggregateOptions,
+  toDay: (timestampMs: number) => string | null = makeDayFormatter(options.timeZone),
+): PreAggregatedFileRollup {
+  const buckets = new Map<
+    string,
+    {
+      readonly day: UsageDay;
+      readonly provider: UsageRecord["provider"];
+      readonly model: string;
+      readonly bucket: MutableBucket;
+    }
+  >();
+  const rawDays = new Set<string>();
+  for (const input of records) {
+    const day = toDay(input.timestampMs);
+    if (day === null) continue;
+    rawDays.add(day);
+    if (!keepsUsageRecord(options.modelFilter, input)) continue;
+    const aliasedModel = options.modelAliases?.get(input.model);
+    let record = input;
+    if (aliasedModel !== undefined) {
+      const { rateModel: _rateModel, ...rest } = input;
+      const rateModel = options.pricer.hasRate(aliasedModel)
+        ? undefined
+        : options.rateModel?.(input.provider, aliasedModel);
+      record =
+        rateModel === undefined
+          ? { ...rest, model: aliasedModel }
+          : { ...rest, model: aliasedModel, rateModel };
+    }
+    const apiProvider = record.apiProvider ?? "";
+    const key = `${day}\u0000${record.provider}\u0000${record.model}\u0000${apiProvider}`;
+    let entry = buckets.get(key);
+    if (entry === undefined) {
+      entry = {
+        day: day as UsageDay,
+        provider: record.provider,
+        model: record.model,
+        bucket: {
+          apiProvider,
+          totals: { ...EMPTY_TOTALS },
+          costUsd: 0,
+          cacheSavingsUsd: 0,
+          categoryCostUsd: null,
+          fastCostUsd: 0,
+          ultrafastCostUsd: 0,
+          speedPremiumUsd: 0,
+          records: 0,
+          unpricedRecords: 0,
+          inputTokensEstimated: false,
+          unpricedTokens: 0,
+          providerReportedRecords: 0,
+          userTaggedRecords: 0,
+          pricedAs: null,
+          sessions: new Set<string>(),
+        },
+      };
+      buckets.set(key, entry);
+    }
+    accumulateRecord(entry.bucket, record, options.pricer);
+    if (record.sessionId.length > 0) entry.bucket.sessions.add(record.sessionId);
+  }
+  const result: PreAggregatedDayBucket[] = [];
+  for (const { day, provider, model, bucket } of buckets.values()) {
+    result.push({
+      day,
+      provider,
+      model,
+      apiProvider: bucket.apiProvider,
+      totals: { ...bucket.totals },
+      costUsd: bucket.costUsd,
+      cacheSavingsUsd: bucket.cacheSavingsUsd,
+      categoryCostUsd: bucket.categoryCostUsd,
+      fastCostUsd: bucket.fastCostUsd,
+      ultrafastCostUsd: bucket.ultrafastCostUsd,
+      speedPremiumUsd: bucket.speedPremiumUsd,
+      records: bucket.records,
+      unpricedRecords: bucket.unpricedRecords,
+      inputTokensEstimated: bucket.inputTokensEstimated,
+      unpricedTokens: bucket.unpricedTokens,
+      providerReportedRecords: bucket.providerReportedRecords,
+      userTaggedRecords: bucket.userTaggedRecords,
+      pricedAs: bucket.pricedAs,
+      sessionIds: [...bucket.sessions],
+    });
+  }
+  return { buckets: result, rawDays: [...rawDays] };
+}
+
+export function makeUsageDayFormatter(timeZone: string): (timestampMs: number) => string | null {
+  return makeDayFormatter(timeZone);
+}
+
+function accumulateRecord(bucket: MutableBucket, record: UsageRecord, pricer: UsagePricer): void {
+  const priced = pricer.price(record);
+
+  bucket.inputTokensEstimated ||= record.inputTokensEstimated === true;
+  const totals = bucket.totals;
+  totals.uncachedInputTokens += record.totals.uncachedInputTokens;
+  totals.cachedInputTokens += record.totals.cachedInputTokens;
+  totals.cacheCreationTokens += record.totals.cacheCreationTokens;
+  totals.outputTokens += record.totals.outputTokens;
+  totals.reasoningTokens += record.totals.reasoningTokens;
+  bucket.costUsd += priced.costUsd;
+  bucket.cacheSavingsUsd += pricer.cacheSavingsUsd(record);
+  if (priced.categoryCostUsd !== null) {
+    const sum = bucket.categoryCostUsd;
+    const add = priced.categoryCostUsd;
+    bucket.categoryCostUsd =
+      sum === null
+        ? add
+        : {
+            input: sum.input + add.input,
+            cacheRead: sum.cacheRead + add.cacheRead,
+            cacheWrite: sum.cacheWrite + add.cacheWrite,
+            output: sum.output + add.output,
+          };
+  }
+  if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
+  if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
+  bucket.speedPremiumUsd += priced.speedPremiumUsd;
+  bucket.records += 1;
+  if (priced.costSource === "unpriced") {
+    bucket.unpricedRecords += 1;
+    bucket.unpricedTokens +=
+      record.totals.uncachedInputTokens +
+      record.totals.cachedInputTokens +
+      record.totals.cacheCreationTokens +
+      record.totals.outputTokens;
+  }
+  if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
+  if (priced.costSource === "userTagged") bucket.userTaggedRecords += 1;
+  if (priced.pricedAs !== null && priced.pricedAs !== undefined) bucket.pricedAs = priced.pricedAs;
+}
+
 export interface AggregateResult {
   readonly buckets: readonly UsageBucket[];
   readonly duplicatesDropped: number;
@@ -315,6 +489,57 @@ export class UsageAggregator {
     return true;
   }
 
+  addPreAggregated(entry: PreAggregatedDayBucket, sourcePath?: string): boolean {
+    if (
+      this.#hourlyWindow !== null ||
+      entry.day < this.#options.sinceDay ||
+      entry.day > this.#options.untilDay
+    ) {
+      return false;
+    }
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      entry.apiProvider,
+      sourcePath ?? "",
+    );
+    bucket.inputTokensEstimated ||= entry.inputTokensEstimated;
+    const totals = bucket.totals;
+    totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
+    totals.cachedInputTokens += entry.totals.cachedInputTokens;
+    totals.cacheCreationTokens += entry.totals.cacheCreationTokens;
+    totals.outputTokens += entry.totals.outputTokens;
+    totals.reasoningTokens += entry.totals.reasoningTokens;
+    bucket.costUsd += entry.costUsd;
+    if (entry.categoryCostUsd !== null) {
+      const sum = bucket.categoryCostUsd;
+      const add = entry.categoryCostUsd;
+      bucket.categoryCostUsd =
+        sum === null
+          ? add
+          : {
+              input: sum.input + add.input,
+              cacheRead: sum.cacheRead + add.cacheRead,
+              cacheWrite: sum.cacheWrite + add.cacheWrite,
+              output: sum.output + add.output,
+            };
+    }
+    bucket.fastCostUsd += entry.fastCostUsd;
+    bucket.ultrafastCostUsd += entry.ultrafastCostUsd;
+    bucket.speedPremiumUsd += entry.speedPremiumUsd;
+    bucket.cacheSavingsUsd += entry.cacheSavingsUsd;
+    bucket.records += entry.records;
+    bucket.unpricedRecords += entry.unpricedRecords;
+    bucket.unpricedTokens += entry.unpricedTokens;
+    bucket.providerReportedRecords += entry.providerReportedRecords;
+    bucket.userTaggedRecords += entry.userTaggedRecords;
+    if (entry.pricedAs !== null) bucket.pricedAs = entry.pricedAs;
+    for (const sessionId of entry.sessionIds) bucket.sessions.add(sessionId);
+    return true;
+  }
+
   #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
     if (
       this.#hourlyWindow !== null &&
@@ -348,46 +573,7 @@ export class UsageAggregator {
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
-    const priced = this.#options.pricer.price(record);
-
-    bucket.inputTokensEstimated ||= record.inputTokensEstimated === true;
-    const totals = bucket.totals;
-    totals.uncachedInputTokens += record.totals.uncachedInputTokens;
-    totals.cachedInputTokens += record.totals.cachedInputTokens;
-    totals.cacheCreationTokens += record.totals.cacheCreationTokens;
-    totals.outputTokens += record.totals.outputTokens;
-    totals.reasoningTokens += record.totals.reasoningTokens;
-    bucket.costUsd += priced.costUsd;
-    bucket.cacheSavingsUsd += this.#options.pricer.cacheSavingsUsd(record);
-    if (priced.categoryCostUsd !== null) {
-      const sum = bucket.categoryCostUsd;
-      const add = priced.categoryCostUsd;
-      bucket.categoryCostUsd =
-        sum === null
-          ? add
-          : {
-              input: sum.input + add.input,
-              cacheRead: sum.cacheRead + add.cacheRead,
-              cacheWrite: sum.cacheWrite + add.cacheWrite,
-              output: sum.output + add.output,
-            };
-    }
-    if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
-    if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
-    bucket.speedPremiumUsd += priced.speedPremiumUsd;
-    bucket.records += 1;
-    if (priced.costSource === "unpriced") {
-      bucket.unpricedRecords += 1;
-      bucket.unpricedTokens +=
-        record.totals.uncachedInputTokens +
-        record.totals.cachedInputTokens +
-        record.totals.cacheCreationTokens +
-        record.totals.outputTokens;
-    }
-    if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
-    if (priced.costSource === "userTagged") bucket.userTaggedRecords += 1;
-    if (priced.pricedAs !== null && priced.pricedAs !== undefined)
-      bucket.pricedAs = priced.pricedAs;
+    accumulateRecord(bucket, record, this.#options.pricer);
   }
 
   // Aliases use the target's rate. Only an unpriced target goes through the provider's own rate naming.
