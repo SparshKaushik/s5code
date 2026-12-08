@@ -1,0 +1,205 @@
+name: S5 Mobile Nitro Android
+
+# Builds the side-by-side S5 Code Nitro Android APK (`club.touchtech.s5code.nitro`)
+# during S5 Releases (via workflow_call) or on manual dispatch.
+on:
+  workflow_call:
+    inputs:
+      release_version:
+        description: "Unified release version stamped into the Nitro Android APK"
+        required: true
+        type: string
+      release_ref:
+        description: "Commit to build"
+        required: true
+        type: string
+    secrets:
+      ANDROID_DEBUG_KEYSTORE_BASE64:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string stamped into the APK (defaults to 0.0.0-dev.<short-sha>)"
+        required: false
+        type: string
+
+concurrency:
+  group: s5-mobile-nitro-android-${{ inputs.release_version != '' && inputs.release_version || github.ref }}
+  cancel-in-progress: ${{ inputs.release_version == '' }}
+
+jobs:
+  android:
+    name: Nitro Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - name: Check signing configuration
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_DEBUG_KEYSTORE_BASE64 secret is missing." >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_version != '' && inputs.release_ref || github.sha }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - id: meta
+        name: Resolve build metadata
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          version="${RELEASE_VERSION:-${DISPATCH_VERSION:-0.0.0-dev.$short_sha}}"
+          version_code="$(( $(date +%s) / 60 ))"
+          {
+            echo "version=$version"
+            echo "version_code=$version_code"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-apt-mirrors
+
+      - name: Install native build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
+
+      - name: Configure ccache environment
+        run: |
+          mkdir -p "$HOME/.cache/s5-nitro-android-ccache"
+          {
+            echo "CCACHE_DIR=$HOME/.cache/s5-nitro-android-ccache"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CCACHE_COMPILERCHECK=%compiler% -v"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+          } >> "$GITHUB_ENV"
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/s5-nitro-android-ccache
+          key: nitro-android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            nitro-android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Zero ccache stats
+        run: ccache --zero-stats
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Decode Android signing keystore
+        id: keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          keystore_path="$RUNNER_TEMP/s5-nitro.keystore"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 -d > "$keystore_path"
+          keytool -list -keystore "$keystore_path" -storepass android | head -n 5
+          echo "path=$keystore_path" >> "$GITHUB_OUTPUT"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+          install-args: --filter=@t3tools/mobile-nitro...
+
+      - name: Cache T3Markdown vendor
+        uses: actions/cache@v6
+        with:
+          path: apps/mobile-nitro/Modules/T3Markdown/vendor
+          key: nitro-t3markdown-vendor-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mobile-nitro/Modules/T3Markdown/scripts/vendor.sh', 'apps/mobile/deps/react-native-enriched-markdown-*.tgz', 'apps/mobile/assets/link-icons/**', 'apps/mobile/assets/file-icons/**', 'apps/mobile/assets/context-chip-icons/**') }}
+
+      - name: Prepare native Android project
+        run: vp run --filter @t3tools/mobile-nitro prepare:native
+
+      - name: Build Android release APK
+        working-directory: apps/mobile-nitro/android
+        env:
+          S5_NITRO_VERSION_NAME: ${{ steps.meta.outputs.version }}
+          S5_NITRO_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          S5_NITRO_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+        run: ./gradlew :app:assembleRelease --no-daemon --build-cache
+
+      - name: Collect and verify release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(apps/mobile-nitro/android/app/build/outputs/apk/release/*.apk)
+          if (( ${#apks[@]} != 1 )); then
+            echo "Expected exactly one release APK, found ${#apks[@]}: ${apks[*]}" >&2
+            exit 1
+          fi
+          mkdir -p apps/mobile-nitro/release-publish
+          out="apps/mobile-nitro/release-publish/s5code-nitro-${{ steps.meta.outputs.version }}.apk"
+          cp "${apks[0]}" "$out"
+          ls -lh "$out"
+          keytool -printcert -jarfile "$out" | head -n 12
+          aapt2="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)"
+          badging=""
+          if [[ -n "$aapt2" ]]; then
+            badging="$("$aapt2" dump badging "$out" | head -n 5)"
+            echo "$badging"
+          fi
+          {
+            echo "### S5 Code Nitro Android APK"
+            echo "- File: \`$(basename "$out")\`"
+            echo "- Package ID: \`club.touchtech.s5code.nitro\`"
+            echo "- Version: \`${{ steps.meta.outputs.version }}\` (code \`${{ steps.meta.outputs.version_code }}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload release APK
+        if: inputs.release_version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-nitro-apk
+          path: apps/mobile-nitro/release-publish/s5code-nitro-${{ steps.meta.outputs.version }}.apk
+          if-no-files-found: error
+
+      - name: Upload manual APK
+        if: inputs.release_version == ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-nitro-apk-manual
+          path: apps/mobile-nitro/release-publish/s5code-nitro-${{ steps.meta.outputs.version }}.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Clean up signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/s5-nitro.keystore"
+
+      - name: Cache statistics
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          {
+            echo '```'
+            ccache --show-stats
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

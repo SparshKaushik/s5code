@@ -512,6 +512,18 @@ jobs:
       release_ref: ${{ needs.preflight.outputs.ref }}
     secrets: inherit
 
+  mobile_nitro:
+    name: Build Mobile Nitro APK
+    needs: preflight
+    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/s5-mobile-nitro-android.yml
+    with:
+      release_version: ${{ needs.preflight.outputs.version }}
+      release_ref: ${{ needs.preflight.outputs.ref }}
+    secrets: inherit
+
   # The fork additionally ships self-updating Linux server binaries
   # (s5code-server-*-linux-*); the binary self-update path in
   # apps/server/src/cloud/selfUpdate.ts downloads them from the release.
@@ -628,8 +640,19 @@ jobs:
     name: Publish GitHub Release
     # Quality and the split test jobs gate publishing the same way upstream's
     # publish job does; the desktop jobs are the fork's arm64-only set.
-    needs: [preflight, quality, test, test_web, test_server, mobile, server, desktop_mac_arm64]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.mobile.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
+    needs:
+      [
+        preflight,
+        quality,
+        test,
+        test_web,
+        test_server,
+        mobile,
+        mobile_nitro,
+        server,
+        desktop_mac_arm64,
+      ]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.mobile.result == 'success' && needs.mobile_nitro.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -650,7 +673,9 @@ jobs:
           install-args: --filter=@t3tools/scripts...
 
       # `desktop-*` is the macOS build, `server-*` the self-updating Linux
-      # binaries and their CLI archives, and `android-apk` the optional mobile
+      # binaries and their CLI archives, `android-nitro-apk` the side-by-side
+      # Nitro Android APK (staged in its own subdirectory so RN's optional APK
+      # check stays independent), and `android-apk` the optional RN mobile
       # release artifact (the APK plus fingerprint.txt). Patterns stay narrow
       # so internal artifacts like the JS bundle never reach the release
       # staging directory.
@@ -667,6 +692,13 @@ jobs:
           pattern: server-*
           merge-multiple: true
           path: release-assets
+
+      - name: Download mobile Nitro APK
+        uses: actions/download-artifact@v8
+        with:
+          pattern: android-nitro-apk
+          merge-multiple: true
+          path: release-assets/mobile-nitro
 
       - name: Download mobile release artifact
         continue-on-error: true
@@ -719,6 +751,7 @@ jobs:
             fi
             echo 'release-assets/s5code-server-*-linux-*'
             echo 'release-assets/t3-*-linux-*.tar.gz'
+            echo 'release-assets/mobile-nitro/s5code-nitro-*.apk'
             echo 'release-assets/SHA256SUMS'
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"

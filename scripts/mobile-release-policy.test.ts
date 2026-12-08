@@ -21,6 +21,8 @@ describe("mobile release policy", () => {
     const mobileWorkflow = readRepoFile(".github/workflows/s5-mobile-eas-production.yml");
 
     expect(releaseWorkflow).toContain("uses: ./.github/workflows/s5-mobile-eas-production.yml");
+    expect(releaseWorkflow).toContain("uses: ./.github/workflows/s5-mobile-nitro-android.yml");
+    expect(releaseWorkflow).toContain("release-assets/mobile-nitro/s5code-nitro-*.apk");
     expect(releaseWorkflow).toContain("release_version: ${{ needs.preflight.outputs.version }}");
     // Android builds run locally on the runner (eas build --local) instead of
     // EAS's cloud build queue; release.yml attaches the fingerprint.txt asset

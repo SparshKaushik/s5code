@@ -28,6 +28,8 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="s5nitro" />
+        <data android:scheme="s5nitro-dev" />
         <data android:scheme="t3nitro" />
         <data android:scheme="t3nitro-dev" />
       </intent-filter>
@@ -35,7 +37,7 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="https" android:host="app.t3.codes" />
+        <data android:scheme="https" android:host="app.s5code.touchtech.club" />
       </intent-filter>
       <intent-filter>
         <action android:name="android.intent.action.SEND" />

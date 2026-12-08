@@ -68,18 +68,29 @@ class MainActivity : NitroActivity() {
     val url = intent.dataString
     if (url != null) {
       if (
-        (url.startsWith("t3nitro://") || url.startsWith("t3nitro-dev://")) &&
+        (
+          url.startsWith("s5nitro://") ||
+          url.startsWith("s5nitro-dev://") ||
+          url.startsWith("t3nitro://") ||
+          url.startsWith("t3nitro-dev://")
+        ) &&
         HybridT3Clerk.handleOAuthCallback(url)
       ) {
         clearNavigationIntent()
         return
       }
       if (
+        url.startsWith("s5nitro://") ||
+        url.startsWith("s5nitro-dev://") ||
+        url.startsWith("s5code://") ||
+        url.startsWith("s5code-dev://") ||
+        url.startsWith("s5code-preview://") ||
         url.startsWith("t3nitro://") ||
         url.startsWith("t3nitro-dev://") ||
         url.startsWith("t3code://") ||
         url.startsWith("t3code-dev://") ||
         url.startsWith("t3code-preview://") ||
+        url.startsWith("https://app.s5code.touchtech.club") ||
         url.startsWith("https://app.t3.codes")
       ) {
         HybridT3Platform.handleOpenURL(url)

@@ -4,16 +4,38 @@ plugins {
   id("com.margelo.nitroui")
 }
 
+val nitroVersionName = providers.gradleProperty("s5NitroVersionName")
+  .orElse(providers.environmentVariable("S5_NITRO_VERSION_NAME"))
+  .orElse("1.0")
+  .get()
+val nitroVersionCode = providers.gradleProperty("s5NitroVersionCode")
+  .orElse(providers.environmentVariable("S5_NITRO_VERSION_CODE"))
+  .map { it.toInt() }
+  .orElse(1)
+  .get()
+val releaseKeystorePath = providers.gradleProperty("s5NitroKeystorePath")
+  .orElse(providers.environmentVariable("S5_NITRO_KEYSTORE_PATH"))
+  .orNull
+val releaseKeystorePassword = providers.environmentVariable("S5_NITRO_KEYSTORE_PASSWORD")
+  .orElse("android")
+  .get()
+val releaseKeyAlias = providers.environmentVariable("S5_NITRO_KEY_ALIAS")
+  .orElse("androiddebugkey")
+  .get()
+val releaseKeyPassword = providers.environmentVariable("S5_NITRO_KEY_PASSWORD")
+  .orElse("android")
+  .get()
+
 android {
   namespace = "com.t3tools.nitrotrial"
   compileSdk = 36
   ndkVersion = "29.0.14206865"
   defaultConfig {
-    applicationId = "com.t3tools.nitrotrial"
+    applicationId = "club.touchtech.s5code.nitro"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = nitroVersionCode
+    versionName = nitroVersionName
   }
   sourceSets["main"].jniLibs.srcDir("../../../mobile/modules/t3-terminal/android/src/main/jniLibs")
   signingConfigs {
@@ -23,15 +45,23 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    create("release") {
+      storeFile = if (!releaseKeystorePath.isNullOrBlank()) {
+        file(releaseKeystorePath)
+      } else {
+        file("debug.keystore")
+      }
+      storePassword = releaseKeystorePassword
+      keyAlias = releaseKeyAlias
+      keyPassword = releaseKeyPassword
+    }
   }
   buildTypes {
     getByName("debug") {
       signingConfig = signingConfigs.getByName("debug")
     }
     getByName("release") {
-      // Caution! In production, you need to generate your own keystore file.
-      // See https://developer.android.com/studio/publish/app-signing.
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = signingConfigs.getByName("release")
     }
   }
 }

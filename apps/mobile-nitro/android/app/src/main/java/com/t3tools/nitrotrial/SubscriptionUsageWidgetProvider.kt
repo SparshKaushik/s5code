@@ -146,7 +146,7 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
 
     if (hidden > 0) {
       val overflowText = moreInApp?.optString(hidden.toString())?.takeIf { it.isNotBlank() }
-        ?: "$hidden more in T3"
+        ?: "$hidden more in S5"
       views.setTextViewText(R.id.widget_overflow, overflowText)
       views.setTextColor(R.id.widget_overflow, secondaryColor)
       views.setViewVisibility(R.id.widget_overflow, View.VISIBLE)
@@ -166,7 +166,7 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
     views.setTextColor(R.id.widget_footer, secondaryColor)
 
     val url = snapshot?.optString("url")?.takeIf { it.isNotBlank() }
-      ?: "t3nitro://settings/usage?tab=limits"
+      ?: "s5nitro://settings/usage?tab=limits"
     val openIntent = Intent(context, MainActivity::class.java).apply {
       action = Intent.ACTION_VIEW
       data = Uri.parse(url)
@@ -189,8 +189,8 @@ class SubscriptionUsageWidgetProvider : AppWidgetProvider() {
   }
 
   private fun defaultProviders(): JSONArray = JSONArray().apply {
-    put(JSONObject().put("name", "Codex").put("detail", "Open T3 to connect"))
-    put(JSONObject().put("name", "Claude").put("detail", "Open T3 to connect"))
+    put(JSONObject().put("name", "Codex").put("detail", "Open S5 to connect"))
+    put(JSONObject().put("name", "Claude").put("detail", "Open S5 to connect"))
   }
 
   private fun parseColorOr(hex: String?, fallback: String): Int {

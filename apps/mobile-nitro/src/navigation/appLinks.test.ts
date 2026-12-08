@@ -5,6 +5,21 @@ import { notificationLinkFromBody } from "./notificationLinks.ts";
 
 describe("parseAppLink", () => {
   it("maps apps/mobile paths across t3nitro, t3code, and https://app.t3.codes", () => {
+    expect(parseAppLink("s5nitro://threads/env%201/thread-1")).toEqual({
+      kind: "thread",
+      environmentId: "env 1",
+      threadId: "thread-1",
+    });
+    expect(parseAppLink("s5code://threads/env-1/thread-2")).toEqual({
+      kind: "thread",
+      environmentId: "env-1",
+      threadId: "thread-2",
+    });
+    expect(parseAppLink("https://app.s5code.touchtech.club/threads/env-1/thread-2")).toEqual({
+      kind: "thread",
+      environmentId: "env-1",
+      threadId: "thread-2",
+    });
     expect(parseAppLink("t3nitro://threads/env%201/thread-1")).toEqual({
       kind: "thread",
       environmentId: "env 1",
