@@ -14200,7 +14200,6 @@
   "0492d000917ad57f": "Twój prompt zawiera w tekście „ultrathink”. Usuń to, aby zmienić tę opcję.",
   "cd31d4062208981f": "Wszyscy dostawcy",
   "fd0e3dabf28f6c06": "Ustawienia wątku",
-  "172840d0f1bef435": "Zamknij ustawienia wątku",
   "686ff5c5493e3e5b": "Filtry modeli",
   "056a7d2d40da10d3": "Tylko ulubione",
   "c1899370994a56c8": "Dostawca",
@@ -14968,5 +14967,12 @@
   "1ab119761e56e578": "Ustawia zarówno jasny, jak i ciemny wygląd",
   "24acaf6376f08666": ["Motyw ", ["theme"]],
   "fc81bc22e1922b68": ["Wygląd ", ["mode"]],
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "de533f3b7a625f7b": "Model niedostępny",
+  "a7a253c5faa4cd0d": "Skonfiguruj tego dostawcę na webie lub desktopie albo wybierz inny model.",
+  "92482884b20a2264": "Anuluj ustawienia wątku",
+  "6981a79a41fb2188": "Zapisz",
+  "58ca2fa0558f5710": "Gotowe",
+  "9cbfb8fc9be6b579": ["Obserwowanie pull requestów ", ["references"]],
+  "8aa9ad39cfb09049": "Relay ogranicza aktualizacje aktywności agenta z tego środowiska."
 }
