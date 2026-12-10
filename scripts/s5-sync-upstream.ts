@@ -1,0 +1,279 @@
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - One-shot git sync helper; synchronous Node APIs keep it self-contained.
+/**
+ * Merges `upstream/main` into a fresh `upstream-sync/YYYY-MM-DD` branch and auto-resolves
+ * known mechanical fork conflicts. Exits 0 if up to date or clean, 2 if manual conflicts remain.
+ */
+
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+
+const INTENTIONAL_DELETIONS: ReadonlyArray<RegExp> = [
+  /^apps\/mobile\/plugins\/withAndroidTabletOrientation\./,
+  /^apps\/mobile\/src\/components\/T3Wordmark\.tsx$/,
+  /^apps\/mobile\/src\/features\/observability\/(ConnectionTracesSwitch\.tsx|diagnosticsSetting\.ts|tracing\.test\.ts)$/,
+  /^apps\/server\/src\/cli\/feedback\.ts$/,
+  /^apps\/server\/src\/feedback\//,
+  /^apps\/server\/src\/mcp\/toolkits\/feedback\//,
+  /^apps\/server\/src\/observability\/(BrowserTraceCollector(\.test)?\.ts|OtlpEndpointCheck(\.test)?\.ts|OtlpExportFailures\.ts)$/,
+  /^apps\/server\/src\/telemetry\/(FeatureUsage\.ts|ProviderDimensions(\.test)?\.ts|.*\.test\.ts)$/,
+  /^apps\/web\/src\/components\/settings\/TelemetryExportSettings\./,
+  /^apps\/web\/src\/observability\/browserTraceExporter(\.test)?\.ts$/,
+  /^infra\/relay\/src\/dbConfig(\.test)?\.ts$/,
+  /^infra\/relay\/src\/mobileTelemetry\//,
+  /^packages\/shared\/src\/relayTracing\.test\.ts$/,
+  /^packages\/shared\/src\/telemetryId(\.test)?\.ts$/,
+  /^scripts\/scenarios\/corrected-telemetry-url-can-be-tested\.e2e\.ts$/,
+];
+
+const KEEP_OURS_FILES: ReadonlySet<string> = new Set([
+  "apps/server/src/telemetry/AnalyticsService.ts",
+  "apps/server/src/telemetry/Identify.ts",
+  "apps/server/src/telemetry/ProviderUsageAnalytics.ts",
+  "apps/server/src/telemetry/DelegatedTaskAnalytics.ts",
+  "apps/server/src/cloud/relayTracing.ts",
+  "apps/server/src/resourceTelemetry/ProcessGroupMetrics.ts",
+  "apps/web/src/observability/clientTracing.ts",
+  "apps/web/src/observability/clientTracer.ts",
+  "apps/web/src/state/browserTraceUpload.ts",
+  "apps/mobile/src/features/observability/observe.ts",
+  "apps/mobile/src/features/observability/tracing.ts",
+  "packages/shared/src/relayTracing.ts",
+  "infra/relay/src/db.ts",
+  "infra/relay/src/observability.ts",
+]);
+
+const KEEP_OURS_PATTERNS: ReadonlyArray<RegExp> = [
+  /^assets\/(dev|nightly|prod)\//,
+  /^apps\/web\/public\/.*\.(png|ico)$/,
+  /^apps\/mobile\/assets\/android-.*\.png$/,
+  /^apps\/desktop\/resources\/icon\.(icns|ico|png)$/,
+];
+
+function git(args: ReadonlyArray<string>): string {
+  return NodeChildProcess.execFileSync("git", args, { encoding: "utf8" }).trim();
+}
+
+function gitRun(args: ReadonlyArray<string>): { status: number; stdout: string; stderr: string } {
+  const result = NodeChildProcess.spawnSync("git", args, { encoding: "utf8" });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function isUpstreamWorkflow(filePath: string): boolean {
+  if (!filePath.startsWith(".github/workflows/")) return false;
+  const base = filePath.slice(".github/workflows/".length);
+  if (base.startsWith("s5-")) return false;
+  if (base === "release-desktop.yml" || base === "rune-alpha.yml") return false;
+  return true;
+}
+
+function isI18nCatalog(filePath: string): boolean {
+  return /^apps\/(web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/.test(filePath);
+}
+
+function isKeepOurs(filePath: string): boolean {
+  return KEEP_OURS_FILES.has(filePath) || KEEP_OURS_PATTERNS.some((re) => re.test(filePath));
+}
+
+function isIntentionalDeletion(filePath: string): boolean {
+  return INTENTIONAL_DELETIONS.some((re) => re.test(filePath));
+}
+
+function mergeI18nCatalog(filePath: string): boolean {
+  const oursRaw = gitRun(["show", `:2:${filePath}`]);
+  const theirsRaw = gitRun(["show", `:3:${filePath}`]);
+  if (oursRaw.status !== 0 || theirsRaw.status !== 0) return false;
+  try {
+    const ours = JSON.parse(oursRaw.stdout) as Record<string, unknown>;
+    const theirs = JSON.parse(theirsRaw.stdout) as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...theirs };
+    for (const [key, value] of Object.entries(ours)) {
+      if (!(key in merged)) {
+        merged[key] = value;
+      }
+    }
+    NodeFS.writeFileSync(filePath, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
+    git(["add", filePath]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseArgs(argv: ReadonlyArray<string>): {
+  branch: string | null;
+  dryRun: boolean;
+  fromHead: boolean;
+} {
+  let branch: string | null = null;
+  let dryRun = false;
+  let fromHead = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--dry-run") {
+      dryRun = true;
+    } else if (arg === "--from-head") {
+      fromHead = true;
+    } else if (arg === "--branch" && i + 1 < argv.length) {
+      branch = argv[i + 1] ?? null;
+      i += 1;
+    }
+  }
+  return { branch, dryRun, fromHead };
+}
+
+function pickSyncBranchName(preferred: string | null): string {
+  if (preferred) return preferred;
+  const today = new Date().toISOString().slice(0, 10);
+  const base = `upstream-sync/${today}`;
+  const existing = new Set(
+    git(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin"])
+      .split("\n")
+      .map((name) => name.replace(/^origin\//, ""))
+      .filter(Boolean),
+  );
+  if (!existing.has(base)) return base;
+  for (let n = 2; n < 50; n += 1) {
+    const candidate = `${base}-${n}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base}-${Date.now()}`;
+}
+
+function listConflicts(): Array<{ code: string; path: string }> {
+  const status = git(["status", "--porcelain"]);
+  if (!status) return [];
+  const conflicts: Array<{ code: string; path: string }> = [];
+  for (const line of status.split("\n")) {
+    const code = line.slice(0, 2);
+    if (
+      code === "UU" ||
+      code === "AA" ||
+      code === "DD" ||
+      code === "DU" ||
+      code === "UD" ||
+      code === "AU" ||
+      code === "UA"
+    ) {
+      conflicts.push({ code, path: line.slice(3) });
+    }
+  }
+  return conflicts;
+}
+
+function main(): void {
+  const { branch, dryRun, fromHead } = parseArgs(process.argv.slice(2));
+
+  const dirty = git(["status", "--porcelain"]);
+  if (dirty.length > 0) {
+    console.error("Working tree is not clean. Commit or stash changes before syncing.");
+    process.exit(1);
+  }
+
+  console.log("Fetching origin and upstream...");
+  git(["fetch", "origin", "--prune"]);
+  git(["fetch", "upstream", "--prune"]);
+
+  const baseRef = fromHead ? "HEAD" : "origin/main";
+  const behindCount = Number.parseInt(
+    git(["rev-list", "--count", `${baseRef}..upstream/main`]),
+    10,
+  );
+  const upstreamSha = git(["rev-parse", "--short", "upstream/main"]);
+  const baseSha = git(["rev-parse", "--short", baseRef]);
+
+  if (behindCount === 0) {
+    console.log(
+      `UP_TO_DATE: ${baseRef} (${baseSha}) already includes upstream/main (${upstreamSha}).`,
+    );
+    process.exit(0);
+  }
+
+  console.log(`Found ${behindCount} new upstream commit(s): ${baseSha}..${upstreamSha}`);
+  if (dryRun) {
+    console.log(git(["log", "--oneline", "-n", "25", `${baseRef}..upstream/main`]));
+    process.exit(0);
+  }
+
+  const syncBranch = pickSyncBranchName(branch);
+  console.log(`Creating branch ${syncBranch} from ${baseRef}...`);
+  git(["checkout", "-b", syncBranch, baseRef]);
+
+  console.log("Running git merge --no-commit --no-ff upstream/main...");
+  const merge = gitRun(["merge", "--no-commit", "--no-ff", "upstream/main"]);
+
+  if (merge.status === 0) {
+    console.log("Clean merge with 0 conflicts!");
+    process.exit(0);
+  }
+
+  const conflicts = listConflicts();
+  const resolved: Record<string, Array<string>> = {
+    "upstream-workflows": [],
+    "intentional-deletions": [],
+    "keep-ours-stubs-and-assets": [],
+    "i18n-catalogs": [],
+    lockfile: [],
+  };
+  const remaining: Array<{ code: string; path: string }> = [];
+
+  for (const conflict of conflicts) {
+    const { code, path: filePath } = conflict;
+    if (isUpstreamWorkflow(filePath)) {
+      if (code === "UD" || code === "DD") {
+        git(["rm", "-f", filePath]);
+      } else {
+        git(["checkout", "--theirs", filePath]);
+        git(["add", filePath]);
+      }
+      resolved["upstream-workflows"]!.push(filePath);
+    } else if (isIntentionalDeletion(filePath)) {
+      git(["rm", "-f", filePath]);
+      resolved["intentional-deletions"]!.push(filePath);
+    } else if (isKeepOurs(filePath)) {
+      git(["checkout", "--ours", filePath]);
+      git(["add", filePath]);
+      resolved["keep-ours-stubs-and-assets"]!.push(filePath);
+    } else if (isI18nCatalog(filePath) && mergeI18nCatalog(filePath)) {
+      resolved["i18n-catalogs"]!.push(filePath);
+    } else if (filePath === "pnpm-lock.yaml") {
+      git(["checkout", "--theirs", filePath]);
+      git(["add", filePath]);
+      resolved.lockfile!.push(filePath);
+    } else {
+      remaining.push(conflict);
+    }
+  }
+
+  console.log("\n=== Auto-resolved conflicts ===");
+  for (const [bucket, files] of Object.entries(resolved)) {
+    if (files.length > 0) {
+      console.log(`  ${bucket}: ${files.length} file(s)`);
+    }
+  }
+
+  if (resolved.lockfile!.length > 0) {
+    console.log(
+      "\nNote: pnpm-lock.yaml conflicted and was reset to upstream; run `vp i` after resolving package.json conflicts.",
+    );
+  }
+
+  if (remaining.length === 0) {
+    console.log("\nALL_CONFLICTS_RESOLVED: 0 remaining conflicts.");
+    console.log(
+      "Next: run `vp i` (if package.json changed), `vp run --filter @t3tools/web i18n:generate && vp fmt apps/web/src/i18n/translations/ && vp run i18n:check`, commit, and push.",
+    );
+    process.exit(0);
+  }
+
+  console.log(`\n=== Remaining manual conflicts (${remaining.length}) ===`);
+  for (const { code, path: filePath } of remaining) {
+    console.log(`  ${code}  ${filePath}`);
+  }
+  process.exit(2);
+}
+
+main();
