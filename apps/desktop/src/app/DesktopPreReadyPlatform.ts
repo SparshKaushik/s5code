@@ -206,6 +206,8 @@ export const make = Effect.gen(function* () {
   });
 }).pipe(Effect.withSpan("desktop.electron.configureBeforeReady"));
 
-// Keep Electron's platform-specific command-line setup isolated so Clerk
-// cannot begin initialization before it completes.
-export const layer = Layer.effect(DesktopPreReadyElectronOptions, make);
+// Complete scheme privileges and switches before later layers can observe app readiness.
+export const layer = Layer.mergeAll(
+  ElectronProtocol.layerSchemePrivileges,
+  Layer.effect(DesktopPreReadyElectronOptions, make),
+);

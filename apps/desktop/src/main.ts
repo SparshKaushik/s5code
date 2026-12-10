@@ -39,6 +39,7 @@ import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
 import * as DesktopClerk from "./app/DesktopClerk.ts";
+import * as DesktopCustomFrontend from "./app/DesktopCustomFrontend.ts";
 import * as DesktopCliCommand from "./app/DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
 import * as DesktopAssets from "./app/DesktopAssets.ts";
@@ -91,11 +92,6 @@ if (process.argv.includes("--version")) {
   }
   Electron.app.exit(0);
 }
-
-// Electron can emit `ready` while asynchronous Effect layers are still being
-// acquired. Register custom scheme privileges at module bootstrap so Clerk and
-// the renderer always observe them before `ready`.
-ElectronProtocol.registerDesktopSchemePrivilegesSync();
 
 const layerDesktopEnvironment = Layer.unwrap(
   Effect.gen(function* () {
@@ -224,6 +220,7 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopLinuxUrlHandler.layer,
   DesktopCliCommand.layer,
 ).pipe(
+  Layer.provideMerge(DesktopCustomFrontend.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(
     DesktopUpdates.layer.pipe(
