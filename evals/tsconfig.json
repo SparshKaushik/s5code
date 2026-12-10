@@ -1,8 +1,11 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node", "bun"],
-    "lib": ["ESNext", "esnext.disposable"]
+    "types": ["node"],
+    "lib": ["ESNext", "esnext.disposable"],
+    "paths": {
+      "bun": ["../apps/server/src/bunRuntime.d.ts"]
+    }
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "../apps/server/src/bunRuntime.d.ts"]
 }

@@ -37,7 +37,8 @@ Follow [docs/operations/upstream-sync.md](../../../docs/operations/upstream-sync
 2. If any `apps/web` or `apps/mobile` files changed, regenerate and check i18n catalogs:
    ```bash
    vp run --filter @t3tools/web i18n:generate
-   vp fmt apps/web/src/i18n/translations/
+   vp run --filter @t3tools/mobile i18n:generate
+   vp fmt apps/web/src/i18n/translations/ apps/mobile/src/i18n/translations/
    vp run i18n:check
    ```
 3. Run targeted typechecks for packages where you manually resolved conflicts (e.g., `vp run --filter t3 typecheck`).
