@@ -1,8 +1,11 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "types": ["node", "bun"],
-    "lib": ["ESNext", "esnext.disposable"]
+    "types": ["node"],
+    "lib": ["ESNext", "esnext.disposable"],
+    "paths": {
+      "bun": ["./src/bunRuntime.d.ts"]
+    }
   },
   "include": ["src", "vite.config.ts", "scripts", "integration", "../../scripts/lib"]
 }

@@ -1066,29 +1066,26 @@ const captureThreadReads = (
   dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean,
 ) => {
   const reads: Array<OrchestratorMcpThreadReadInput> = [];
-  const fetch: typeof globalThis.fetch = Object.assign(
-    (input: Parameters<typeof nativeFetch>[0], init?: Parameters<typeof nativeFetch>[1]) => {
-      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
-      if (body?.startsWith("{")) {
-        const rpc: {
-          method?: string;
-          params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
-        } = JSON.parse(body);
-        if (
-          rpc.method === "tools/call" &&
-          rpc.params?.name === "t3_thread_read" &&
-          rpc.params.arguments !== undefined
-        ) {
-          reads.push(rpc.params.arguments);
-          if (dropRead?.(rpc.params.arguments)) {
-            return Promise.resolve(new Response(null, { status: 503 }));
-          }
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+    if (body?.startsWith("{")) {
+      const rpc: {
+        method?: string;
+        params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
+      } = JSON.parse(body);
+      if (
+        rpc.method === "tools/call" &&
+        rpc.params?.name === "t3_thread_read" &&
+        rpc.params.arguments !== undefined
+      ) {
+        reads.push(rpc.params.arguments);
+        if (dropRead?.(rpc.params.arguments)) {
+          return Promise.resolve(new Response(null, { status: 503 }));
         }
       }
-      return nativeFetch(input, init);
-    },
-    { preconnect: () => {} },
-  );
+    }
+    return nativeFetch(input, init);
+  };
   return { reads, fetch };
 };
 

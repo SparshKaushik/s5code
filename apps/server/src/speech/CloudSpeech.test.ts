@@ -28,9 +28,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
       let resolved: string | undefined;
       let cached: string | undefined;
       const read = vi.fn(() => Effect.sync(() => [(cached ??= resolved)]));
-      const upstream = vi.fn<typeof fetch>(
-        Object.assign(async () => Response.json({ text: "hello" }), { preconnect: () => {} }),
-      );
+      const upstream = vi.fn<typeof fetch>(async () => Response.json({ text: "hello" }));
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
@@ -153,19 +151,12 @@ it.effect.each([
         reference: "op://Work/Voice/key",
       };
       let secret: string | undefined = "vault-key";
-      const upstream = vi.fn<typeof fetch>(
-        Object.assign(
-          async (input: Parameters<typeof fetch>[0]) => {
-            secret = undefined;
-            return new URL(String(input)).pathname.endsWith("/models")
-              ? Response.json({ data: [{ id: "acme/voice", supported_voices: ["reader"] }] })
-              : new Response(Uint8Array.of(0xff, 0xfb), {
-                  headers: { "content-type": "audio/mpeg" },
-                });
-          },
-          { preconnect: () => {} },
-        ),
-      );
+      const upstream = vi.fn<typeof fetch>(async (input) => {
+        secret = undefined;
+        return new URL(String(input)).pathname.endsWith("/models")
+          ? Response.json({ data: [{ id: "acme/voice", supported_voices: ["reader"] }] })
+          : new Response(Uint8Array.of(0xff, 0xfb), { headers: { "content-type": "audio/mpeg" } });
+      });
       const service = yield* CloudSpeech.CloudSpeech.pipe(
         Effect.provide(
           CloudSpeech.layer.pipe(
@@ -196,11 +187,8 @@ it.effect.each([
 it.effect("splits CJK replies into pieces of at most 1,000 characters", () =>
   Effect.gen(function* () {
     const upstream = vi.fn<typeof fetch>(
-      Object.assign(
-        async () =>
-          new Response(Uint8Array.of(0xff, 0xfb), { headers: { "content-type": "audio/mpeg" } }),
-        { preconnect: () => {} },
-      ),
+      async () =>
+        new Response(Uint8Array.of(0xff, 0xfb), { headers: { "content-type": "audio/mpeg" } }),
     );
     const service = yield* CloudSpeech.CloudSpeech.pipe(
       Effect.provide(
@@ -232,14 +220,10 @@ it.effect("splits CJK replies into pieces of at most 1,000 characters", () =>
 
 it.effect("uploads to OpenRouter only for a listed exact model, as zero-retention JSON WAV", () =>
   Effect.gen(function* () {
-    const upstream = vi.fn<typeof fetch>(
-      Object.assign(
-        async (input: Parameters<typeof fetch>[0]) =>
-          new URL(String(input)).pathname.endsWith("/models")
-            ? Response.json({ data: [{ id: "acme/transcribe-1" }, { id: "acme/transcribe-2" }] })
-            : Response.json({ text: "hello" }),
-        { preconnect: () => {} },
-      ),
+    const upstream = vi.fn<typeof fetch>(async (input) =>
+      new URL(String(input)).pathname.endsWith("/models")
+        ? Response.json({ data: [{ id: "acme/transcribe-1" }, { id: "acme/transcribe-2" }] })
+        : Response.json({ text: "hello" }),
     );
     const service = yield* CloudSpeech.CloudSpeech.pipe(
       Effect.provide(

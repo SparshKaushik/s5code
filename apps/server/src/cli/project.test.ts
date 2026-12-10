@@ -146,13 +146,10 @@ it.effect(
         }),
       });
       let liveRequests = 0;
-      const liveFetch: typeof globalThis.fetch = Object.assign(
-        async () => {
-          liveRequests++;
-          return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
-        },
-        { preconnect: () => {} },
-      );
+      const liveFetch: typeof globalThis.fetch = async () => {
+        liveRequests++;
+        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+      };
       const localError = yield* runCli([
         "project",
         "add",
@@ -276,13 +273,10 @@ it.effect("does not send a token to whatever took over a dead server's port", ()
       state: { ...state, pid: 4_194_305 },
     });
     let requests = 0;
-    const fetch: typeof globalThis.fetch = Object.assign(
-      async () => {
-        requests++;
-        return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
-      },
-      { preconnect: () => {} },
-    );
+    const fetch: typeof globalThis.fetch = async () => {
+      requests++;
+      return Response.json({ projects: [], updatedAt: "2026-01-01T00:00:00.000Z" });
+    };
 
     yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fetch),
@@ -304,24 +298,18 @@ it.effect("tells the user to pass --force when a live server refuses a nonempty 
         port: 3_773,
       }),
     });
-    const fetch: typeof globalThis.fetch = Object.assign(
-      async (
-        _input: Parameters<typeof globalThis.fetch>[0],
-        init?: Parameters<typeof globalThis.fetch>[1],
-      ) =>
-        init?.method === "POST"
-          ? Response.json(
-              {
-                _tag: "EnvironmentRequestInvalidError",
-                code: "invalid_request",
-                reason: "project_not_empty",
-                traceId: "trace-project-not-empty",
-              },
-              { status: 400 },
-            )
-          : Response.json(snapshot),
-      { preconnect: () => {} },
-    );
+    const fetch: typeof globalThis.fetch = async (_input, init) =>
+      init?.method === "POST"
+        ? Response.json(
+            {
+              _tag: "EnvironmentRequestInvalidError",
+              code: "invalid_request",
+              reason: "project_not_empty",
+              traceId: "trace-project-not-empty",
+            },
+            { status: 400 },
+          )
+        : Response.json(snapshot);
 
     const error = yield* runCli(["project", "remove", project.id, "--base-dir", baseDir]).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fetch),

@@ -1181,23 +1181,20 @@ it.live("a stalled upload does not block another thread's accepted move", () =>
     const nativeFetch = yield* FetchHttpClient.Fetch;
     const uploadStarted = Promise.withResolvers<void>();
     let stalled = false;
-    const fetch: typeof nativeFetch = Object.assign(
-      (input: Parameters<typeof nativeFetch>[0], init?: Parameters<typeof nativeFetch>[1]) => {
-        if (
-          !stalled &&
-          new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
-        ) {
-          stalled = true;
-          uploadStarted.resolve();
-          return new Promise<Response>((_, reject) => {
-            const signal = init?.signal;
-            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-          });
-        }
-        return nativeFetch(input, init);
-      },
-      { preconnect: () => {} },
-    );
+    const fetch: typeof nativeFetch = (input, init) => {
+      if (
+        !stalled &&
+        new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
+      ) {
+        stalled = true;
+        uploadStarted.resolve();
+        return new Promise((_, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return nativeFetch(input, init);
+    };
     yield* Effect.scoped(
       Effect.gen(function* () {
         const path = yield* Path.Path;

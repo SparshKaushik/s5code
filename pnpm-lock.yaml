@@ -1276,9 +1276,6 @@ importers:
       '@t3tools/web':
         specifier: workspace:*
         version: link:../web
-      '@types/bun':
-        specifier: ^1.4.1
-        version: 1.4.5
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
@@ -2107,9 +2104,6 @@ importers:
       '@t3tools/provider-testing':
         specifier: workspace:*
         version: link:../provider-testing
-      '@types/bun':
-        specifier: ^1.4.1
-        version: 1.4.5
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4

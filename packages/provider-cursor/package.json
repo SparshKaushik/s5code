@@ -65,7 +65,6 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@t3tools/provider-testing": "workspace:*",
-    "@types/bun": "^1.4.1",
     "@types/node": "catalog:",
     "vite-plus": "catalog:"
   }

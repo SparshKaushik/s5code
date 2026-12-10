@@ -152,10 +152,7 @@ effectIt.effect("skips scheduled scans while no client is in the foreground", ()
   let foreground = true;
   const layer = layerLsofScanner({
     pid: () => 1234,
-    fetch: Object.assign(
-      async (_input: Parameters<typeof fetch>[0]) => new Response("not found", { status: 404 }),
-      { preconnect: () => {} },
-    ),
+    fetch: (() => Promise.resolve(new Response("not found", { status: 404 }))) as typeof fetch,
     stdout: () => {
       lsofRuns += 1;
       return `p1234\ncnode\nn*:${LSOF_TEST_PORT}\n`;
@@ -533,10 +530,7 @@ effectIt.effect("rechecks the socket owner before stopping a Linux server withou
       input.command === "lsof"
         ? processProbeFailure(input)
         : Effect.succeed(processOutput("4242 1 4300\n5000 1 5300\n")),
-    Object.assign(
-      () => Promise.resolve(new Response("app", { headers: { "content-type": "text/html" } })),
-      { preconnect: () => {} },
-    ),
+    () => Promise.resolve(new Response("app", { headers: { "content-type": "text/html" } })),
     FileSystem.layerNoop({
       readFileString: (path) => {
         if (path === "/proc/net/tcp") {
@@ -659,18 +653,12 @@ effectIt.effect.each(["linux", "darwin"] as const)(
           Layer.succeed(HostProcess.Platform, platform),
           FetchHttpClient.layer.pipe(
             Layer.provide(
-              Layer.succeed(
-                FetchHttpClient.Fetch,
-                Object.assign(
-                  (input: string | URL | Request) => {
-                    requests.push(String(input));
-                    return Promise.resolve(
-                      new Response("app", { headers: { "content-type": "text/html" } }),
-                    );
-                  },
-                  { preconnect: () => {} },
-                ),
-              ),
+              Layer.succeed(FetchHttpClient.Fetch, (input) => {
+                requests.push(String(input));
+                return Promise.resolve(
+                  new Response("app", { headers: { "content-type": "text/html" } }),
+                );
+              }),
             ),
           ),
         ),
@@ -768,11 +756,8 @@ effectIt.effect.each(["linux", "darwin"] as const)(
           Layer.succeed(HostProcess.Platform, platform),
           FetchHttpClient.layer.pipe(
             Layer.provide(
-              Layer.succeed(
-                FetchHttpClient.Fetch,
-                Object.assign(() => Promise.reject(new Error("not an HTTP server")), {
-                  preconnect: () => {},
-                }),
+              Layer.succeed(FetchHttpClient.Fetch, () =>
+                Promise.reject(new Error("not an HTTP server")),
               ),
             ),
           ),

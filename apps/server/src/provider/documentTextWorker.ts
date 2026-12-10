@@ -1570,9 +1570,7 @@ type RtfDecoder = Pick<InstanceType<typeof TextDecoder>, "decode">;
 
 function rtfDecoder(label: string): RtfDecoder {
   // Each decode reads a text fragment that can begin with a literal U+FEFF.
-  const decoder = new TextDecoder(label as ConstructorParameters<typeof TextDecoder>[0], {
-    ignoreBOM: true,
-  });
+  const decoder = new TextDecoder(label, { ignoreBOM: true });
   if (label !== MAC_CYRILLIC) return decoder;
   // Microsoft CP10007 uses these three characters where the WHATWG decoder uses Mac OS 9 mappings.
   return {
@@ -1832,7 +1830,7 @@ function* rtfParts(
           state.hiddenText = false;
           state.font = defaultFont;
         }
-        if (control === "mac") state.decoder = new NodeUtil.TextDecoder("macintosh");
+        if (control === "mac") state.decoder = new TextDecoder("macintosh");
         else if (control === "ansicpg") {
           const documentDecoder = rtfCodePageDecoder(value);
           if (!documentDecoder) throw new Error("Unsupported RTF code page");

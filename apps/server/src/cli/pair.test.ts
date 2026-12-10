@@ -160,22 +160,16 @@ describe("t3 pair", () => {
             runCli(["pair", "--base-dir", baseDir, "--tailscale"]).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(HostProcess.Platform, "linux"),
-              Effect.provideService(
-                FetchHttpClient.Fetch,
-                Object.assign(
-                  async (input: string | URL | Request, init?: RequestInit) => {
-                    if (String(input).startsWith(origin)) return fetch(input, init);
-                    assert.equal(
-                      String(input),
-                      "https://pair-test.tail.ts.net/.well-known/t3/environment",
-                    );
-                    return serving
-                      ? Response.json(testDescriptor)
-                      : new Response(null, { status: 503 });
-                  },
-                  { preconnect: () => {} },
-                ),
-              ),
+              Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+                if (String(input).startsWith(origin)) return fetch(input, init);
+                assert.equal(
+                  String(input),
+                  "https://pair-test.tail.ts.net/.well-known/t3/environment",
+                );
+                return serving
+                  ? Response.json(testDescriptor)
+                  : new Response(null, { status: 503 });
+              }),
             ),
           );
 
@@ -253,19 +247,10 @@ describe("t3 pair", () => {
             const exit = yield* runCli(["pair", "--base-dir", baseDir, "--tailscale"]).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(HostProcess.Platform, "linux"),
-              Effect.provideService(
-                FetchHttpClient.Fetch,
-                Object.assign(
-                  async (
-                    input: Parameters<typeof fetch>[0],
-                    init?: Parameters<typeof fetch>[1],
-                  ) => {
-                    if (String(input).startsWith(origin)) return fetch(input, init);
-                    throw new TypeError("getaddrinfo ENOTFOUND host-a.tail.ts.net");
-                  },
-                  { preconnect: () => {} },
-                ),
-              ),
+              Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+                if (String(input).startsWith(origin)) return fetch(input, init);
+                throw new TypeError("getaddrinfo ENOTFOUND host-a.tail.ts.net");
+              }),
               Effect.exit,
             );
 
@@ -622,9 +607,7 @@ describe("auth session revoke", () => {
 
         const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
         const requestStarted = Promise.withResolvers<void>();
-        const fetch:
-          | ((...args: Parameters<typeof globalThis.fetch>) => Promise<Response>)
-          | undefined =
+        const fetch: typeof globalThis.fetch | undefined =
           server === "answers" || server === "fails"
             ? async (input, init) => {
                 requests.push({
@@ -654,12 +637,7 @@ describe("auth session revoke", () => {
         const running = yield* (
           fetch === undefined
             ? revoke
-            : revoke.pipe(
-                Effect.provideService(
-                  FetchHttpClient.Fetch,
-                  Object.assign(fetch, { preconnect: () => {} }),
-                ),
-              )
+            : revoke.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
         ).pipe(Effect.exit, Effect.forkChild);
         if (server === "hangs") {
           yield* Effect.promise(() => requestStarted.promise);

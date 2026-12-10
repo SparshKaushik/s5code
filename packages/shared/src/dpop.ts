@@ -253,7 +253,7 @@ export function verifyDpopProof(input: DpopProofInput): DpopVerificationResult {
  */
 export async function verifyDpopProofAsync(
   input: DpopProofInput,
-  subtle: SubtleCrypto,
+  subtle: typeof globalThis.crypto.subtle,
 ): Promise<DpopVerificationResult> {
   const prepared = prepareDpopProof(input);
   if (!prepared.ok) {
