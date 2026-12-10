@@ -7,13 +7,12 @@ T3 Code clients and servers can run on different machines and must share a compa
 Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
 
 - Hover to preview what will update; click while running to view per-machine progress or retry failures.
-- Server updates appear once that version is published on the S5 Code GitHub Releases page.
 - Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
 - Choose **Later** on the desktop restart countdown to restart when ready.
 
 ## Switch between Stable and Nightly
 
-S5 Code publishes only Stable releases, so a switch to Nightly finds no release. In the desktop app, change **Settings → About → Update track** to switch connected machines together.
+In the desktop app, change **Settings → About → Update track** to switch connected machines together.
 
 - Moving a background service to an older Stable release requires running `t3 update --channel stable --allow-downgrade` on that host.
 - A switch is blocked if the machine's database has schema changes the target track doesn't support yet. macOS desktop apps must switch on that Mac.
@@ -35,7 +34,7 @@ S5 Code publishes only Stable releases, so a switch to Nightly finds no release.
 | `npx` server                        | Stop the server and relaunch with `npx t3@<version>` and your usual flags.                            |
 | Package manager (Nix, AUR)          | Update via your package manager.                                                                      |
 
-Each server checks S5 Code releases on its GitHub Releases page directly, and checks npm/Homebrew/pnpm using its own local registry and proxy settings.
+Each server checks npm/Homebrew/pnpm using its own local registry and proxy settings.
 
 ## Update providers
 

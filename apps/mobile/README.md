@@ -1,7 +1,7 @@
 # T3 Code Mobile
 
-> [!WARNING]
-> T3 Code Mobile is currently in development and is not distributed yet. If you want to try it out, you can build it from source.
+> [!NOTE]
+> To install the released app from the App Store or Google Play, see [Mobile app](../../docs/user/install.md#mobile-app). This guide covers building it from source.
 
 ## Quickstart
 
@@ -84,11 +84,16 @@ can otherwise reference its previous pnpm package path. Ordinary Metro starts st
 
 Component edits use Fast Refresh. See [mobile development lifecycle](../../docs/internals/13_mobile-development.md)
 before changing runtime ownership or refresh behavior.
+
 Build and run the local iOS dev client:
 
 ```bash
 vp run ios:dev
 ```
+
+After changing a native dependency patch, rerun CocoaPods before rebuilding an existing iOS
+project. pnpm gives each patch hash a new package path; Pods can otherwise keep compiling the
+previous directory.
 
 If your Xcode account only has a Personal Team, use a bundle identifier you control and opt into the
 reduced-capability local build. Personal Team builds omit the widget and share extensions, push
@@ -137,18 +142,9 @@ The native lint task runs SwiftLint for Swift plus ktlint and detekt for Kotlin.
 
 ## EAS Builds
 
-Preview CI uses Expo fingerprinting with the `preview:dev` profile to reuse an existing compatible build when possible, or start a new internal EAS build when native runtime inputs change.
+Preview and production variants use Expo fingerprinting so OTA updates only reach binaries with matching native dependencies, config plugins, and patches. CI uses the `preview:dev` profile to reuse a compatible native build when possible.
 
-Production releases are owned by `.github/workflows/release.yml`. For each unified release, CI compares mobile native inputs with the latest release that shipped a production build:
-
-- No native-input changes publishes an OTA update with that build's existing mobile version.
-- Native-input changes inject the unified release version, create a new production APK, and record its Expo fingerprint.
-
-Expo fingerprints include monorepo workspace metadata, so CI computes both the release tag and current release-ref fingerprints on the same Linux runner. It reinstalls each revision's mobile dependency graph before hashing, matching upstream T3 Code's native-change workflow and avoiding comparisons between an old hash and a newer checkout.
-
-The production runtime policy is `appVersion`, so an OTA can only reach the binary version CI checked. Do not put a release version in `app.config.ts` or bump the mobile package version in a commit. The config omits `version` until `MOBILE_VERSION` is supplied by CI. EAS keeps Android `versionCode` remote and auto-increments it for native builds.
-
-Manual production EAS runs are recovery tools and require an explicit version input.
+The development variant uses `appVersion` to avoid recalculating the native fingerprint for each Metro launch manifest. `MOBILE_VERSION_POLICY` can override either default. If you distribute a custom Release build with the development identity and publish OTA updates to it, set `MOBILE_VERSION_POLICY=fingerprint` for both its build and updates. Changing the runtime policy requires a native rebuild for OTA matching; an existing dev client can still load local Metro bundles.
 
 For preview or production EAS environments, set `T3CODE_CLERK_PUBLISHABLE_KEY`,
 `T3CODE_CLERK_JWT_TEMPLATE`, and `T3CODE_RELAY_URL`

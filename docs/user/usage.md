@@ -18,8 +18,7 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 ## Custom model prices and filtering
 
 - **Custom prices & model mapping**: Open the environment dropdown on **Usage → Model prices** (or click **Set price** on an unpriced model) to set USD per million input/output/cache tokens, or set **Map to** to merge a preview/alias model ID into a target model's totals.
-- **Model tagging**: For gateway-routed or unknown model IDs, use the **Tag** button on a row to associate it with a catalog model (pricing its tokens and merging rows tagged to the same model across environments). Tags are client-scoped and editable via the **Tagged** button.
-- **Filter models**: Add `usageModelFilter` to `<s5code-home>/userdata/settings.json` (such as `~/.s5code/userdata/settings.json`, applied before **Map to**):
+- **Filter models**: Add `usageModelFilter` to `<t3-home>/userdata/settings.json` (applied before **Map to**):
 
 ```json
 {

@@ -41,19 +41,6 @@ Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build ho
 
 > Note: Remote simulators cannot reach `localhost` dev servers (like Metro) on your main host without port forwarding or a reachable network address.
 
-## Simbox runners
-
-Each Simbox run is its own Simlock daemon. Log in to the Simbox CLI on the
-environment server and turn on **Use devices** and **Agents can use devices** in
-**Settings → Devices**. When an agent connects with `simbox sim` or `simbox exec`,
-S5 Code adds the run as a Simlock host in **Settings → Devices** and opens the
-device the agent leased in that thread. Simbox must run on the same machine and
-user account as the environment server, and its command output must reach the
-agent.
-
-Powering off the device in the Device panel ends the agent's lease. `simbox stop`
-removes the host, and S5 Code also removes it a few minutes after the run ends.
-
 ## Simlock hosts (alpha)
 
 Connect to a [Simlock](https://incubator.callstack.com/simlock/) device pool (requires Simlock 0.9.0 or later with `capabilities.stream.enabled` and `capabilities.input.enabled`):
