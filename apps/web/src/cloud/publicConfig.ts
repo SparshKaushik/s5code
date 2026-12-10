@@ -85,3 +85,12 @@ export function resolveRelayClerkTokenOptions() {
   }
   return relayClerkTokenOptions(clerkJwtTemplate);
 }
+
+/** Relay tracing is disabled in S5 Code. */
+export function relayTelemetryEnabled(): boolean {
+  return false;
+}
+
+export function resolveRelayTracingConfig(): null {
+  return null;
+}
