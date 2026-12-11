@@ -307,7 +307,11 @@ describe("ssh tunnel scripts", () => {
           Effect.provide(remote),
         );
 
-        assert.deepEqual(launched, { remotePort: 4321, remoteServerKind: "external" });
+        assert.deepEqual(launched, {
+          remotePort: 4321,
+          remoteHost: "127.0.0.1",
+          remoteServerKind: "external",
+        });
         assert.equal(pairing.credential, "TOKEN");
         const calls = (yield* fs.readFileString(path.join(home, "t3-calls"))).split("\n");
         assert.include(calls, `auth pairing create --base-dir ${serverHome} --json`);
@@ -1195,7 +1199,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "--port",
           "0",
           "--base-dir",
-          `${home}/.t3`,
+          `${home}/.s5code`,
         ]),
       );
       const externalPort = Number(
@@ -1214,7 +1218,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
               process.kill(
                 Number(
                   JSON.parse(
-                    NodeFS.readFileSync(`${home}/.t3/userdata/server-runtime.json`, "utf8"),
+                    NodeFS.readFileSync(`${home}/.s5code/userdata/server-runtime.json`, "utf8"),
                   ).pid,
                 ),
                 "SIGKILL",

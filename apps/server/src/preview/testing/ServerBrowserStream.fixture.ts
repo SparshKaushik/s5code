@@ -150,6 +150,7 @@ for (const slow of [false, true]) {
       socket.close();
       yield* Effect.promise(() => closed.promise);
       NodeAssert.deepEqual(messages, [
+        { type: "frameCapSupported" },
         { type: "viewport", width: 1280, height: 800 },
         { type: "control", canOperate: true, controller: "you", generation: 1, dialog: null },
         ...(slow ? [{ type: "viewport", width: 640, height: 400 }] : []),
