@@ -36,6 +36,7 @@ for (const slow of [false, true]) {
             output,
             input: (message) => Effect.sync(() => void inputs.push(message)),
             setPaused: () => Effect.void,
+            setFrameCap: () => Effect.void,
           }),
       });
       const auth = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
