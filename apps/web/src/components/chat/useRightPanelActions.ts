@@ -27,6 +27,7 @@ import { useDiffPanelStore } from "../../diffPanelStore";
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
   selectThreadPanelOpen,
+  selectThreadRightPanelState,
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
@@ -121,12 +122,19 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
+    if (!activeThreadRef) return false;
+    const { byThreadKey, toggle } = useRightPanelStore.getState();
+    const { surfaces } = selectThreadRightPanelState(byThreadKey, activeThreadRef);
+    // Without a Git diff, only a retained tool-call diff still has something to show.
+    const retainsToolCallDiff =
+      surfaces.some((surface) => surface.kind === "diff") &&
+      useDiffPanelStore.getState().byThreadKey[scopedThreadKey(activeThreadRef)]?.kind ===
+        "tool-call";
+    if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
     if (!diffOpen) {
       onDiffPanelOpen?.();
     }
-    if (activeThreadRef) {
-      useRightPanelStore.getState().toggle(activeThreadRef, "diff");
-    }
+    toggle(activeThreadRef, "diff");
   };
   const onToggleDiffStable = useStableCallback(onToggleDiff);
   const createBrowserSurface = (profileId?: string, duplicateFrom?: PreviewSessionSnapshot) => {
