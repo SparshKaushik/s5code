@@ -78,7 +78,7 @@ jobs:
         run: vp run i18n:check
 
       - name: Check
-        run: vp check
+        run: vpr check
 
   typecheck:
     name: Typecheck
