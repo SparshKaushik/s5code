@@ -246,7 +246,7 @@ jobs:
         run: vp run --filter @t3tools/desktop ensure:electron
 
       - name: Check
-        run: vp check
+        run: vp run check
 
       - name: Typecheck
         run: vp run -r --cache --concurrency-limit 1 typecheck
