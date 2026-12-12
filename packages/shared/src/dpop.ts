@@ -107,9 +107,17 @@ export function computeDpopAccessTokenHash(accessToken: string): string {
   return Base64Url.encode(sha256(new TextEncoder().encode(accessToken)));
 }
 
+function canonicalBase64UrlToBytes(value: string): Uint8Array {
+  const bytes = base64UrlToBytes(value);
+  if (Base64Url.encode(bytes) !== value) {
+    throw new Error("Non-canonical base64url encoding.");
+  }
+  return bytes;
+}
+
 function publicKeyBytesFromJwk(jwk: DpopPublicJwkType): Uint8Array {
-  const x = base64UrlToBytes(jwk.x);
-  const y = base64UrlToBytes(jwk.y);
+  const x = canonicalBase64UrlToBytes(jwk.x);
+  const y = canonicalBase64UrlToBytes(jwk.y);
   if (x.length !== 32 || y.length !== 32) {
     throw new Error("Invalid P-256 public key coordinate length.");
   }
@@ -201,6 +209,8 @@ function prepareDpopProof(input: DpopProofInput): DpopProofPreparation {
       }
     }
 
+    // Rejects non-canonical key coordinates before either verifier imports the key.
+    publicKeyBytesFromJwk(header.value.jwk);
     return {
       ok: true,
       proof: {
@@ -209,7 +219,7 @@ function prepareDpopProof(input: DpopProofInput): DpopProofPreparation {
         iat: payload.value.iat,
         jwk: header.value.jwk,
         // Copy so the buffer type stays `Uint8Array<ArrayBuffer>` for SubtleCrypto.
-        signature: new Uint8Array(base64UrlToBytes(parts[2])),
+        signature: new Uint8Array(canonicalBase64UrlToBytes(parts[2])),
         signingInput: new Uint8Array(new TextEncoder().encode(`${parts[0]}.${parts[1]}`)),
       },
     };

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- SQLite's native backup API runs outside an Effect environment.
+// oxlint-disable effecttsgo/node-builtin-import -- SQLite's native backup API runs outside an Effect environment.
 /** `DatabaseSync` for Node (`node:sqlite`) and Bun (`bun:sqlite`), which lacks `node:sqlite`. */
 
 import * as NodeFSP from "node:fs/promises";

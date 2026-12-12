@@ -1,4 +1,7 @@
-import { defineConfig } from "@coderabbitai/config";
+import { defineConfig, type CodeRabbitContext } from "@coderabbitai/config";
+
+const UNGATED_AUTHORS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const isGated = ({ pr }: CodeRabbitContext) => !UNGATED_AUTHORS.has(pr?.authorAssociation ?? "");
 
 const DOC_RULES = [
   {
@@ -122,43 +125,28 @@ const DOC_RULES = [
   },
 ] as const;
 
-export default defineConfig({
-  language: "en-US",
-  early_access: false,
+export default defineConfig((ctx) => ({
   reviews: {
-    profile: "chill",
+    high_level_summary: false,
+    review_status: false,
     request_changes_workflow: false,
-    high_level_summary: true,
-    poem: false,
-    review_status: true,
-    collapse_walkthrough: false,
+    allow_author_approval: !isGated(ctx),
     auto_review: {
       enabled: true,
-      auto_incremental_review: true,
-      drafts: false,
-      base_branches: ["main"],
-      ignore_title_keywords: ["WIP", "[skip review]", "[ci-skip]"],
     },
     pre_merge_checks: {
-      docstrings: { mode: "off" },
+      docstrings: { mode: "off" as const },
+      override_requested_reviewers_only: isGated(ctx),
     },
-    path_filters: [
-      // Vendored read-only reference checkouts of upstream Effect and Alchemy
-      // (see scripts/lib/reference-repos.ts). Nothing imports from them.
-      "!**/.repos/**",
-      "!**/.t3/**",
-      "!**/pnpm-lock.yaml",
-      "!**/node_modules/**",
-    ],
+    path_filters: ["!.repos/**"],
     path_instructions: DOC_RULES.map((rule) => ({
       path: "path" in rule ? rule.path : rule.applyTo,
       instructions: rule.instructions,
     })),
   },
-  chat: { auto_reply: true },
   knowledge_base: {
     code_guidelines: {
       filePatterns: DOC_RULES.map(({ files, applyTo }) => ({ files, applyTo })),
     },
   },
-});
+}));

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disk-backed loader for the browser resources owned outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import -- Disk-backed loader for the browser resources owned outside Effect.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";

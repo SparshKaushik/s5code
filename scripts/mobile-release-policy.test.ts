@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - This static policy test reads repository source files as fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- This static policy test reads repository source files as fixtures.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";

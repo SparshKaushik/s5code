@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- node:sqlite reads the native session database read-only.
 import { DatabaseSync } from "../sqliteCompat.ts";
 import * as NodeURL from "node:url";
 

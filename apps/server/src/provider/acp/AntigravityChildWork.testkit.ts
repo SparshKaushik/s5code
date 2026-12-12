@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- fixtures write a native session database.
 import * as NodeURL from "node:url";
 
 import * as Effect from "effect/Effect";

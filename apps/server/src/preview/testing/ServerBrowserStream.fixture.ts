@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Assertions in the standalone Bun stream regression fixture.
 import * as NodeAssert from "node:assert/strict";
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer";
 import {

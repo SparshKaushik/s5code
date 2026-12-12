@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- SDK bootstrap runs before the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- SDK bootstrap runs before the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

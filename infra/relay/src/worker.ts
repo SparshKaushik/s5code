@@ -1,4 +1,3 @@
-// @effect-diagnostics preferSchemaOverJson:off
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Drizzle from "@alchemy.run/drizzle/Postgres";

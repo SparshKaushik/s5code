@@ -1,10 +1,4 @@
-/**
- * Reads every driver's usage history and returns priced buckets. Transcript
- * parses are memoised per file by `(size, mtime)` and grown files resume from
- * their cached position. Slow scan readers may answer from cache while refreshing.
- */
-
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure usage summary builder.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
 import {
   defaultInstanceIdForDriver,

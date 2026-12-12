@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - One-shot git sync helper; synchronous Node APIs keep it self-contained.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-date -- One-shot git sync helper; synchronous Node APIs keep it self-contained.
 /**
  * Merges `upstream/main` into a fresh `upstream-sync/YYYY-MM-DD` branch and auto-resolves
  * known mechanical fork conflicts. Exits 0 if up to date or clean, 2 if manual conflicts remain.
