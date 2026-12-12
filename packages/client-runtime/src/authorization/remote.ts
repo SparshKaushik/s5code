@@ -248,6 +248,7 @@ function rpcSocketUrl(wsBaseUrl: string): URL {
 
 export const resolveDirectBearerWebSocketConnection = Effect.fn(
   "clientRuntime.authorization.resolveDirectBearerWebSocketConnection",
+  // oxlint-disable-next-line eslint/require-yield -- S5 dropped the owner params read; callers still yield* this as an Effect.
 )(function* (input: {
   readonly wsBaseUrl: string;
   readonly bearerToken: string;
