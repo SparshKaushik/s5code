@@ -38,7 +38,7 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 
-import { piUsageReader } from "./usage.ts";
+import { piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
 
 const decodePiSettings = Schema.decodeSync(PiSettings);
 
@@ -69,7 +69,7 @@ const withInstanceIdentity =
     continuation: { groupKey: input.continuationGroupKey },
   });
 
-export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, Path.Path> = {
+export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "Pi",
