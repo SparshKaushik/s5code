@@ -230,6 +230,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     zoomMain: () => Effect.void,
     allowThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.void,
+    threadPopout: () => Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
     syncAppearance: Effect.void,
     prepareCaptureReveal: Effect.void,
@@ -242,7 +243,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
-    requestSingleInstanceLock: Effect.succeed(true),
+    requestSingleInstanceLock: () => Effect.succeed(true),
     quit: Effect.sync(() => {
       appQuitCount += 1;
     }),
