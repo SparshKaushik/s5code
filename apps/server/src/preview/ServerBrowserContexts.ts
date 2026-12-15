@@ -4,7 +4,7 @@ import { constVoid } from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, CDPSession } from "playwright-core";
+import type { Browser, BrowserContext, BrowserType, CDPSession } from "playwright-core";
 
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 import { loadPlaywright } from "./PlaywrightRuntime.ts";
@@ -63,6 +63,8 @@ interface Options {
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
+  readonly browserType?: Pick<BrowserType, "launch" | "launchPersistentContext">;
+  readonly fs?: Pick<typeof NodeFSP, "mkdir" | "rm">;
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -141,6 +143,14 @@ export class ServerBrowserContexts {
     this.options = options;
   }
 
+  private async chromium() {
+    return this.options.browserType ?? (await loadPlaywright()).chromium;
+  }
+
+  private fs() {
+    return this.options.fs ?? NodeFSP;
+  }
+
   private async launchOptions() {
     const executable = await this.options.executable();
     const env = this.options.env ?? process.env;
@@ -178,7 +188,7 @@ export class ServerBrowserContexts {
   private sharedBrowser() {
     if (!this.browser) {
       const launched = this.launchOptions().then(async ({ executable, ...options }) => {
-        const { chromium } = await loadPlaywright();
+        const chromium = await this.chromium();
         const browser = await this.launch(executable, (executablePath) =>
           chromium.launch({ ...options, executablePath }),
         );
@@ -263,9 +273,9 @@ export class ServerBrowserContexts {
       return this.sharedContext(contextOptions);
     }
     const directory = this.profileDirectory(profileId);
-    await NodeFSP.mkdir(directory, { recursive: true });
+    await this.fs().mkdir(directory, { recursive: true });
     const { executable, ...options } = await this.launchOptions();
-    const { chromium } = await loadPlaywright();
+    const chromium = await this.chromium();
     const context = await this.launch(executable, (executablePath) =>
       chromium.launchPersistentContext(directory, {
         ...options,
@@ -322,7 +332,7 @@ export class ServerBrowserContexts {
         const context = await pending.catch(() => undefined);
         await context?.close();
       }
-      await NodeFSP.rm(this.profileDirectory(profileId), { recursive: true, force: true });
+      await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
     })();
     this.clearing.set(key, clearing);
     try {

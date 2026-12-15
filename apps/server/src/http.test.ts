@@ -511,17 +511,25 @@ it.layer(
               yield* Deferred.succeed(blocked, undefined);
               return yield* Effect.never;
             }
-            return new Proxy(file, {
-              get(target, key) {
-                if (key === "readAlloc") {
-                  return (size: number) => {
-                    bodyReads += 1;
-                    return target.readAlloc(size);
-                  };
-                }
-                return Reflect.get(target, key, target);
+            const trackedFile: FileSystem.File = {
+              [FileSystem.FileTypeId]: FileSystem.FileTypeId,
+              get stat() {
+                return file.stat;
               },
-            });
+              seek: (offset, from) => file.seek(offset, from),
+              get sync() {
+                return file.sync;
+              },
+              read: (buffer, readOptions) => file.read(buffer, readOptions),
+              readAlloc: (size, readOptions) => {
+                bodyReads += 1;
+                return file.readAlloc(size, readOptions);
+              },
+              truncate: (length) => file.truncate(length),
+              write: (buffer) => file.write(buffer),
+              writeAll: (buffer) => file.writeAll(buffer),
+            };
+            return trackedFile;
           }),
       });
       const request = yield* makeStaticRequest(staticDir).pipe(

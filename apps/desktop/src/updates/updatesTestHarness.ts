@@ -37,6 +37,7 @@ export interface UpdatesHarnessOptions {
     void | ReadonlyArray<string>,
     ElectronUpdater.ElectronUpdaterDownloadUpdateError
   >;
+  readonly prepareInstall?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterQuitAndInstallError>;
   readonly quitAndInstall?: Effect.Effect<void, ElectronUpdater.ElectronUpdaterQuitAndInstallError>;
   readonly stopBackend?: Effect.Effect<void>;
   readonly startBackend?: Effect.Effect<void>;
@@ -128,6 +129,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       Effect.andThen(options.downloadUpdate ?? Effect.void),
       Effect.map((downloadedFiles) => downloadedFiles ?? []),
     ),
+    prepareInstall: options.prepareInstall ?? Effect.void,
     quitAndInstall: () =>
       Effect.sync(() => {
         quitAndInstallCount += 1;
