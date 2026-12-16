@@ -251,6 +251,8 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "production" ? "appVersion" : "fingerprint");
+const microphonePermission =
+  "Allow S5 Code to use your microphone for voice input and video recording.";
 
 const config: ExpoConfig = {
   name: variant.appName,
@@ -439,7 +441,7 @@ const config: ExpoConfig = {
     [
       "expo-audio",
       {
-        microphonePermission: "Allow S5 Code to use your microphone for voice input.",
+        microphonePermission,
         recordAudioAndroid: true,
         enableBackgroundPlayback: true,
         enableBackgroundRecording: false,
@@ -449,10 +451,10 @@ const config: ExpoConfig = {
       "expo-camera",
       {
         cameraPermission:
-          "Allow S5 Code to use your camera to scan pairing QR codes and take photos to attach.",
-        microphonePermission: false,
+          "Allow S5 Code to use your camera to scan pairing QR codes and capture photos and videos to attach.",
+        microphonePermission,
         barcodeScannerEnabled: true,
-        recordAudioAndroid: false,
+        recordAudioAndroid: true,
       },
     ],
     [
@@ -460,7 +462,7 @@ const config: ExpoConfig = {
       {
         photosPermission: false,
         // `false` makes this plugin add RECORD_AUDIO to blockedPermissions, breaking Android dictation.
-        microphonePermission: "Allow S5 Code to use your microphone for voice input.",
+        microphonePermission,
       },
     ],
     [

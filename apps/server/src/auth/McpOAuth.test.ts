@@ -3,7 +3,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthStandardClientScopes,
   type AuthCreatePairingCredentialInput,
-  type EnvironmentCloudLinkStateResult,
   EnvironmentHttpApi,
   MCP_PEER_LINK_SOFTWARE_ID,
 } from "@t3tools/contracts";
@@ -20,8 +19,6 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
-
-import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -47,40 +44,13 @@ const layerEnvironmentAuth = EnvironmentAuth.layer.pipe(
   Layer.provideMerge(ServerEnvironment.layerIdentity),
   Layer.provide(layerConfig),
 );
-const notLinked: EnvironmentCloudLinkStateResult = {
+const notLinked: McpOAuthHttp.McpOAuthCloudLinkState = {
   linked: false,
-  cloudUserId: null,
-  relayUrl: null,
-  relayIssuer: null,
-  publishAgentActivity: false,
-};
-const layerCloudLinkState = (linkState: EnvironmentCloudLinkStateResult) => {
-  const unused = (method: string) =>
-    Effect.die(`CloudLink.${method} is not used in McpOAuth tests`);
-  return Layer.succeed(
-    CloudLink.CloudLink,
-    CloudLink.CloudLink.of({
-      linkProof: () => unused("linkProof"),
-      applyRelayConfig: () => unused("applyRelayConfig"),
-      linkState: () => Effect.succeed(linkState),
-      unlink: () => unused("unlink"),
-      updatePreferences: () => unused("updatePreferences"),
-      updateLiveActivityPreference: () => unused("updateLiveActivityPreference"),
-      answerHealthRequest: () => unused("answerHealthRequest"),
-      mintCredential: () => unused("mintCredential"),
-      reconcileDesiredLinkIfStillDesired: () => unused("reconcileDesiredLinkIfStillDesired"),
-      linkFromHostRequest: () => unused("linkFromHostRequest"),
-      registerManagedTunnelRecovery: () => unused("registerManagedTunnelRecovery"),
-      recoverManagedTunnel: () => unused("recoverManagedTunnel"),
-      startManagedTunnelIfOriginConfirmed: () => unused("startManagedTunnelIfOriginConfirmed"),
-      releaseManagedTunnelOnShutdown: () => unused("releaseManagedTunnelOnShutdown"),
-    }),
-  );
 };
 
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
-  linkState: EnvironmentCloudLinkStateResult,
+  linkState: McpOAuthHttp.McpOAuthCloudLinkState,
 ) =>
   Layer.mergeAll(
     Layer.effectDiscard(
@@ -89,10 +59,9 @@ const makeLayerRoutes = (
     HttpApiBuilder.layer(AuthTestApi).pipe(
       Layer.provide(AuthHttp.layer),
       Layer.provide(
-        McpOAuthHttp.layer.pipe(
+        McpOAuthHttp.layerWithLinkState(() => Effect.succeed(linkState)).pipe(
           Layer.provide(McpOAuth.layer),
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(layerCloudLinkState(linkState)),
         ),
       ),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
@@ -777,7 +746,7 @@ it.effect(
               const response = yield* handler(at(`/oauth/mcp/authorize?${query}`));
               return { location: response.headers.get("location")!, query: query.toString() };
             }),
-          { ...notLinked, linked: true, cloudUserId: "user_1", tunnelHostname },
+          { ...notLinked, linked: true, tunnelHostname },
         );
 
       const onTunnel = yield* handoff("box.example.ts.net");

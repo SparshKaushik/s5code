@@ -25,6 +25,10 @@ val releaseKeyAlias = providers.environmentVariable("S5_NITRO_KEY_ALIAS")
 val releaseKeyPassword = providers.environmentVariable("S5_NITRO_KEY_PASSWORD")
   .orElse("android")
   .get()
+// CI writes the Firebase config for published builds; without it, push stays off.
+if (file("google-services.json").exists()) {
+  apply(plugin = "com.google.gms.google-services")
+}
 
 android {
   namespace = "com.t3tools.nitrotrial"

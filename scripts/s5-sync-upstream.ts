@@ -50,11 +50,17 @@ const KEEP_OURS_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 function git(args: ReadonlyArray<string>): string {
-  return NodeChildProcess.execFileSync("git", args, { encoding: "utf8" }).trim();
+  return NodeChildProcess.execFileSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 1024,
+  }).trim();
 }
 
 function gitRun(args: ReadonlyArray<string>): { status: number; stdout: string; stderr: string } {
-  const result = NodeChildProcess.spawnSync("git", args, { encoding: "utf8" });
+  const result = NodeChildProcess.spawnSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024 * 1024,
+  });
   return {
     status: result.status ?? 1,
     stdout: result.stdout ?? "",
