@@ -29,6 +29,7 @@ Follow [docs/operations/upstream-sync.md](../../../docs/operations/upstream-sync
 
 - **Identity & storage**: package/app IDs (`club.touchtech.s5code*`), `~/.s5code` home dir (`packages/shared/src/serverHome.ts`), `s5code://` Clerk redirect scheme, visible logos/wordmarks, and self-hosted endpoints (`relay.s5code.dpdns.org`, `app.s5code.touchtech.club`, `SparshKaushik/s5code`).
 - **S5 features**: usage model tagging (`packages/shared/src/usageTags.ts`, `UsageModelTagDialog.tsx`, Pi/OpenCode usage), Bun standalone server binary (`sqliteCompat`, `BunPtyAdapter`, `binaryUpdate`, `bunRuntime.d.ts` — keep `@types/bun` removed from `apps/server` and `packages/provider-cursor`), unsigned macOS update support (`MacUnsignedUpdateInstall.ts`), self-hosted relay (`infra/relay/src/db.ts`, `observability.ts`, no unused `pg` dep in `infra/relay/package.json`), and Nitro Android release config (`apps/mobile-nitro/android/app/build.gradle.kts`, `s5-mobile-nitro-android.yml`).
+- **Home paths**: if the helper prints `New upstream ~/.t3 path literals`, switch those to `~/.s5code` (new upstream tests such as `packages/ssh/src/tunnel.test.ts` otherwise fail in S5 CI).
 - **Migrations**: never renumber or insert fork SQLite migrations in `apps/server/src/persistence/Migrations/`.
 
 ## Step 3: Lockfile, i18n, and local sanity checks

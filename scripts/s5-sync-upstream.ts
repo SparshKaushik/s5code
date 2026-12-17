@@ -155,6 +155,33 @@ function pickSyncBranchName(preferred: string | null): string {
   return `${base}-${Date.now()}`;
 }
 
+// S5 keeps its state in ~/.s5code; new upstream code that hardcodes ~/.t3 paths breaks fork tests.
+function warnUpstreamT3HomePaths(baseRef: string): void {
+  const added = gitRun([
+    "diff",
+    "-U0",
+    "--no-color",
+    `${baseRef}...upstream/main`,
+    "--",
+    "apps",
+    "packages",
+    "infra",
+    ":!*.md",
+    ":!**/i18n/**",
+  ]).stdout;
+  let file = "";
+  const hits: Array<string> = [];
+  for (const line of added.split("\n")) {
+    if (line.startsWith("+++ b/")) file = line.slice(6);
+    else if (line.startsWith("+") && /\.t3\/(ssh-launch|userdata|worktrees)\b/.test(line)) {
+      hits.push(`  ${file}: ${line.slice(1).trim()}`);
+    }
+  }
+  if (hits.length === 0) return;
+  console.log("\n=== New upstream ~/.t3 path literals (check S5 ~/.s5code home) ===");
+  console.log(hits.join("\n"));
+}
+
 function listConflicts(): Array<{ code: string; path: string }> {
   const status = git(["status", "--porcelain"]);
   if (!status) return [];
@@ -216,6 +243,7 @@ function main(): void {
 
   console.log("Running git merge --no-commit --no-ff upstream/main...");
   const merge = gitRun(["merge", "--no-commit", "--no-ff", "upstream/main"]);
+  warnUpstreamT3HomePaths(baseRef);
 
   if (merge.status === 0) {
     console.log("Clean merge with 0 conflicts!");
