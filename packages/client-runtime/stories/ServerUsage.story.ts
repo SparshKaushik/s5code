@@ -29,6 +29,7 @@ describe("Spec: Server Usage Summary", () => {
         timeZone: "UTC",
         sinceDay: UsageDay.make("2026-08-01"),
         untilDay: UsageDay.make("2026-08-01"),
+        modelAliases: [],
       };
       const baseSource = Server.cursorSource(false);
       const baseSummary = Server.usageSummary(revInput, 0.01, {

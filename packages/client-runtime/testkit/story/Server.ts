@@ -336,6 +336,7 @@ const makeUsageSummary = (
     {
       day: input.sinceDay,
       provider: "codex",
+      apiProvider: "",
       model: "custom-model",
       totals: {
         uncachedInputTokens: 1_000_000,
@@ -347,6 +348,8 @@ const makeUsageSummary = (
       costUsd: price,
       cacheSavingsUsd: 0,
       costSource: price === 0 ? "unpriced" : "modelPriced",
+      inputTokensEstimated: false,
+      pricedAs: null,
       records: 1,
       unpricedRecords: price === 0 ? 1 : 0,
       sessions: 1,
@@ -432,6 +435,7 @@ export const Server = {
       sinceDay: UsageDay.make("2026-09-01"),
       untilDay: UsageDay.make("2026-09-04"),
       timeZone: "UTC",
+      modelAliases: [],
       ...overrides,
     };
   },

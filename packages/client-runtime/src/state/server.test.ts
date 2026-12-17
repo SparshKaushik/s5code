@@ -443,6 +443,7 @@ describe("usage summary revision deduplication", () => {
     const bucket = {
       day: UsageDay.make("2026-08-01"),
       provider: "claude" as const,
+      apiProvider: "",
       model: "claude-fable-5",
       totals: {
         uncachedInputTokens: 10,
@@ -454,6 +455,8 @@ describe("usage summary revision deduplication", () => {
       costUsd: 0.01,
       cacheSavingsUsd: 0,
       costSource: "modelPriced" as const,
+      inputTokensEstimated: false,
+      pricedAs: null,
       records: 1,
       unpricedRecords: 0,
       sessions: 1,
