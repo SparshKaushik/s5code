@@ -20,6 +20,7 @@ const INTENTIONAL_DELETIONS: ReadonlyArray<RegExp> = [
   /^apps\/web\/src\/observability\/browserTraceExporter(\.test)?\.ts$/,
   /^infra\/relay\/src\/dbConfig(\.test)?\.ts$/,
   /^infra\/relay\/src\/mobileTelemetry\//,
+  /^infra\/relay\/src\/monitoring\.ts$/,
   /^packages\/shared\/src\/relayTracing\.test\.ts$/,
   /^packages\/shared\/src\/telemetryId(\.test)?\.ts$/,
   /^scripts\/scenarios\/corrected-telemetry-url-can-be-tested\.e2e\.ts$/,
@@ -48,6 +49,11 @@ const KEEP_OURS_PATTERNS: ReadonlyArray<RegExp> = [
   /^apps\/mobile\/assets\/android-.*\.png$/,
   /^apps\/desktop\/resources\/icon\.(icns|ico|png)$/,
 ];
+
+// Upstream rewrites tests wholesale; S5 fixture tweaks to a deleted test are not worth keeping.
+function isUpstreamDeletedTest(code: string, filePath: string): boolean {
+  return code === "UD" && /\.test\.tsx?$/.test(filePath);
+}
 
 function git(args: ReadonlyArray<string>): string {
   return NodeChildProcess.execFileSync("git", args, {
@@ -236,7 +242,7 @@ function main(): void {
         git(["add", filePath]);
       }
       resolved["upstream-workflows"]!.push(filePath);
-    } else if (isIntentionalDeletion(filePath)) {
+    } else if (isIntentionalDeletion(filePath) || isUpstreamDeletedTest(code, filePath)) {
       git(["rm", "-f", filePath]);
       resolved["intentional-deletions"]!.push(filePath);
     } else if (isKeepOurs(filePath)) {
@@ -270,7 +276,7 @@ function main(): void {
   if (remaining.length === 0) {
     console.log("\nALL_CONFLICTS_RESOLVED: 0 remaining conflicts.");
     console.log(
-      "Next: run `vp i` (if package.json changed), `vp run --filter @t3tools/web i18n:generate && vp fmt apps/web/src/i18n/translations/ && vp run i18n:check`, commit, and push.",
+      "Next: run `vp i` (if package.json changed), `vp run --filter @t3tools/web i18n:generate && vp run --filter @t3tools/mobile i18n:generate && vp fmt apps/web/src/i18n/translations/ apps/mobile/src/i18n/translations/ && vp run i18n:check`, commit, and push.",
     );
     process.exit(0);
   }

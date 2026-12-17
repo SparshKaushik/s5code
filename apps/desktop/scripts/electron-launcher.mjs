@@ -23,7 +23,7 @@ export function getAppProtocolSchemes(development = isDevelopment) {
   return development ? ["s5code-dev", "t3code-dev"] : ["s5code", "t3code"];
 }
 const APP_PROTOCOL_SCHEMES = getAppProtocolSchemes();
-const LAUNCHER_VERSION = 20;
+const LAUNCHER_VERSION = 22;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",

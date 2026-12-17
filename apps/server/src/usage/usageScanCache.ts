@@ -11,9 +11,9 @@ import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
 
 // S5 cache versions: v6 adds gateway identity and estimated-token fields; v8, v9,
-// v10, v12, v16, v17, v18, v19 and v20 carry upstream v7, v8, v9, v11, v15, v17, v18, v19 and v20 reducer state respectively.
+// v10, v12, v16, v17, v18, v19, v20 and v21 carry upstream v7, v8, v9, v11, v15, v17, v18, v19, v20 and v21 reducer state respectively.
 // Upstream rows have no gateway fields and still load.
-const USAGE_SCAN_CACHE_VERSION = 20 as const;
+const USAGE_SCAN_CACHE_VERSION = 21 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
 
 /**
@@ -21,8 +21,11 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v20.json";
+export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v21.json";
+/** Older versions that saved a `.changes` file next to their snapshot. */
+export const LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES = ["usage-scan-cache-v20.json"] as const;
 export const LEGACY_SCAN_CACHE_FILE_NAMES = [
+  ...LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
   "usage-scan-cache-v19.json",
   "usage-scan-cache-v18.json",
   "usage-scan-cache-v17.json",
@@ -288,28 +291,30 @@ export function decodeScanCache(
   // distinguishes the layouts, so saved history survives either upgrade path.
   const legacyFork = version === 4 && root.apiProviders !== undefined;
 
-  // S5 v4/v6, v8, v9, v10, v12, v16, v17, v18 and v19 hold upstream v5, v7, v8, v9, v11, v15, v17, v18 and v19 state.
+  // S5 v4/v6, v8, v9, v10, v12, v16, v17, v18, v19 and v21 hold upstream v5, v7, v8, v9, v11, v15, v17, v18, v19 and v21 state.
   // Pi entries from before auxiliary usage support must re-read live transcripts too.
   const stateVersion =
     root.apiProviders === undefined
       ? version
-      : version >= 19
-        ? 19
-        : version >= 18
-          ? 18
-          : version >= 17
-            ? 17
-            : version >= 16
-              ? 15
-              : version >= 12
-                ? 11
-                : version >= 10
-                  ? 9
-                  : version >= 9
-                    ? 8
-                    : version >= 8
-                      ? 7
-                      : 5;
+      : version >= 21
+        ? 21
+        : version >= 19
+          ? 19
+          : version >= 18
+            ? 18
+            : version >= 17
+              ? 17
+              : version >= 16
+                ? 15
+                : version >= 12
+                  ? 11
+                  : version >= 10
+                    ? 9
+                    : version >= 9
+                      ? 8
+                      : version >= 8
+                        ? 7
+                        : 5;
 
   // Reject entire corrupt entries; partial survivors would appear warm and hide usage until the file changes.
   const decodeRecords = (
@@ -476,10 +481,11 @@ export function decodeScanCache(
     }
     // Keep history for deleted rollouts, but re-parse incompatible reducer state:
     // v13 1h cache writes, v14 Codex ledgers, v15 rewound Codex counters,
-    // v17 time-keyed Grok turns, v18 Grok modelCalls, v19 Claude thinking tokens.
+    // v17 time-keyed Grok turns, v18 Grok modelCalls, v19 Claude thinking tokens,
+    // v21 Grok negative model costs.
     const legacy =
       (entry.p === "claude" && stateVersion < 19) ||
-      (entry.p === "grok" && stateVersion < 18) ||
+      (entry.p === "grok" && stateVersion < 21) ||
       (format.state !== undefined &&
         (stateVersion < 6 ||
           (entry.p === "codex" &&
