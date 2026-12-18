@@ -217,6 +217,7 @@ export function preAggregateFileRecords(
     }
   >();
   const rawDays = new Set<string>();
+  let previous: ReturnType<typeof buckets.get>;
   for (const input of records) {
     const day = toDay(input.timestampMs);
     if (day === null) continue;
@@ -235,33 +236,43 @@ export function preAggregateFileRecords(
           : { ...rest, model: aliasedModel, rateModel };
     }
     const apiProvider = record.apiProvider ?? "";
-    const key = `${day}\u0000${record.provider}\u0000${record.model}\u0000${apiProvider}`;
-    let entry = buckets.get(key);
-    if (entry === undefined) {
-      entry = {
-        day: day as UsageDay,
-        provider: record.provider,
-        model: record.model,
-        bucket: {
-          apiProvider,
-          totals: { ...EMPTY_TOTALS },
-          costUsd: 0,
-          cacheSavingsUsd: 0,
-          categoryCostUsd: null,
-          fastCostUsd: 0,
-          ultrafastCostUsd: 0,
-          speedPremiumUsd: 0,
-          records: 0,
-          unpricedRecords: 0,
-          inputTokensEstimated: false,
-          unpricedTokens: 0,
-          providerReportedRecords: 0,
-          userTaggedRecords: 0,
-          pricedAs: null,
-          sessions: new Set<string>(),
-        },
-      };
-      buckets.set(key, entry);
+    let entry = previous;
+    if (
+      entry === undefined ||
+      entry.day !== day ||
+      entry.provider !== record.provider ||
+      entry.model !== record.model ||
+      entry.bucket.apiProvider !== apiProvider
+    ) {
+      const key = `${day}\u0000${record.provider}\u0000${record.model}\u0000${apiProvider}`;
+      entry = buckets.get(key);
+      if (entry === undefined) {
+        entry = {
+          day: day as UsageDay,
+          provider: record.provider,
+          model: record.model,
+          bucket: {
+            apiProvider,
+            totals: { ...EMPTY_TOTALS },
+            costUsd: 0,
+            cacheSavingsUsd: 0,
+            categoryCostUsd: null,
+            fastCostUsd: 0,
+            ultrafastCostUsd: 0,
+            speedPremiumUsd: 0,
+            records: 0,
+            unpricedRecords: 0,
+            inputTokensEstimated: false,
+            unpricedTokens: 0,
+            providerReportedRecords: 0,
+            userTaggedRecords: 0,
+            pricedAs: null,
+            sessions: new Set<string>(),
+          },
+        };
+        buckets.set(key, entry);
+      }
+      previous = entry;
     }
     accumulateRecord(entry.bucket, record, options.pricer);
     if (record.sessionId.length > 0) entry.bucket.sessions.add(record.sessionId);
