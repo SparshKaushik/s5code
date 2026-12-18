@@ -41,6 +41,11 @@ const KEEP_OURS_FILES: ReadonlySet<string> = new Set([
   "packages/shared/src/relayTracing.ts",
   "infra/relay/src/db.ts",
   "infra/relay/src/observability.ts",
+  // S5's self-hosted relay has no Axiom tracing, PlanetScale, or KMS-sealed Alchemy state.
+  "infra/relay/alchemy.run.ts",
+  "infra/relay/src/clientConfig.ts",
+  "infra/relay/src/clientConfig.test.ts",
+  "infra/relay/README.md",
 ]);
 
 const KEEP_OURS_PATTERNS: ReadonlyArray<RegExp> = [
