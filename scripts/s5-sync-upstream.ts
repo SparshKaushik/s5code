@@ -192,6 +192,22 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   console.log(hits.join("\n"));
 }
 
+// The Bun server binary has no node:sqlite; server code must go through provider/sqliteCompat.ts.
+function warnNodeSqliteUsage(): void {
+  const hits = gitRun([
+    "grep",
+    "-nE",
+    String.raw`NodeSqlite\.|from ["']node:sqlite["']|require\(["']node:sqlite["']\)`,
+    "--",
+    "apps/server/src/**/*.ts",
+    ":!*.test.ts",
+    ":!apps/server/src/provider/sqliteCompat.ts",
+  ]).stdout.trim();
+  if (hits.length === 0) return;
+  console.log("\n=== node:sqlite in server code (switch to provider/sqliteCompat.ts) ===");
+  console.log(hits);
+}
+
 function listConflicts(): Array<{ code: string; path: string }> {
   const status = git(["status", "--porcelain"]);
   if (!status) return [];
@@ -254,6 +270,7 @@ function main(): void {
   console.log("Running git merge --no-commit --no-ff upstream/main...");
   const merge = gitRun(["merge", "--no-commit", "--no-ff", "upstream/main"]);
   warnUpstreamT3HomePaths(baseRef);
+  warnNodeSqliteUsage();
 
   if (merge.status === 0) {
     console.log("Clean merge with 0 conflicts!");

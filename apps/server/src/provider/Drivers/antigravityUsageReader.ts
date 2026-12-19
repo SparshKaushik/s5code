@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Uses node:fs stats (ctime), dirent walks, and direct readonly node:sqlite reads for high-throughput conversation scanning.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
-import type * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import { pipe } from "effect/Function";
 
@@ -354,7 +353,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
             (rows) =>
               Effect.gen(function* () {
                 const entries: Array<{ idx: number; entry: Metadata }> = [];
-                let lookup: NodeSqlite.StatementSync | undefined;
+                let lookup: import("node:sqlite").StatementSync | undefined;
                 const push = (idx: unknown, data: unknown) => {
                   if (step && data === null) return;
                   if (typeof idx !== "number") throw new Error("Invalid Antigravity metadata idx");
@@ -388,7 +387,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
                   yield* decode(() => {
                     lookup ??= db.prepare(
                       `SELECT ${column} AS data FROM ${table} WHERE rowid = ?`,
-                    ) as NodeSqlite.StatementSync;
+                    ) as import("node:sqlite").StatementSync;
                     const rowId = oversized["row_id"];
                     push(
                       oversized["idx"],
