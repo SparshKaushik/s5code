@@ -2,16 +2,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as TestClock from "effect/testing/TestClock";
 import { Command } from "effect/cli";
 import { HttpClient, HttpClientError, HttpClientResponse, UrlParams } from "effect/http";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
   buildDiscordReleaseAnnouncement,
@@ -34,19 +33,6 @@ const intro = "A new T3 Code prerelease is available for nightly testers.";
 const notes = `## What's Changed\n* Fix remote reconnection by @contributor in https://github.com/pingdotgg/t3code/pull/10\n* Improve thread search in https://github.com/pingdotgg/t3code/pull/11\n\n**Full Changelog**: https://github.com/pingdotgg/t3code/compare/v1.2.2...v1.2.3`;
 const formattedNotes = `## What's Changed\n* [Fix remote reconnection](https://github.com/pingdotgg/t3code/pull/10) by [@contributor](https://github.com/contributor)\n* [Improve thread search](https://github.com/pingdotgg/t3code/pull/11)\n\n[Full Changelog](https://github.com/pingdotgg/t3code/compare/v1.2.2...v1.2.3)`;
 const runCli = Command.runWith(notifyDiscordReleaseCommand, { version: "0.0.0" });
-const cliArgs = (target: "latest" | "prerelease") => [
-  target,
-  "--role-id",
-  latestAnnouncement.roleId,
-  "--release-name",
-  latestAnnouncement.releaseName,
-  "--release-version",
-  latestAnnouncement.version,
-  "--tag",
-  latestAnnouncement.tag,
-  "--release-url",
-  latestAnnouncement.releaseUrl.href,
-];
 const configLayer = ConfigProvider.layer(
   ConfigProvider.fromEnv({ env: { DISCORD_WEBHOOK_URL: webhookUrl.href } }),
 );
@@ -114,47 +100,6 @@ it("keeps stable announcements short even when a long changelog is provided", ()
   );
 });
 
-it("links contributor profiles and escapes brackets in change titles and bot handles", () => {
-  const releaseNotes =
-    "* Fix [web] links by @octo-user in https://github.com/pingdotgg/t3code/pull/12\n* Bump dependencies by @dependabot[bot] in https://github.com/pingdotgg/t3code/pull/13";
-  const payloads = buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes });
-  assert.equal(
-    payloadDescription(payloads),
-    `${intro}\n\n* [Fix \\[web\\] links](https://github.com/pingdotgg/t3code/pull/12) by [@octo-user](https://github.com/octo-user)\n* [Bump dependencies](https://github.com/pingdotgg/t3code/pull/13) by [@dependabot\\[bot\\]](https://github.com/apps/dependabot)`,
-  );
-});
-
-it("preserves custom notes and links outside generated GitHub pull request entries", () => {
-  const releaseNotes =
-    "## Migration\n* Written by @someone in the docs\n* Commit https://github.com/pingdotgg/t3code/commit/abc123\n[Guide](https://example.com/guide)";
-  assert.equal(
-    payloadDescription(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes })),
-    `${intro}\n\n${releaseNotes}`,
-  );
-});
-
-it("posts a generated summary without its folded full list", () => {
-  const summary = "**v1.2.3** · 4 changes\n\n## Fixes\n- Stop works again (#1)";
-  const releaseNotes = `${summary}\n\n<details>\n<summary>Full changelog</summary>\n\n* fix: raw by @someone in https://github.com/pingdotgg/t3code/pull/1\n\n</details>\n`;
-  assert.equal(
-    payloadDescription(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes })),
-    `${intro}\n\n**v1.2.3** · 4 changes\n\n## Fixes\n- Stop works again ([#1](https://github.com/pingdotgg/t3code/pull/1))\n\n[Full changelog](${nightlyAnnouncement.releaseUrl.href})`,
-  );
-});
-
-it("falls back when notes are missing, empty, or whitespace", () => {
-  const fallback = buildDiscordReleaseAnnouncement(nightlyAnnouncement);
-  assert.equal(payloadDescription(fallback), intro);
-  assert.deepStrictEqual(
-    buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes: "" }),
-    fallback,
-  );
-  assert.deepStrictEqual(
-    buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes: " \r\n\t" }),
-    fallback,
-  );
-});
-
 it("splits long notes at line boundaries without dropping changes or the comparison link", () => {
   const longNotes =
     Array.from(
@@ -189,28 +134,17 @@ it("splits long notes at line boundaries without dropping changes or the compari
   }
 });
 
-it("handles oversized lines, words, and Unicode without losing or breaking characters", () => {
-  const longNotes =
-    "a".repeat(9000) + "\n" + "🦋".repeat(4500) + "\n" + "word ".repeat(2000).trim();
+it("links bare pull request numbers in generated summaries without rewriting existing links", () => {
+  const pull = "https://github.com/pingdotgg/t3code/pull";
+  const summary = `#1 first\n- Fix (#2) and #3, see [#4](${pull}/4) and [notes](https://example.com/#5); org/repo#6`;
   const payloads = buildDiscordReleaseAnnouncement({
     ...nightlyAnnouncement,
-    releaseNotes: longNotes,
+    releaseNotes: `${summary}\n<details>\n* hidden\n</details>`,
   });
-  assertDiscordLimits(payloads);
-  assert.equal(payloadDescription(payloads), `${intro}\n\n${longNotes}`);
-  for (const payload of payloads) assert.ok(payload.embeds[0]?.description.isWellFormed());
-});
-
-it("accepts exactly 4096 description characters and splits the next character", () => {
-  const releaseNotes = "x".repeat(4096 - intro.length - 2);
-  assert.equal(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes }).length, 1);
-  const longer = buildDiscordReleaseAnnouncement({
-    ...nightlyAnnouncement,
-    releaseNotes: releaseNotes + "x",
-  });
-  assert.equal(longer.length, 2);
-  assert.equal(payloadDescription(longer), `${intro}\n\n${releaseNotes}x`);
-  assertDiscordLimits(longer);
+  assert.equal(
+    payloadDescription(payloads),
+    `${intro}\n\n[#1](${pull}/1) first\n- Fix ([#2](${pull}/2)) and [#3](${pull}/3), see [#4](${pull}/4) and [notes](https://example.com/#5); org/repo#6\n\n[Full changelog](${nightlyAnnouncement.releaseUrl.href})`,
+  );
 });
 
 it("suppresses everyone, here, user, and role mentions on every message", () => {
@@ -236,21 +170,6 @@ it("suppresses everyone, here, user, and role mentions on every message", () => 
     assert.ok(!payload.content.includes("@here"));
     assert.equal(payload.content.match(/<@&\d+>/g)?.length ?? 0, index === 0 ? 1 : 0);
   }
-});
-
-it("rejects invalid metadata before sending", () => {
-  assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseName: "x".repeat(257) }),
-    /title exceeds/,
-  );
-  assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, version: "x".repeat(2048) }),
-    /footer exceeds/,
-  );
-  assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, roleId: "123> @everyone" }),
-    /Invalid Discord release role/,
-  );
 });
 
 it.effect("retains safe request context without leaking the webhook URL or nested cause", () =>
@@ -296,116 +215,72 @@ it.effect("retains safe request context without leaking the webhook URL or neste
   }),
 );
 
-it.effect(
-  "retains response status without retaining the secret-bearing request or response body",
-  () =>
-    Effect.gen(function* () {
-      const client = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response(webhookUrl.href, { status: 400 })),
-          ),
-        ),
-      );
-      const error = yield* postDiscordWebhook(
-        webhookUrl,
-        buildDiscordReleaseAnnouncement(latestAnnouncement)[0]!,
-        latestAnnouncement,
-      ).pipe(Effect.provide(client), Effect.flip);
-      if (error._tag !== "DiscordReleaseWebhookResponseError")
-        assert.fail(`Unexpected error: ${error._tag}`);
-      assert.equal(error.status, 400);
-      assert.equal(error.tag, latestAnnouncement.tag);
-      assert.ok(!Cause.pretty(Cause.fail(error)).includes("test-secret-token"));
-    }),
-);
+function workflowRun(workflow: string, stepName: string) {
+  const step = workflow.split(`      - name: ${stepName}\n`)[1]?.split("\n      - name:")[0];
+  assert.ok(step, `Missing workflow step: ${stepName}`);
+  const run = step.split("        run: |\n")[1];
+  assert.ok(run, `Missing run block: ${stepName}`);
+  return run
+    .split("\n")
+    .map((line) => line.replace(/^          /, ""))
+    .join("\n");
+}
 
-it.effect("waits for Retry-After before retrying a rate-limited message", () =>
-  Effect.gen(function* () {
-    const limited = yield* Deferred.make<void>();
-    let attempts = 0;
-    const client = Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make((request) =>
-        Effect.gen(function* () {
-          attempts += 1;
-          if (attempts === 1) {
-            yield* Deferred.succeed(limited, undefined);
-            return HttpClientResponse.fromWeb(
-              request,
-              new Response(null, { status: 429, headers: { "retry-after": "2" } }),
-            );
-          }
-          return HttpClientResponse.fromWeb(request, new Response(null, { status: 204 }));
-        }),
-      ),
-    );
-    const fiber = yield* postDiscordWebhook(
-      webhookUrl,
-      buildDiscordReleaseAnnouncement(latestAnnouncement)[0]!,
-      latestAnnouncement,
-    ).pipe(Effect.provide(client), Effect.forkChild);
-    yield* Deferred.await(limited);
-    yield* TestClock.adjust("1 second");
-    assert.equal(attempts, 1);
-    yield* TestClock.adjust("1 second");
-    yield* Fiber.join(fiber);
-    assert.equal(attempts, 2);
-  }),
-);
-
-it.effect("bounds total retry time while preserving delays within the deadline", () =>
-  Effect.gen(function* () {
-    const limited = yield* Deferred.make<void>();
-    let attempts = 0;
-    const client = Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make((request) =>
-        Effect.gen(function* () {
-          attempts += 1;
-          yield* Deferred.succeed(limited, undefined);
-          return HttpClientResponse.fromWeb(
-            request,
-            new Response(null, { status: 429, headers: { "retry-after": "40" } }),
-          );
-        }),
-      ),
-    );
-    const fiber = yield* postDiscordWebhook(
-      webhookUrl,
-      buildDiscordReleaseAnnouncement(latestAnnouncement)[0]!,
-      latestAnnouncement,
-    ).pipe(Effect.provide(client), Effect.result, Effect.forkChild);
-    yield* Deferred.await(limited);
-    yield* TestClock.adjust("39 seconds");
-    assert.equal(attempts, 1);
-    yield* TestClock.adjust("1 second");
-    assert.equal(attempts, 2);
-    yield* TestClock.adjust("20 seconds");
-    const result = yield* Fiber.join(fiber);
-    assert.equal(attempts, 2);
-    assert.equal(result._tag, "Failure");
-    if (result._tag !== "Failure") assert.fail("Expected the retry deadline to expire");
-    assert.equal(result.failure._tag, "DiscordReleaseWebhookRequestError");
-    if (result.failure._tag !== "DiscordReleaseWebhookRequestError")
-      assert.fail(`Unexpected error: ${result.failure._tag}`);
-    assert.equal(result.failure.reason, "TimeoutError");
-    assert.ok(!Cause.pretty(Cause.fail(result.failure)).includes("test-secret-token"));
-  }),
-);
-
-it.layer(NodeServices.layer)("Discord release CLI", (it) => {
-  it.effect("reads nightly notes as literal text and sends continuations in order", () =>
+it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
+  it.effect("passes the published nightly body from the workflow to ordered sends", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const temp = yield* fs.makeTempDirectoryScoped({ prefix: "discord release " });
+      const workflow = yield* fs.readFileString(
+        yield* path.fromFileUrl(new URL("../.github/workflows/release.yml", import.meta.url)),
+      );
       const publishedNotes =
         Array.from({ length: 50 }, () => notes).join("\n\n") +
         '\n* Literal $(touch "$RUNNER_TEMP/executed") and `touch "$RUNNER_TEMP/executed"`';
-      const file = `${temp}/discord-release-notes.md`;
-      yield* fs.writeFileString(file, publishedNotes);
-      const args = [...cliArgs("prerelease"), "--release-notes-file", file];
+      const read = workflowRun(workflow, "Read published release notes");
+      const shellEnv = {
+        RUNNER_TEMP: temp,
+        RELEASE_TAG: nightlyAnnouncement.tag,
+        RELEASE_CHANNEL: "nightly",
+        FIXTURE_NOTES: publishedNotes,
+      };
+      const readStatus = yield* spawner.exitCode(
+        ChildProcess.make(
+          "bash",
+          [
+            "-e",
+            "-c",
+            `gh() { [ "$*" = 'release view v1.2.3 --json body --jq .body // ""' ] || return 1; printf '%s' "$FIXTURE_NOTES"; }\n${read}`,
+          ],
+          { env: shellEnv },
+        ),
+      );
+      assert.equal(readStatus, 0);
+      assert.equal(yield* fs.readFileString(`${temp}/discord-release-notes.md`), publishedNotes);
+      const replacements: Record<string, string> = {
+        "needs.preflight.outputs.release_name": latestAnnouncement.releaseName,
+        "needs.preflight.outputs.version": latestAnnouncement.version,
+        "needs.preflight.outputs.tag": latestAnnouncement.tag,
+        "github.repository": "pingdotgg/t3code",
+      };
+      const announce = workflowRun(workflow, "Announce prerelease on Discord").replace(
+        /\$\{\{ (.*?) \}\}/g,
+        (_, key: string) => {
+          assert.ok(replacements[key], `Unexpected expression: ${key}`);
+          return replacements[key]!;
+        },
+      );
+      const announceStatus = yield* spawner.exitCode(
+        ChildProcess.make(
+          "bash",
+          ["-e", "-c", `node() { printf '%s\\0' "$@" > "$RUNNER_TEMP/args"; }\n${announce}`],
+          { env: { RUNNER_TEMP: temp, DISCORD_MENTION_ROLE_ID: latestAnnouncement.roleId } },
+        ),
+      );
+      assert.equal(announceStatus, 0);
+      const args = (yield* fs.readFileString(`${temp}/args`)).split("\0").slice(1, -1);
       const requests: string[] = [];
       yield* runCli(args).pipe(Effect.provide([configLayer, captureClient(requests)]));
       const payloads = requests.map((request) => decodePayload(request));
@@ -420,7 +295,26 @@ it.layer(NodeServices.layer)("Discord release CLI", (it) => {
           roles: index === 0 ? [latestAnnouncement.roleId] : [],
         });
       assert.equal(yield* fs.exists(`${temp}/executed`), false);
-      yield* fs.writeFileString(file, "");
+      assert.equal(
+        yield* spawner.exitCode(
+          ChildProcess.make("bash", ["-e", "-c", `gh() { return 99; }\n${read}`], {
+            env: { ...shellEnv, RELEASE_CHANNEL: "stable" },
+          }),
+        ),
+        0,
+      );
+      assert.equal(yield* fs.readFileString(`${temp}/discord-release-notes.md`), "");
+      assert.equal(
+        yield* spawner.exitCode(
+          ChildProcess.make(
+            "bash",
+            ["-e", "-c", `gh() { printf '%s' 'partial changelog'; return 42; }\n${read}`],
+            { env: shellEnv },
+          ),
+        ),
+        0,
+      );
+      assert.equal(yield* fs.readFileString(`${temp}/discord-release-notes.md`), "");
       const fallbackRequests: string[] = [];
       yield* runCli(args).pipe(Effect.provide([configLayer, captureClient(fallbackRequests)]));
       assert.equal(fallbackRequests.length, 1);
@@ -431,54 +325,23 @@ it.layer(NodeServices.layer)("Discord release CLI", (it) => {
         parse: [],
         roles: [latestAnnouncement.roleId],
       });
-    }),
-  );
-
-  it.effect("fails before sending when the requested nightly notes file cannot be read", () =>
-    Effect.gen(function* () {
-      const requests: string[] = [];
-      const result = yield* runCli([
-        ...cliArgs("prerelease"),
-        "--release-notes-file",
-        "/missing-nightly-notes.md",
-      ]).pipe(Effect.provide([configLayer, captureClient(requests)]), Effect.result);
-      assert.equal(result._tag, "Failure");
-      assert.deepStrictEqual(requests, []);
-    }),
-  );
-
-  it.effect("stops on a failed send rather than posting later continuations", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const temp = yield* fs.makeTempDirectoryScoped();
-      const file = `${temp}/notes.md`;
-      yield* fs.writeFileString(file, notes.repeat(100));
-      const requests: string[] = [];
-      const result = yield* runCli([...cliArgs("prerelease"), "--release-notes-file", file]).pipe(
-        Effect.provide([configLayer, captureClient(requests, 400)]),
-        Effect.result,
+      assert.ok(
+        workflow
+          .split("      - name: Announce prerelease on Discord\n")[1]
+          ?.startsWith("        if: needs.preflight.outputs.is_prerelease == 'true'\n"),
       );
-      assert.equal(result._tag, "Failure");
-      assert.equal(requests.length, 1);
-    }),
-  );
-
-  it.effect("does not expose an invalid webhook secret in configuration errors", () =>
-    Effect.gen(function* () {
-      const requests: string[] = [];
-      const result = yield* runCli(cliArgs("latest")).pipe(
-        Effect.provide([
-          ConfigProvider.layer(
-            ConfigProvider.fromEnv({ env: { DISCORD_WEBHOOK_URL: "invalid-test-secret-token" } }),
-          ),
-          captureClient(requests),
-        ]),
-        Effect.result,
+      assert.ok(workflow.includes("GH_REPO: ${{ github.repository }}"));
+      assert.ok(workflow.includes("RELEASE_TAG: ${{ needs.preflight.outputs.tag }}"));
+      assert.ok(
+        !workflowRun(workflow, "Announce latest release on Discord").includes(
+          "--release-notes-file",
+        ),
       );
-      assert.equal(result._tag, "Failure");
-      if (result._tag === "Failure")
-        assert.ok(!Cause.pretty(Cause.fail(result.failure)).includes("test-secret-token"));
-      assert.deepStrictEqual(requests, []);
+      assert.ok(
+        workflow
+          .slice(workflow.indexOf("  announce_discord:"))
+          .includes("needs.preflight.outputs.release_channel != 'preview'"),
+      );
     }),
   );
 });

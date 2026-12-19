@@ -32,6 +32,7 @@ Follow [docs/operations/upstream-sync.md](../../../docs/operations/upstream-sync
 - **Home paths**: if the helper prints `New upstream ~/.t3 path literals`, switch those to `~/.s5code` (new upstream tests such as `packages/ssh/src/tunnel.test.ts` otherwise fail in S5 CI).
 - **Usage fixtures**: new upstream usage tests/stories need S5's usage fields (`modelAliases: []` on inputs; `apiProvider: ""`, `inputTokensEstimated: false`, `pricedAs: null` on buckets), e.g. in `packages/client-runtime/testkit/story/Server.ts`.
 - **Usage service**: S5 buckets key on `apiProvider` and price via `UsagePricer` (`options.pricer`, not `rates`); when upstream changes `usageAggregation.ts`/`UsageService.ts`, keep both and port new upstream tests to `pricer`.
+- **Agent context budget**: the helper resets `apps/server/src/provider/agentContextBudget.json` to upstream; after `vp i`, run `vp test run src/provider/AgentContextBudget.test.ts` in `apps/server` and copy the received values in.
 - **Migrations**: never renumber or insert fork SQLite migrations in `apps/server/src/persistence/Migrations/`.
 
 ## Step 3: Lockfile, i18n, and local sanity checks

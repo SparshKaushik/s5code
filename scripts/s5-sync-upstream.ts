@@ -56,6 +56,11 @@ const KEEP_OURS_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 // Upstream rewrites tests wholesale; S5 fixture tweaks to a deleted test are not worth keeping.
+// Generated from the merged code; neither side's numbers are right, so start from upstream and re-measure.
+const MEASURED_BUDGET_FILES: ReadonlySet<string> = new Set([
+  "apps/server/src/provider/agentContextBudget.json",
+]);
+
 function isUpstreamDeletedTest(code: string, filePath: string): boolean {
   return code === "UD" && /\.test\.tsx?$/.test(filePath);
 }
@@ -261,6 +266,7 @@ function main(): void {
     "intentional-deletions": [],
     "keep-ours-stubs-and-assets": [],
     "i18n-catalogs": [],
+    "measured-budgets": [],
     lockfile: [],
   };
   const remaining: Array<{ code: string; path: string }> = [];
@@ -284,6 +290,10 @@ function main(): void {
       resolved["keep-ours-stubs-and-assets"]!.push(filePath);
     } else if (isI18nCatalog(filePath) && mergeI18nCatalog(filePath)) {
       resolved["i18n-catalogs"]!.push(filePath);
+    } else if (MEASURED_BUDGET_FILES.has(filePath)) {
+      git(["checkout", "--theirs", filePath]);
+      git(["add", filePath]);
+      resolved["measured-budgets"]!.push(filePath);
     } else if (filePath === "pnpm-lock.yaml") {
       git(["checkout", "--theirs", filePath]);
       git(["add", filePath]);
@@ -303,6 +313,12 @@ function main(): void {
   if (resolved.lockfile!.length > 0) {
     console.log(
       "\nNote: pnpm-lock.yaml conflicted and was reset to upstream; run `vp i` after resolving package.json conflicts.",
+    );
+  }
+
+  if (resolved["measured-budgets"]!.length > 0) {
+    console.log(
+      "\nNote: measured budgets were reset to upstream; after `vp i`, run `vp test run src/provider/AgentContextBudget.test.ts` in apps/server and copy the received values into agentContextBudget.json.",
     );
   }
 
