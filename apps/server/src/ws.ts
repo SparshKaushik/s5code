@@ -119,6 +119,8 @@ import {
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
+  serverConfigSnapshotDigest,
+  serverConfigSnapshotUnchangedEvent,
   serverProviderCheckStamps,
   serverProviderDeltas,
   type UsageLimitSourceSnapshot,
@@ -785,9 +787,10 @@ const withCompactServerConfigStream = (options: {
   readonly keybindingsOverridesOnly: boolean;
   readonly modelCapabilityProfiles: boolean;
   readonly sparseSettings: boolean;
+  readonly initialSettings?: ContractServerSettings;
 }) =>
   Stream.mapAccum(
-    (): ContractServerSettings | undefined => undefined,
+    (): ContractServerSettings | undefined => options.initialSettings,
     (
       lastSentSettings,
       event: ServerConfigStreamEvent,
@@ -2698,10 +2701,14 @@ export const layerServerConfigWsRpc = (options: {
                 managedFolders.settledScratchRoot,
                 { discoveryDeltas: input.discoveryDeltas === true },
               );
+              const knownConfigMatched =
+                input.knownConfigDigest !== undefined &&
+                input.knownConfigDigest === serverConfigSnapshotDigest(initialConfig);
+              const initialEvent: ServerConfigStreamEvent = knownConfigMatched
+                ? serverConfigSnapshotUnchangedEvent(initialConfig)
+                : { version: 1 as const, type: "snapshot" as const, config: initialConfig };
               const events = Stream.concat(
-                rpcInitialItems([
-                  { version: 1 as const, type: "snapshot" as const, config: initialConfig },
-                ]),
+                rpcInitialItems([initialEvent]),
                 input.providerStatusDeltas === true || input.checkStampDeltas === true
                   ? updates.pipe(
                       withConfigDeltas(initialConfig.providers, {
@@ -2717,6 +2724,7 @@ export const layerServerConfigWsRpc = (options: {
                       keybindingsOverridesOnly,
                       modelCapabilityProfiles,
                       sparseSettings,
+                      ...(knownConfigMatched ? { initialSettings: initialConfig.settings } : {}),
                     }),
                   )
                 : events;

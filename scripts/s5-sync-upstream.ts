@@ -199,7 +199,7 @@ function warnNodeSqliteUsage(): void {
     "-nE",
     String.raw`NodeSqlite\.|from ["']node:sqlite["']|require\(["']node:sqlite["']\)`,
     "--",
-    "apps/server/src/**/*.ts",
+    ":(glob)apps/server/src/**/*.ts",
     ":!*.test.ts",
     ":!apps/server/src/provider/sqliteCompat.ts",
   ]).stdout.trim();

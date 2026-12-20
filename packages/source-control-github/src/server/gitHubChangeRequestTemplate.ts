@@ -23,12 +23,9 @@ const TEMPLATE_PATHS = [
   "docs/PULL_REQUEST_TEMPLATE.txt",
 ] as const;
 
-const TEMPLATE_DIRECTORIES = [
-  ".github/PULL_REQUEST_TEMPLATE",
+const CANONICAL_TEMPLATE_DIRECTORIES = [
   ".github/pull_request_template",
-  "PULL_REQUEST_TEMPLATE",
   "pull_request_template",
-  "docs/PULL_REQUEST_TEMPLATE",
   "docs/pull_request_template",
 ] as const;
 
@@ -108,7 +105,7 @@ const readTemplateDirectory = Effect.fn("gitHubChangeRequestTemplate.readTemplat
   }): Effect.fn.Return<DirectoryTemplateResult, GitCommandError> {
     const prefix = `${input.directory}/`;
     const candidates = input.entries.filter((entry) => {
-      if (!entry.path.startsWith(prefix)) {
+      if (!entry.path.toLowerCase().startsWith(prefix)) {
         return false;
       }
       const relativePath = entry.path.slice(prefix.length);
@@ -156,6 +153,10 @@ export const detect = Effect.fn("gitHubChangeRequestTemplate.detect")(function* 
         treeish,
         "--",
         ...TEMPLATE_PATHS.map((path) => `:(top,icase,literal)${path}`),
+        ...CANONICAL_TEMPLATE_DIRECTORIES.flatMap((directory) => [
+          `:(top,icase,glob)${directory}/*.md`,
+          `:(top,icase,glob)${directory}/*.txt`,
+        ]),
       ],
       maxOutputBytes: TREE_LIST_MAX_BYTES,
     }).pipe(
@@ -170,26 +171,26 @@ export const detect = Effect.fn("gitHubChangeRequestTemplate.detect")(function* 
       // grep exits with status 1 when no nonempty templates match.
       Effect.orElseSucceed(() => []),
     );
-    // Separate file and directory ls-tree calls: on some git versions a directory
-    // pathspec prefix (docs/PULL_REQUEST_TEMPLATE) shadows the matching .md file.
-    const listTreeEntries = (pathspecs: ReadonlyArray<string>) =>
-      executeGit({
-        operation: "gitHubChangeRequestTemplate.listTemplates",
-        cwd,
-        args: ["ls-tree", "-r", "-z", "--full-tree", treeish, "--", ...pathspecs],
-        maxOutputBytes: TREE_LIST_MAX_BYTES,
-        appendTruncationMarker: true,
-      });
-    const fileResult = yield* listTreeEntries([...new Set([...TEMPLATE_PATHS, ...paths])]);
-    const directoryResult = yield* listTreeEntries(TEMPLATE_DIRECTORIES);
-    if (fileResult.stdoutTruncated || directoryResult.stdoutTruncated) {
+    const result = yield* executeGit({
+      operation: "gitHubChangeRequestTemplate.listTemplates",
+      cwd,
+      args: [
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        treeish,
+        "--",
+        ...new Set([...TEMPLATE_PATHS, ...paths]),
+      ],
+      maxOutputBytes: TREE_LIST_MAX_BYTES,
+      appendTruncationMarker: true,
+    });
+    if (result.stdoutTruncated) {
       return Option.none();
     }
 
-    const entries = [
-      ...parseTemplateTreeEntries(fileResult.stdout),
-      ...parseTemplateTreeEntries(directoryResult.stdout),
-    ];
+    const entries = parseTemplateTreeEntries(result.stdout);
     const candidates = [".github/", "", "docs/"].flatMap((location) => {
       const paths = TEMPLATE_PATHS.filter(
         (path) => path.slice(0, path.lastIndexOf("/") + 1) === location,
@@ -210,7 +211,7 @@ export const detect = Effect.fn("gitHubChangeRequestTemplate.detect")(function* 
       }
     }
 
-    for (const directory of TEMPLATE_DIRECTORIES) {
+    for (const directory of CANONICAL_TEMPLATE_DIRECTORIES) {
       const directoryTemplate = yield* readTemplateDirectory({
         cwd,
         executeGit,

@@ -134,6 +134,8 @@ export const UsageBucket = Schema.Struct({
    * rolling context estimate rather than reported as billed tokens.
    */
   inputTokensEstimated: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Cached input with a known rate, even when the provider supplies the total. Absent on older servers. */
+  pricedCachedInputTokens: Schema.optional(NonNegativeInt),
   /**
    * `costUsd` by token category. Cost with no known rates stays out of it, and
    * it is absent when nothing could be split or the server predates it.
