@@ -183,7 +183,7 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   const hits: Array<string> = [];
   for (const line of added.split("\n")) {
     if (line.startsWith("+++ b/")) file = line.slice(6);
-    else if (line.startsWith("+") && /\.t3\/(ssh-launch|userdata|worktrees)\b/.test(line)) {
+    else if (line.startsWith("+") && /\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line)) {
       hits.push(`  ${file}: ${line.slice(1).trim()}`);
     }
   }
@@ -202,6 +202,8 @@ function warnNodeSqliteUsage(): void {
     ":(glob)apps/server/src/**/*.ts",
     ":!*.test.ts",
     ":!apps/server/src/provider/sqliteCompat.ts",
+    // Its node:sqlite imports are dynamic and fall back when the module is missing.
+    ":!apps/server/src/serviceLauncher.ts",
   ]).stdout.trim();
   if (hits.length === 0) return;
   console.log("\n=== node:sqlite in server code (switch to provider/sqliteCompat.ts) ===");
