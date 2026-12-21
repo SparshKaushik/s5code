@@ -16,6 +16,8 @@ on:
     secrets:
       ANDROID_DEBUG_KEYSTORE_BASE64:
         required: false
+      NITRO_ANDROID_GOOGLE_SERVICES_JSON:
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -137,6 +139,36 @@ jobs:
       - name: Prepare native Android project
         run: vp run --filter @t3tools/mobile-nitro prepare:native
 
+      - name: Write Firebase google-services.json
+        id: firebase
+        env:
+          NITRO_ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.NITRO_ANDROID_GOOGLE_SERVICES_JSON }}
+          IS_RELEASE: ${{ inputs.release_version != '' }}
+        run: |
+          set -euo pipefail
+          out="apps/mobile-nitro/android/app/google-services.json"
+          if [ -z "${NITRO_ANDROID_GOOGLE_SERVICES_JSON:-}" ]; then
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "NITRO_ANDROID_GOOGLE_SERVICES_JSON secret is missing for release build." >&2
+              exit 1
+            fi
+            echo "NITRO_ANDROID_GOOGLE_SERVICES_JSON not set; building without Firebase push."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$NITRO_ANDROID_GOOGLE_SERVICES_JSON" > "$out"
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const pkgs = (cfg.client || []).map((c) => c?.client_info?.android_client_info?.package_name);
+            if (!pkgs.includes("club.touchtech.s5code.nitro")) {
+              console.error("google-services.json does not contain package club.touchtech.s5code.nitro; found:", pkgs);
+              process.exit(1);
+            }
+            console.log("Firebase config verified for project:", cfg.project_info?.project_id, "packages:", pkgs.join(", "));
+          ' "$out"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
       - name: Build Android release APK
         working-directory: apps/mobile-nitro/android
         env:
@@ -165,12 +197,20 @@ jobs:
           if [[ -n "$aapt2" ]]; then
             badging="$("$aapt2" dump badging "$out" | head -n 5)"
             echo "$badging"
+            if [[ "${{ steps.firebase.outputs.enabled }}" == "true" ]]; then
+              "$aapt2" dump resources "$out" | grep -q "string/google_app_id" || {
+                echo "Expected google_app_id resource in APK after applying google-services.json" >&2
+                exit 1
+              }
+              echo "Verified Firebase google_app_id resource embedded in APK."
+            fi
           fi
           {
             echo "### S5 Code Nitro Android APK"
             echo "- File: \`$(basename "$out")\`"
             echo "- Package ID: \`club.touchtech.s5code.nitro\`"
             echo "- Version: \`${{ steps.meta.outputs.version }}\` (code \`${{ steps.meta.outputs.version_code }}\`)"
+            echo "- Firebase Push (FCM): \`${{ steps.firebase.outputs.enabled }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release APK
@@ -190,9 +230,9 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Clean up signing keystore
+      - name: Clean up signing keystore and Firebase config
         if: always()
-        run: rm -f "$RUNNER_TEMP/s5-nitro.keystore"
+        run: rm -f "$RUNNER_TEMP/s5-nitro.keystore" apps/mobile-nitro/android/app/google-services.json
 
       - name: Cache statistics
         if: success() || failure()
