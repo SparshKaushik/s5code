@@ -89,6 +89,24 @@ try {
     `,
   );
   const fixtureExternals = new Set();
+  // Match apps/server/vite.config.ts: a compiled binary has no source tree for rawAsset() to read.
+  const serverSourceDirectory = NodeURL.fileURLToPath(
+    new URL("../apps/server/src/", import.meta.url),
+  );
+  const serverAssets = Object.fromEntries(
+    await Promise.all(
+      (
+        await Array.fromAsync(
+          NodeFSP.glob("**/*.raw.{html,js,mjs,cjs}", { cwd: serverSourceDirectory }),
+        )
+      )
+        .sort()
+        .map(async (file) => [
+          file.replaceAll("\\", "/"),
+          await NodeFSP.readFile(NodePath.join(serverSourceDirectory, file), "utf8"),
+        ]),
+    ),
+  );
   await build({
     config: false,
     entry: [entry],
@@ -98,6 +116,7 @@ try {
     shims: true,
     dts: false,
     logLevel: "error",
+    define: { __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets) },
     alias: {
       "node:sqlite": sqliteShim,
       "@cursor/sdk/sqlite": cursorFixture,
