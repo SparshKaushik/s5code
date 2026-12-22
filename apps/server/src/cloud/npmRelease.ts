@@ -12,6 +12,7 @@ import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -67,10 +68,8 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
         Effect.timeout(Duration.seconds(15)),
         Effect.mapError(() => unreachable),
       );
-  const cache = yield* Cache.make({
-    capacity: 32,
-    timeToLive: Duration.minutes(1),
-    lookup: Effect.fn("NpmRelease.lookup")(function* (spec: string) {
+  const cache = yield* Cache.makeWith(
+    Effect.fn("NpmRelease.lookup")(function* (spec: string) {
       const track = spec === "latest" ? "stable" : spec === "nightly" ? "nightly" : null;
       if (track === null) {
         const body = yield* fetchBody(cliReleaseTagUrl(spec));
@@ -84,7 +83,11 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
       const version = newestCliReleaseVersion(releases, track);
       return version === undefined ? null : { version };
     }),
-  });
+    {
+      capacity: 32,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero),
+    },
+  );
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
       const { spec } = yield* decodeInput(input).pipe(

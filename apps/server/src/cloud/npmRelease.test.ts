@@ -89,6 +89,20 @@ it.effect("fails a lookup GitHub never answers after 15 seconds", () =>
   }),
 );
 
+it.effect("retries a failed lookup instead of caching the failure", () =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const { service } = yield* makeService((url) => {
+      calls += 1;
+      return calls === 1 ? new Response("{}", { status: 503 }) : github(url);
+    });
+    const first = yield* service.get({ spec: "latest" }).pipe(Effect.result);
+    expect(Result.isFailure(first)).toBe(true);
+    expect(yield* service.get({ spec: "latest" })).toEqual({ version: stable });
+    expect(calls).toBe(2);
+  }),
+);
+
 it.effect.each(["--registry=https://example.com", "../other", "other-package@latest", "*", ""])(
   "rejects invalid release specs before any request: %s",
   (spec) =>

@@ -118,6 +118,10 @@ function parsePiRecord(parsed: unknown, state: PiScanState): UsageRecord | null 
     outputTokens,
     reasoningTokens: Math.min(outputTokens, tokenCount(usageRecord["reasoning"])),
   };
+  const cacheCreation1hTokens = Math.min(
+    totals.cacheCreationTokens,
+    tokenCount(usageRecord["cacheWrite1h"]),
+  );
 
   const cost = usageRecord["cost"];
   const reportedCostUsd =
@@ -137,6 +141,7 @@ function parsePiRecord(parsed: unknown, state: PiScanState): UsageRecord | null 
     apiProvider,
     sessionId: state.sessionId,
     totals,
+    ...(cacheCreation1hTokens > 0 ? { cacheCreation1hTokens } : {}),
     inputTokensEstimated,
     reportedCostUsd,
     speed: "standard",
