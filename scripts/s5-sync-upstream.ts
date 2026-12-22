@@ -200,13 +200,18 @@ function warnNodeSqliteUsage(): void {
     String.raw`NodeSqlite\.|from ["']node:sqlite["']|require\(["']node:sqlite["']\)`,
     "--",
     ":(glob)apps/server/src/**/*.ts",
+    // Raw worker assets run inside the Bun binary too, where `require("node:sqlite")` throws.
+    ":(glob)apps/server/src/**/*.raw.cjs",
+    ":(glob)apps/server/src/**/*.raw.mjs",
     ":!*.test.ts",
     ":!apps/server/src/provider/sqliteCompat.ts",
     // Its node:sqlite imports are dynamic and fall back when the module is missing.
     ":!apps/server/src/serviceLauncher.ts",
   ]).stdout.trim();
   if (hits.length === 0) return;
-  console.log("\n=== node:sqlite in server code (switch to provider/sqliteCompat.ts) ===");
+  console.log(
+    "\n=== node:sqlite in server code (switch to provider/sqliteCompat.ts; raw workers need a bun:sqlite fallback) ===",
+  );
   console.log(hits);
 }
 
