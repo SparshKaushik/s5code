@@ -436,16 +436,22 @@ export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination
 
 export const TelemetryTier = Schema.Literals(["off", "minimal", "full"]);
 export type TelemetryTier = typeof TelemetryTier.Type;
+/** @public */
 export const isTelemetryTier = Schema.is(TelemetryTier);
+/** @public */
 export const DEFAULT_TELEMETRY_TIER: TelemetryTier = "minimal";
 
 const TELEMETRY_TIER_RANK = { off: 0, minimal: 1, full: 2 } as const satisfies Record<
   TelemetryTier,
   number
 >;
-/** The tier that collects less. */
+/**
+ * The tier that collects less.
+ * @public
+ */
 export const lowerTelemetryTier = (a: TelemetryTier, b: TelemetryTier): TelemetryTier =>
   TELEMETRY_TIER_RANK[a] <= TELEMETRY_TIER_RANK[b] ? a : b;
+/** @public */
 export const isTelemetryTierBelow = (a: TelemetryTier, b: TelemetryTier): boolean =>
   TELEMETRY_TIER_RANK[a] < TELEMETRY_TIER_RANK[b];
 

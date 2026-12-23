@@ -363,6 +363,7 @@ export interface ProjectedEvent {
 /**
  * The properties `event` may send at `tier`, or undefined when the event has no field list or is
  * not sent at that tier. Projecting a Full event again at `minimal` gives its Minimal form.
+ * @public
  */
 export function projectEvent(
   tier: "minimal" | "full",

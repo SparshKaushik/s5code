@@ -109,6 +109,7 @@ const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
 /**
  * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
  * `makeProviderFailure` gives the last to an ACP or Codex process exit that has no code.
+ * @public
  */
 export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
   "process_killed_by_signal",

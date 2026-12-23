@@ -457,7 +457,17 @@ const layerHttpServer = Layer.unwrap(
           closeOnBackpressureLimit: true,
           highWaterMark: 8 * 1024 * 1024,
         },
-      }).pipe(Layer.merge(SpawnWorker.layerServer));
+      }).pipe(
+        Layer.merge(SpawnWorker.layerServer),
+        // Extra private listeners need a node:http server; Bun serves only its own bind address.
+        Layer.merge(
+          Layer.succeed(PrivateNetworkListener.PrivateNetworkListener, {
+            listen: Effect.fn("PrivateNetworkListener.listenUnderBun")(function* () {
+              return yield* Effect.succeed(new Set<string>());
+            }),
+          }),
+        ),
+      );
     }
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
     let httpServer: NodeHttp.Server | undefined;

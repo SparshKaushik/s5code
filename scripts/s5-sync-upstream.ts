@@ -25,7 +25,7 @@ const INTENTIONAL_DELETIONS: ReadonlyArray<RegExp> = [
   /^infra\/relay\/src\/mobileTelemetry\//,
   /^infra\/relay\/src\/monitoring\.ts$/,
   /^packages\/shared\/src\/relayTracing\.test\.ts$/,
-  /^packages\/shared\/src\/telemetryId(\.test)?\.ts$/,
+  /^packages\/shared\/src\/(telemetryId|telemetryScrub)(\.test)?\.ts$/,
   /^scripts\/scenarios\/corrected-telemetry-url-can-be-tested\.e2e\.ts$/,
 ];
 
