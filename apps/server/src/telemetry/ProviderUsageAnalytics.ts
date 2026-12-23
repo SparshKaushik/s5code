@@ -13,6 +13,8 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import type { ToolCountField } from "./eventProjection.ts";
+
 export interface ProviderTurnOrigin {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
@@ -36,6 +38,9 @@ interface ProviderTurnReport {
   readonly driver: string;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   readonly context?: ProviderTurnAnalyticsContext;
+  readonly ttftMs?: number;
+  readonly toolCounts?: Readonly<Partial<Record<ToolCountField, number>>>;
+  readonly toolNameCounts?: Readonly<Record<string, number>>;
 }
 
 interface RunSettledReport {
@@ -43,6 +48,8 @@ interface RunSettledReport {
   readonly status: OrchestrationV2ProviderTurn["status"];
   readonly completedAt: DateTime.Utc;
   readonly childrenRunning: boolean;
+  readonly failureClass?: string;
+  readonly failureCode?: string | null;
 }
 
 const noop = Effect.fnUntraced(function* () {
