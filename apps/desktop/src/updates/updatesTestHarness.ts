@@ -8,10 +8,12 @@ import * as PlatformError from "effect/PlatformError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as DesktopNetworkCost from "../app/DesktopNetworkCost.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -60,6 +62,8 @@ export interface UpdatesHarnessOptions {
   readonly savedChannel?: DesktopAppSettings.DesktopSettings["updateChannel"];
   /** Adds a WSL backend beside the primary, as on a Windows host with WSL enabled. */
   readonly wslBackend?: boolean;
+  readonly metered?: boolean;
+  readonly alwaysOn?: boolean;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -244,7 +248,6 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
 
   const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
     metadata: Effect.die("unexpected metadata read"),
-    name: Effect.succeed("S5 Code"),
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
@@ -259,8 +262,6 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     setAboutPanelOptions: () => Effect.void,
     setAppUserModelId: () => Effect.void,
     getAppMetrics: Effect.succeed([]),
-    setAsDefaultProtocolClient: () => Effect.succeed(true),
-    setDesktopName: () => Effect.void,
     setDockIcon: () => Effect.void,
     appendCommandLineSwitch: () => Effect.void,
     onBeforeQuitForUpdate: () => Effect.void,
@@ -414,6 +415,20 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provide(Layer.succeed(HostProcess.UserId, 1000)),
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
+    Layer.provide(
+      Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, {
+        isAlwaysOn: Effect.fn("DesktopAlwaysOn.isAlwaysOn")(function* () {
+          return yield* Effect.succeed(options.alwaysOn !== false);
+        }),
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
+        isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
+          return yield* Effect.succeed(options.metered === true);
+        }),
+      }),
+    ),
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerWindow),

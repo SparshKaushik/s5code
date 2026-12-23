@@ -29,6 +29,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Base64 from "effect/encoding/Base64";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -113,6 +114,7 @@ import {
   type ServerConfig as ClientServerConfig,
   type ServerConfigStreamEvent,
   type ServerDirectEndpoint,
+  type ServerTelemetryStatus,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
@@ -301,6 +303,7 @@ import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
+import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -535,7 +538,12 @@ const withLateConfigDiscovery = <E, R>(
           case "providerStatuses":
             return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdatedWithLabel": {
-            const updated = { ...current, settings: event.event.payload.settings };
+            const { settings, ...telemetryStatus } = event.event.payload;
+            const updated = {
+              ...current,
+              settings,
+              observability: { ...current.observability, ...telemetryStatus },
+            };
             if (event.label === current.environment.label) return [updated, [event.event]];
             // Clients read the environment's label from snapshots, so a rename resends one.
             const next = {
@@ -888,7 +896,7 @@ const withCompactServerConfigStream = (options: {
           ];
         }
         case "settingsUpdated": {
-          const nextSettings = event.payload.settings;
+          const { settings: nextSettings, ...telemetryStatus } = event.payload;
           if (!options.sparseSettings || lastSentSettings === undefined) {
             return [nextSettings, [event]];
           }
@@ -898,7 +906,10 @@ const withCompactServerConfigStream = (options: {
               {
                 version: 1,
                 type: "settingsPatched",
-                payload: diffServerSettingsWire(lastSentSettings, nextSettings),
+                payload: {
+                  ...diffServerSettingsWire(lastSentSettings, nextSettings),
+                  ...telemetryStatus,
+                },
               },
             ],
           ];
@@ -1162,6 +1173,7 @@ function filesystemBrowseFailureContext(error: WorkspaceEntries.WorkspaceEntries
 function projectFileFailureContext(
   error:
     | WorkspaceFileSystem.WorkspaceFileSystemError
+    | WorkspaceFileSystem.WorkspaceFileChangedError
     | WorkspacePaths.WorkspacePathOutsideRootError
     | KnownWorkspaces.UnknownWorkspaceError,
 ): {
@@ -1192,6 +1204,8 @@ function projectFileFailureContext(
       return { failure: "path_not_file", resolvedPath: error.resolvedPath };
     case "WorkspaceBinaryFileError":
       return { failure: "binary_file", resolvedPath: error.resolvedPath };
+    case "WorkspaceFileChangedError":
+      return { failure: "changed_on_disk", resolvedPath: error.resolvedPath };
     default:
       return unexpectedCompatibilityError(error);
   }
@@ -1221,6 +1235,7 @@ const SERVER_CONFIG_WS_RPC_TAGS = [
   WS_METHODS.subscribeServerConfig,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverUpdateSettings,
+  WS_METHODS.serverSetTelemetryTier,
   WS_METHODS.serverUpsertKeybinding,
   WS_METHODS.serverRemoveKeybinding,
   WS_METHODS.serverRefreshProviders,
@@ -1230,6 +1245,7 @@ export const ServerConfigWsRpcGroup = pickServerWsRpcGroup(SERVER_CONFIG_WS_RPC_
 const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverProbe,
   WS_METHODS.serverReportClientActivity,
+  WS_METHODS.serverReportClientError,
   WS_METHODS.subscribeServerLifecycle,
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
@@ -2179,6 +2195,12 @@ export const layerServerConfigWsRpc = (options: {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const analytics = yield* AnalyticsService.AnalyticsService;
+      // S5 Code sends no telemetry, so clients always see it off and relay tracing denied.
+      const telemetryObservability = (telemetry: ServerTelemetryStatus) => ({
+        telemetry,
+        relayTracingAllowed: false,
+      });
       const secretResolver = yield* SecretResolver.SecretResolver;
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -2317,6 +2339,7 @@ export const layerServerConfigWsRpc = (options: {
                 }
               : {}),
             otlpLogsEnabled: config.otlpLogsUrl !== undefined,
+            ...telemetryObservability(yield* analytics.status),
           },
           settings,
           ...(serverSettings.managedPolicy === undefined
@@ -2360,6 +2383,7 @@ export const layerServerConfigWsRpc = (options: {
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
           ),
+        [WS_METHODS.serverSetTelemetryTier]: (input) => analytics.setTier(input),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({
@@ -2658,14 +2682,44 @@ export const layerServerConfigWsRpc = (options: {
                       })),
                     )
                   : Stream.empty;
-              const settingsUpdates = settingsChanges.pipe(
-                Stream.map((settings) =>
-                  ServerSettings.redactServerSettingsForClient(settings, settingsClient),
+              // A telemetry status change rides on a settings push, so every client version
+              // reads it. The stream starts with the current status, compared with the snapshot
+              // above: a change between the two, such as a shell that answered, is not lost.
+              const snapshotObservability = telemetryObservability(
+                serverConfig.observability.telemetry,
+              );
+              // Seeded from the snapshot this subscription sent first, so it always has a value.
+              const lastSettings = yield* Ref.make(serverConfig.settings);
+              const telemetryUpdates = analytics.statusChanges.pipe(
+                Stream.map(telemetryObservability),
+                Stream.dropWhile((extra) => Equal.equals(extra, snapshotObservability)),
+                // A status change still reaches the client when the settings read fails: it goes
+                // out with the last settings this subscription saw.
+                Stream.mapEffect((extra) =>
+                  serverSettings.getSettings.pipe(
+                    Effect.tap((settings) => Ref.set(lastSettings, settings)),
+                    Effect.catch(() => Ref.get(lastSettings)),
+                    Effect.map((settings) => ({ settings, extra })),
+                  ),
                 ),
-                Stream.map((settings) => ({
+              );
+              const settingsUpdates = Stream.merge(
+                settingsChanges.pipe(
+                  Stream.tap((settings) => Ref.set(lastSettings, settings)),
+                  Stream.map((settings) => ({ settings, extra: {} })),
+                ),
+                telemetryUpdates,
+              ).pipe(
+                Stream.map(({ settings, extra }) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,
-                  payload: { settings },
+                  payload: {
+                    settings: ServerSettings.redactServerSettingsForClient(
+                      settings,
+                      settingsClient,
+                    ),
+                    ...extra,
+                  },
                 })),
               );
 
@@ -2743,6 +2797,7 @@ export const layerServerConfigWsRpc = (options: {
 export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
+      const analytics = yield* AnalyticsService.AnalyticsService;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
@@ -2760,6 +2815,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
         ),
       );
       return ServerLifecycleAndTelemetryWsRpcGroup.of({
+        [WS_METHODS.serverReportClientError]: (input) => analytics.recordError(input),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>

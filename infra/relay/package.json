@@ -8,8 +8,7 @@
     "push:android:smoke": "node scripts/android-push-smoke.ts",
     "push:android:watch": "node scripts/android-push-watch.ts",
     "tunnels:census": "node scripts/tunnel-census.ts",
-    "destroy": "alchemy destroy",
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "destroy": "alchemy destroy"
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
@@ -20,7 +19,6 @@
     "@effect/sql-sqlite-do": "catalog:",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
-    "@t3tools/client-runtime": "workspace:*",
     "@t3tools/contracts": "workspace:*",
     "@t3tools/shared": "workspace:*",
     "alchemy": "catalog:",

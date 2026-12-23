@@ -82,15 +82,6 @@ export class ElectronDialogShowErrorBoxError extends Schema.TaggedError<Electron
   }
 }
 
-export const ElectronDialogError = Schema.Union([
-  ElectronDialogPickFolderError,
-  ElectronDialogPickFilesError,
-  ElectronDialogConfirmError,
-  ElectronDialogShowMessageBoxError,
-  ElectronDialogShowErrorBoxError,
-]);
-export type ElectronDialogError = typeof ElectronDialogError.Type;
-
 export interface ElectronDialogPickFolderInput {
   readonly owner: Option.Option<Electron.BrowserWindow>;
   readonly defaultPath: Option.Option<string>;

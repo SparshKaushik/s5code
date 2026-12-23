@@ -12,11 +12,14 @@ const INTENTIONAL_DELETIONS: ReadonlyArray<RegExp> = [
   /^apps\/mobile\/src\/components\/T3Wordmark\.tsx$/,
   /^apps\/mobile\/src\/features\/observability\/(ConnectionTracesSwitch\.tsx|diagnosticsSetting\.ts|tracing\.test\.ts)$/,
   /^apps\/server\/src\/cli\/feedback\.ts$/,
+  /^apps\/server\/src\/cloud\/relayTracing\.test\.ts$/,
   /^apps\/server\/src\/feedback\//,
   /^apps\/server\/src\/mcp\/toolkits\/feedback\//,
   /^apps\/server\/src\/observability\/(BrowserTraceCollector(\.test)?\.ts|OtlpEndpointCheck(\.test)?\.ts|OtlpExportFailures\.ts)$/,
   /^apps\/server\/src\/telemetry\/(FeatureUsage\.ts|ProviderDimensions(\.test)?\.ts|.*\.test\.ts)$/,
-  /^apps\/web\/src\/components\/settings\/TelemetryExportSettings\./,
+  /^apps\/web\/src\/components\/settings\/(TelemetryExportSettings|TelemetrySettings)\./,
+  /^apps\/web\/src\/lib\/(clientErrorReporting|telemetryFleet(\.logic)?)(\.test)?\.ts$/,
+  /^apps\/web\/src\/lib\/runtime\.test\.ts$/,
   /^apps\/web\/src\/observability\/browserTraceExporter(\.test)?\.ts$/,
   /^infra\/relay\/src\/dbConfig(\.test)?\.ts$/,
   /^infra\/relay\/src\/mobileTelemetry\//,
@@ -215,6 +218,32 @@ function warnNodeSqliteUsage(): void {
   console.log(hits);
 }
 
+// Upstream can add new files under an intentionally deleted path (e.g. telemetry UI); drop them too
+// and name what still imports them, since those importers need a manual edit.
+function removeUpstreamAddedDeletions(baseRef: string): Array<string> {
+  const added = gitRun(["diff", "--name-only", "--diff-filter=A", baseRef, "upstream/main"])
+    .stdout.split("\n")
+    .filter((filePath) => filePath.length > 0 && isIntentionalDeletion(filePath));
+  const removed: Array<string> = [];
+  for (const filePath of added) {
+    if (gitRun(["rm", "-f", "--quiet", "--ignore-unmatch", filePath]).status === 0) {
+      removed.push(filePath);
+    }
+  }
+  if (removed.length === 0) return removed;
+  console.log("\n=== Removed upstream-added files under intentional deletions ===");
+  for (const filePath of removed) {
+    const stem = filePath.replace(/^.*\//, "").replace(/\.(test\.)?tsx?$/, "");
+    const importers = gitRun(["grep", "-lE", `/${stem}(\\.tsx?)?["']`, "--", "apps", "packages"])
+      .stdout.split("\n")
+      .filter((importer) => importer.length > 0 && !removed.includes(importer));
+    console.log(
+      `  ${filePath}${importers.length > 0 ? ` (imported by ${importers.join(", ")})` : ""}`,
+    );
+  }
+  return removed;
+}
+
 function listConflicts(): Array<{ code: string; path: string }> {
   const status = git(["status", "--porcelain"]);
   if (!status) return [];
@@ -278,6 +307,7 @@ function main(): void {
   const merge = gitRun(["merge", "--no-commit", "--no-ff", "upstream/main"]);
   warnUpstreamT3HomePaths(baseRef);
   warnNodeSqliteUsage();
+  removeUpstreamAddedDeletions(baseRef);
 
   if (merge.status === 0) {
     console.log("Clean merge with 0 conflicts!");
