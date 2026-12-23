@@ -7,8 +7,10 @@ import * as Scope from "effect/Scope";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { SERVICE_UNIT_ENV } from "./serviceProtocol.ts";
 import { serverBinaryAssetName, type ServerBinaryIdentity } from "./binaryRuntime.ts";
@@ -203,13 +205,28 @@ export const prepareServerBinaryUpdate = Effect.fn("cloud.binary_update.prepare"
 
 /**
  * Hands off to the replacement after the RPC is acknowledged: exit for systemd,
- * or spawn the replacement detached first when unsupervised.
+ * or spawn the replacement detached first when unsupervised. Either way nothing
+ * holds the home until the replacement locks it, so SSH launches wait on the marker.
  */
 export const restartIntoServerBinary = Effect.fn("cloud.binary_update.restart")(function* (input: {
   readonly plan: ServerBinaryUpdatePlan;
+  readonly baseDir: string;
   readonly argv: ReadonlyArray<string>;
   readonly exit: (code: number) => void;
 }) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // A standalone binary never installs a pinned runtime, so this directory may not exist yet.
+  const runtimeDir = path.join(input.baseDir, "runtime");
+  yield* fs
+    .makeDirectory(runtimeDir, { recursive: true })
+    .pipe(
+      Effect.andThen(
+        DesktopUpdateMarker.publish(path.join(runtimeDir, DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)),
+      ),
+      Effect.ignore({ log: true }),
+    );
+
   if (input.plan.restart === "self-exec") {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     // The replacement must outlive this process, so it gets a scope that is

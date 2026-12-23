@@ -2,18 +2,23 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { SERVICE_UNIT_ENV } from "./serviceProtocol.ts";
 import type { ServerBinaryIdentity } from "./binaryRuntime.ts";
 import {
   prepareServerBinaryUpdate,
   resolveRestartMethod,
+  restartIntoServerBinary,
   serverBinaryDownloadUrl,
 } from "./binaryUpdate.ts";
 
@@ -238,5 +243,59 @@ it.layer(NodeServices.layer)("binary self-update", (it) => {
         expect(error.detail).toContain("node:sqlite");
       }),
     ),
+  );
+
+  // Without it, the SSH launcher starts its own server between this exit and the replacement.
+  it.effect.each([
+    { restart: "systemd", home: "new", handoff: ["exit 1"], waits: true },
+    { restart: "self-exec", home: "new", handoff: ["spawn", "exit 0"], waits: true },
+    { restart: "systemd", home: "unwritable", handoff: ["exit 1"], waits: false },
+  ] as const)(
+    "a $restart restart in a(n) $home home tells SSH launches to wait: $waits",
+    ({ restart, home, handoff, waits }) =>
+      withBinary(({ executablePath, fs, directory }) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const baseDir = path.join(directory, "home");
+          // A file where the home belongs fails every write below it, even as root.
+          if (home === "unwritable") yield* fs.writeFileString(baseDir, "");
+          const markerFile = path.join(baseDir, "runtime", "desktop-update-in-progress");
+          const events: string[] = [];
+          const markerAtSpawn: boolean[] = [];
+          const spawner = ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              events.push("spawn");
+              markerAtSpawn.push(yield* fs.exists(markerFile));
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                exitCode: Effect.never,
+                exitStatus: Effect.never,
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.empty,
+                stderr: Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              });
+            }),
+          );
+          yield* restartIntoServerBinary({
+            plan: { targetVersion: "1.2.3", restart, executablePath, stagedPath: "" },
+            baseDir,
+            argv: [],
+            exit: (code) => events.push(`exit ${code}`),
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
+          expect(events).toEqual(handoff);
+          expect(markerAtSpawn).toEqual(restart === "self-exec" ? [true] : []);
+          const remaining = yield* DesktopUpdateMarker.DesktopUpdateMarker.use((marker) =>
+            marker.remainingWait(markerFile),
+          ).pipe(Effect.provide(DesktopUpdateMarker.layer));
+          expect(Option.isSome(remaining)).toBe(waits);
+        }),
+      ),
   );
 });

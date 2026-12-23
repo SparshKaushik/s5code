@@ -76,8 +76,7 @@ T3CODE_RELAY_URL=https://relay.t3.codes \
 ```ini
 [Unit]
 Description=T3 Code server (s5code fork, precompiled)
-StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -89,6 +88,7 @@ Environment=T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=hzxSgY2cH10sDU2r
 Environment=T3CODE_RELAY_URL=https://relay.t3.codes
 ExecStart=/home/ubuntu/s5code-server serve
 KillMode=control-group
+TimeoutStopSec=30
 Restart=always
 RestartSec=5
 StandardOutput=append:/home/ubuntu/.t3/t3code-server.log
@@ -105,6 +105,19 @@ systemctl --user enable --now t3code.service
 systemctl --user status t3code.service
 ```
 
+Two settings keep the service alive around restarts:
+
+- `StartLimitIntervalSec=0`: only one server can own a T3 home. If another one has it (for example,
+  one the desktop app started over SSH), each start exits with status 78. With a start limit, systemd
+  gives up after a few tries and the service stays down; without one, it takes over once the other
+  server stops. Each try costs about 2 seconds of CPU, so stop the other server rather than leave
+  both running.
+- `TimeoutStopSec=30`: systemd restarts the service only after leftover agent processes have exited.
+  The default of 90 seconds is longer than the 60 seconds an SSH launch waits for an update.
+
+The unit needs no `PATH`: at startup the server reads it from your login shell, which is how it finds
+agent CLIs such as `claude` and `opencode`.
+
 ### 0d. Updating (one click, no SSH)
 
 The binary updates **itself**. When a client notices a version mismatch it shows
@@ -118,6 +131,11 @@ Under any systemd unit (the binary detects it via `INVOCATION_ID`, which
 systemd sets for every unit) the binary exits and `Restart=always` starts the
 replacement, so the service manager stays the single owner of the process. Run
 unsupervised, it spawns its replacement detached and exits.
+
+Just before it exits, the binary writes `runtime/desktop-update-in-progress` in its T3 home. For up to
+60 seconds, a desktop app connecting over SSH waits for the replacement instead of starting its own
+server. SSH launches only look in `~/.s5code`, so this does not cover a service with another
+`T3CODE_HOME`. A restart by hand does not write the file.
 
 If the download is missing, truncated, built for the wrong arch, or reports a
 different version, the update aborts and the running binary is left untouched.
@@ -290,8 +308,7 @@ Write `~/.config/systemd/user/t3code.service`:
 ```ini
 [Unit]
 Description=T3 Code server (s5code fork)
-StartLimitIntervalSec=300
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -303,6 +320,7 @@ Environment=T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=hzxSgY2cH10sDU2r
 Environment=T3CODE_RELAY_URL=https://relay.t3.codes
 ExecStart=/usr/bin/node /home/ubuntu/s5code/apps/server/dist/bin.mjs serve
 KillMode=control-group
+TimeoutStopSec=30
 Restart=always
 RestartSec=5
 StandardOutput=append:/home/ubuntu/.t3/t3code-server.log
@@ -311,6 +329,8 @@ StandardError=append:/home/ubuntu/.t3/t3code-server.log
 [Install]
 WantedBy=default.target
 ```
+
+`StartLimitIntervalSec` and `TimeoutStopSec` are explained in [0c](#0c-systemd-service-download-and-run).
 
 Enable + start (linger makes it survive logout/boot):
 

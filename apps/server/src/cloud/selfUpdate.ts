@@ -278,11 +278,14 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         // client sees a handoff rather than a bare transport loss.
         yield* restartIntoServerBinary({
           plan,
+          baseDir: serverConfig.baseDir,
           argv,
           exit: (code) => {
             process.exit(code);
           },
         }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.catchCause((cause) =>
             Effect.logError("Could not restart into the updated server binary.", { cause }),
