@@ -21,7 +21,7 @@ node scripts/s5-sync-upstream.ts
 ```
 
 - If output starts with `UP_TO_DATE:` (exit code `0` with no merge started), report that `origin/main` already includes `upstream/main` and stop (do not cut a release).
-- Otherwise the script creates `upstream-sync/YYYY-MM-DD`, merges `upstream/main` with `--no-commit --no-ff`, and auto-resolves upstream workflows, intentional S5 deletions, no-op telemetry leaf stubs, brand assets, and i18n catalogs.
+- Otherwise the script creates `upstream-sync/YYYY-MM-DD`, merges `upstream/main` with `--no-commit --no-ff`, and auto-resolves upstream workflows, intentional S5 deletions, files S5 deleted that upstream edited (`DU`, listed as `kept deleted`), no-op telemetry leaf stubs, brand assets, and i18n catalogs.
 
 ## Step 2: Resolve remaining manual conflicts (if exit code `2`)
 
@@ -30,6 +30,7 @@ Follow [docs/operations/upstream-sync.md](../../../docs/operations/upstream-sync
 - **Identity & storage**: package/app IDs (`club.touchtech.s5code*`), `~/.s5code` home dir (`packages/shared/src/serverHome.ts`), `s5code://` Clerk redirect scheme, visible logos/wordmarks, and self-hosted endpoints (`relay.s5code.dpdns.org`, `app.s5code.touchtech.club`, `SparshKaushik/s5code`).
 - **S5 features**: usage model tagging (`packages/shared/src/usageTags.ts`, `UsageModelTagDialog.tsx`, Pi/OpenCode usage), Bun standalone server binary (`sqliteCompat`, `BunPtyAdapter`, `binaryUpdate`, `bunRuntime.d.ts` — keep `@types/bun` removed from `apps/server` and `packages/provider-cursor`), unsigned macOS update support (`MacUnsignedUpdateInstall.ts`), self-hosted relay (`infra/relay/src/db.ts`, `observability.ts`, no unused `pg` dep and no `@alchemy.run/axiom`/`planetscale`/`aws` deps in `infra/relay/package.json`; the relay `worker.ts` cron list must not regain PlanetScale/Hyperdrive `DatabaseHealth` sampling), and Nitro Android release config (`apps/mobile-nitro/android/app/build.gradle.kts`, `s5-mobile-nitro-android.yml`).
 - **node:sqlite**: if the helper prints `node:sqlite in server code`, switch those files to `provider/sqliteCompat.ts` (the Bun binary has no `node:sqlite`). Raw worker assets (`*.raw.cjs`/`*.raw.mjs`, e.g. `persistence/snapshot.raw.cjs`) can't import it; give them a `bun:sqlite` fallback via `process.getBuiltinModule("node:sqlite")`.
+- **Barrel imports**: `@t3tools/contracts` has no root export and Effect barrels (`effect`, `effect/http`, …) are banned. If the helper prints `Barrel imports`, rewrite them to `@t3tools/contracts/<module>` and `import * as X from "effect/<dir>/X"`. When an import-only conflict mixes S5 names with upstream's new paths, keep the union and drop names nothing uses (lint-staged fails on unused imports).
 - **Home paths**: if the helper prints `New upstream ~/.t3 path literals`, switch those to `~/.s5code` (new upstream tests such as `packages/ssh/src/tunnel.test.ts` otherwise fail in S5 CI).
 - **Usage fixtures**: new upstream usage tests/stories need S5's usage fields (`modelAliases: []` on inputs; `apiProvider: ""`, `inputTokensEstimated: false`, `pricedAs: null` on buckets), e.g. in `packages/client-runtime/testkit/story/Server.ts`.
 - **Usage service**: S5 buckets key on `apiProvider` and price via `UsagePricer` (`options.pricer`, not `rates`); when upstream changes `usageAggregation.ts`/`UsageService.ts`, keep both and port new upstream tests to `pricer`.

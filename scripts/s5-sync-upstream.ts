@@ -218,6 +218,27 @@ function warnNodeSqliteUsage(): void {
   console.log(hits);
 }
 
+// Upstream removed the contracts barrel and bans Effect barrel imports; S5-only files miss that codemod.
+function warnBarrelImports(): void {
+  const hits = gitRun([
+    "grep",
+    "-nE",
+    String.raw`from ["'](@t3tools/(contracts|client-runtime)|effect(/[a-z-]+)?)["']`,
+    "--",
+    "*.ts",
+    "*.tsx",
+    ":!.repos",
+    ":!oxlint-plugin-t3code",
+    // Generated GraphQL clients keep their generator's import style.
+    ":!*.graphql.ts",
+  ]).stdout.trim();
+  if (hits.length === 0) return;
+  console.log(
+    '\n=== Barrel imports (use @t3tools/contracts/<module> and `import * as X from "effect/X"`) ===',
+  );
+  console.log(hits);
+}
+
 // Upstream can add new files under an intentionally deleted path (e.g. telemetry UI); drop them too
 // and name what still imports them, since those importers need a manual edit.
 function removeUpstreamAddedDeletions(baseRef: string): Array<string> {
@@ -234,9 +255,16 @@ function removeUpstreamAddedDeletions(baseRef: string): Array<string> {
   console.log("\n=== Removed upstream-added files under intentional deletions ===");
   for (const filePath of removed) {
     const stem = filePath.replace(/^.*\//, "").replace(/\.(test\.)?tsx?$/, "");
-    const importers = gitRun(["grep", "-lE", `/${stem}(\\.tsx?)?["']`, "--", "apps", "packages"])
-      .stdout.split("\n")
-      .filter((importer) => importer.length > 0 && !removed.includes(importer));
+    // Same stem elsewhere (e.g. web's T3Wordmark) is another module; only search the owning package.
+    const owner = filePath.split("/").slice(0, 2).join("/");
+    const local = gitRun(["grep", "-lE", `/${stem}(\\.tsx?)?["']`, "--", owner]).stdout;
+    const viaPackage = owner.startsWith("packages/")
+      ? gitRun(["grep", "-lE", `@t3tools/${owner.slice(9)}/${stem}["']`, "--", "apps", "packages"])
+          .stdout
+      : "";
+    const importers = [...new Set(`${local}\n${viaPackage}`.split("\n"))].filter(
+      (importer) => importer.length > 0 && !removed.includes(importer),
+    );
     console.log(
       `  ${filePath}${importers.length > 0 ? ` (imported by ${importers.join(", ")})` : ""}`,
     );
@@ -307,6 +335,7 @@ function main(): void {
   const merge = gitRun(["merge", "--no-commit", "--no-ff", "upstream/main"]);
   warnUpstreamT3HomePaths(baseRef);
   warnNodeSqliteUsage();
+  warnBarrelImports();
   removeUpstreamAddedDeletions(baseRef);
 
   if (merge.status === 0) {
@@ -318,6 +347,7 @@ function main(): void {
   const resolved: Record<string, Array<string>> = {
     "upstream-workflows": [],
     "intentional-deletions": [],
+    "kept-s5-deletions": [],
     "keep-ours-stubs-and-assets": [],
     "i18n-catalogs": [],
     "measured-budgets": [],
@@ -338,6 +368,10 @@ function main(): void {
     } else if (isIntentionalDeletion(filePath) || isUpstreamDeletedTest(code, filePath)) {
       git(["rm", "-f", filePath]);
       resolved["intentional-deletions"]!.push(filePath);
+    } else if (code === "DU") {
+      // S5 deleted it (e.g. telemetry removal); upstream's edits to it don't bring it back.
+      git(["rm", "-f", "--quiet", filePath]);
+      resolved["kept-s5-deletions"]!.push(filePath);
     } else if (isKeepOurs(filePath)) {
       git(["checkout", "--ours", filePath]);
       git(["add", filePath]);
@@ -362,6 +396,9 @@ function main(): void {
     if (files.length > 0) {
       console.log(`  ${bucket}: ${files.length} file(s)`);
     }
+  }
+  for (const filePath of resolved["kept-s5-deletions"]!) {
+    console.log(`  kept deleted: ${filePath}`);
   }
 
   if (resolved.lockfile!.length > 0) {
