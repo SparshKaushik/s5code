@@ -3,13 +3,13 @@
  * LiteLLM; gateway providers (pi, OpenCode) against provider-scoped models.dev.
  * Pure: fetching and caching the tables lives in `UsageService`.
  */
+import type { UsageModelPriceOverride } from "@t3tools/contracts/settings";
 import type {
   UsageCategoryCost,
   UsageCostSource,
   UsageModelAlias,
-  UsageModelPriceOverride,
   UsageTokenTotals,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 
 import {
   resolveCatalogModel,

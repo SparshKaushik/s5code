@@ -8,7 +8,7 @@ import {
   type TranscriptUsageFormat,
   type ProviderUsageReader,
 } from "@t3tools/provider-core/server/usage";
-import type { UsageTokenTotals } from "@t3tools/contracts";
+import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -17,6 +17,9 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { PI_ARGUMENTS_WITH_VALUES, resolvePiLaunchArgs } from "./mcpInjection.ts";
+
+/** pi-ai's scripted provider for tests and demos: its usage is made up and never billed. */
+export const PI_FAUX_PROVIDER = "faux";
 
 function finitePositive(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
@@ -91,6 +94,7 @@ function parsePiRecord(parsed: unknown, state: PiScanState): UsageRecord | null 
   const outputTokens = tokenCount(usageRecord["output"]);
   const apiProvider =
     typeof messageRecord["provider"] === "string" ? messageRecord["provider"] : "";
+  if (apiProvider === PI_FAUX_PROVIDER) return null;
   const reportedInputTokens = tokenCount(usageRecord["input"]);
   const reportedCachedInputTokens = tokenCount(usageRecord["cacheRead"]);
   const reportedCacheCreationTokens = tokenCount(usageRecord["cacheWrite"]);

@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeUtil from "node:util";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 
 import { DatabaseSync } from "../sqliteCompat.ts";
 
@@ -416,7 +416,7 @@ const readDatabase = Effect.fn("readDatabase")(function* (
           );
           for (const row of rows) {
             trajectoryTimestamp ??= yield* decode(() =>
-              pipe(
+              Function.pipe(
                 blob(row["data"]),
                 (bytes) => fields(bytes, TRAJECTORY_FIELDS),
                 (message) => nested(message, 2, TIMESTAMP_FIELDS),

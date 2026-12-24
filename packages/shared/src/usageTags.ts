@@ -2,7 +2,11 @@
  * Edits model tags. A tagged row merges every name pointed at one catalog
  * entry, so edits move all of them together or the row would split.
  */
-import type { UsageCatalogModelId, UsageModelAlias, UsageProviderKind } from "@t3tools/contracts";
+import type {
+  UsageCatalogModelId,
+  UsageModelAlias,
+  UsageProviderKind,
+} from "@t3tools/contracts/usage";
 
 /** The row the tag dialog is editing. */
 export interface UsageModelTagTarget {

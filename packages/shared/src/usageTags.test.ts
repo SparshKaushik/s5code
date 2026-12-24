@@ -1,4 +1,4 @@
-import type { UsageCatalogModelId, UsageModelAlias } from "@t3tools/contracts";
+import type { UsageCatalogModelId, UsageModelAlias } from "@t3tools/contracts/usage";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyTag, clearTag, type UsageModelTagTarget } from "./usageTags.ts";

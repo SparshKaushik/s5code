@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "@effect/vitest";
-import { UsageCatalogModelId } from "@t3tools/contracts";
+import { UsageCatalogModelId } from "@t3tools/contracts/usage";
 
 import {
   makeUsageDayFormatter,

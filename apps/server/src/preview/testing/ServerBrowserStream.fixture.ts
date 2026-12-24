@@ -1,10 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer";
-import {
-  AuthOrchestrationReadScope,
-  AuthPreviewOperateScope,
-  AuthSessionId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Console from "effect/Console";
 import * as Deferred from "effect/Deferred";
@@ -12,7 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
-import { HttpRouter, HttpServer } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";

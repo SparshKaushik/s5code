@@ -3,7 +3,7 @@
  * `usageModelMappings` (v0.2.43 to v0.2.63) and client gateway tags as
  * `usageModelAliases`. Files saved by those releases are read under the new names.
  */
-import { ClientSettingsSchema } from "@t3tools/contracts";
+import { ClientSettingsSchema } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 

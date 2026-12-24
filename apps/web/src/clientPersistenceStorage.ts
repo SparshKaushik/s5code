@@ -1,4 +1,4 @@
-import type { ClientSettings } from "@t3tools/contracts";
+import type { ClientSettings } from "@t3tools/contracts/settings";
 import { PersistedClientSettings } from "@t3tools/shared/s5SettingsKeys";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";

@@ -3,12 +3,9 @@
  * private receipt when an agent connects to one; this saves the run as a Simlock host and opens the
  * agent's leased device in its thread. Runs whose tunnel stays gone are removed again.
  */
-import {
-  DeviceHostId,
-  type OrchestrationV2TurnItem,
-  SimlockDeviceHostConfig,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { DeviceHostId, SimlockDeviceHostConfig } from "@t3tools/contracts/device";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -18,7 +15,9 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "./DeviceService.ts";
@@ -192,11 +191,8 @@ const make = Effect.gen(function* () {
       return;
     }
     yield* updateHosts((hosts) => [...hosts.filter((host) => host.id !== config.id), config]);
-    if (!consent.simlockDeviceHostsEnabled || !consent.deviceOnboardingCompleted)
-      yield* settings.updateSettings({
-        simlockDeviceHostsEnabled: true,
-        deviceOnboardingCompleted: true,
-      });
+    if (!consent.deviceOnboardingCompleted)
+      yield* settings.updateSettings({ deviceOnboardingCompleted: true });
     yield* waitForHost(config.id);
     const open = yield* devices.sessionsForThread(threadId);
     if (open.some((session) => session.hostId === config.id)) return;

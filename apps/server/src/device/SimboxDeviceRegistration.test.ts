@@ -4,9 +4,9 @@ import {
   DeviceHostId,
   type DeviceOpenInput,
   type DeviceServiceState,
-  ThreadId,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,7 +16,8 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "./DeviceService.ts";
@@ -150,7 +151,6 @@ describe("Simbox CLI registration receipts", () => {
           yield* registration.observe({ ...event, threadId: ThreadId.make("thread-b") });
           return yield* (yield* ServerSettings.ServerSettingsService).getSettings;
         }).pipe(Effect.provide(layer));
-        expect(saved.simlockDeviceHostsEnabled).toBe(true);
         expect(saved.simlockDeviceHosts).toEqual([
           expect.objectContaining({
             id: hostId,
