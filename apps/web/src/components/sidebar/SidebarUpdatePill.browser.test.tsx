@@ -169,8 +169,13 @@ describe("SidebarUpdatePill update everything", () => {
 });
 
 describe("SidebarUpdatePill install", () => {
-  it("closes the release notes when a screen reader opens the install dialog", async () => {
-    using _bridge = stubGlobal("desktopBridge", { getLocalEnvironmentBootstraps: () => [] });
+  // S5 confirms installs with the desktop's native dialog (see confirmDesktopUpdateInstall).
+  it("asks the desktop to confirm when a screen reader presses install", async () => {
+    const confirm = vi.fn(() => Promise.resolve(false));
+    using _bridge = stubGlobal("desktopBridge", {
+      getLocalEnvironmentBootstraps: () => [],
+      confirm,
+    });
     setup({
       ...nightlyUpdate([
         { version: "0.0.50-nightly.2", items: ["Faster sidebar scrolling."], totalItems: 1 },
@@ -202,8 +207,7 @@ describe("SidebarUpdatePill install", () => {
     button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, detail: 1 }));
     button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
 
-    await expect.element(page.getByRole("button", { name: "Confirm" })).toHaveFocus();
-    await expect.element(page.getByText("Faster sidebar scrolling.")).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
   });
 });
 

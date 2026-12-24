@@ -220,14 +220,14 @@ describe("scan cache round trip", () => {
       provider: "pi",
       records: [record({ provider: "pi", model: "Tools/summaries" })],
       tailRecords: [],
-      position: position({ state: { sessionId: "session-a" } }),
+      position: position({ state: { sessionId: "session-a", kiroContextTokensByModel: {} } }),
     });
     const claude = original.get("/a.jsonl")!;
     const pi = original.get("/pi.jsonl")!;
     const cached = new Map(original);
     cached.set("/pi.jsonl", {
       ...pi,
-      records: [...pi.records, record({ provider: "pi", model: "faux/faux-1" })],
+      records: [...pi.records, record({ provider: "pi", apiProvider: "faux", model: "faux-1" })],
     });
     cached.set("/a.jsonl", {
       ...claude,
