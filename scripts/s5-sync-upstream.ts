@@ -247,17 +247,29 @@ function removeUpstreamAddedDeletions(baseRef: string): Array<string> {
     .filter((filePath) => filePath.length > 0 && isIntentionalDeletion(filePath));
   const removed: Array<string> = [];
   for (const filePath of added) {
-    if (gitRun(["rm", "-f", "--quiet", "--ignore-unmatch", filePath]).status === 0) {
-      removed.push(filePath);
-    }
+    // S5's existing deletions are absent from the merged index; only report what the merge brought in.
+    if (gitRun(["ls-files", "--", filePath]).stdout.trim().length === 0) continue;
+    if (gitRun(["rm", "-f", "--quiet", filePath]).status === 0) removed.push(filePath);
   }
   if (removed.length === 0) return removed;
   console.log("\n=== Removed upstream-added files under intentional deletions ===");
   for (const filePath of removed) {
-    const stem = filePath.replace(/^.*\//, "").replace(/\.(test\.)?tsx?$/, "");
-    // Same stem elsewhere (e.g. web's T3Wordmark) is another module; only search the owning package.
+    if (/\.test\.tsx?$/.test(filePath)) {
+      console.log(`  ${filePath}`);
+      continue;
+    }
+    const [parent = "", stem = ""] = filePath
+      .replace(/\.tsx?$/, "")
+      .split("/")
+      .slice(-2);
+    // Same stem elsewhere (e.g. web's T3Wordmark) is another module; only search the owning package
+    // through the parent folder, and siblings through ./, so generic stems like tools don't match.
     const owner = filePath.split("/").slice(0, 2).join("/");
-    const local = gitRun(["grep", "-lE", `/${stem}(\\.tsx?)?["']`, "--", owner]).stdout;
+    const local = [
+      gitRun(["grep", "-lE", `/${parent}/${stem}(\\.tsx?)?["']`, "--", owner]).stdout,
+      gitRun(["grep", "-lE", `["']\\./${stem}(\\.tsx?)?["']`, "--", filePath.replace(/[^/]+$/, "")])
+        .stdout,
+    ].join("\n");
     const viaPackage = owner.startsWith("packages/")
       ? gitRun(["grep", "-lE", `@t3tools/${owner.slice(9)}/${stem}["']`, "--", "apps", "packages"])
           .stdout
