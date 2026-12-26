@@ -168,7 +168,7 @@ function pickSyncBranchName(preferred: string | null): string {
   return `${base}-${Date.now()}`;
 }
 
-// S5 keeps its state in ~/.s5code; new upstream code that hardcodes ~/.t3 paths breaks fork tests.
+// S5 keeps its state in ~/.s5code and opens s5code:// links; upstream literals for either break the fork.
 function warnUpstreamT3HomePaths(baseRef: string): void {
   const added = gitRun([
     "diff",
@@ -184,15 +184,25 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   ]).stdout;
   let file = "";
   const hits: Array<string> = [];
+  const schemes: Array<string> = [];
   for (const line of added.split("\n")) {
     if (line.startsWith("+++ b/")) file = line.slice(6);
-    else if (line.startsWith("+") && /\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line)) {
+    else if (!line.startsWith("+")) continue;
+    else if (/\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line)) {
       hits.push(`  ${file}: ${line.slice(1).trim()}`);
+    } else if (/\bt3(code|nitro):\/\//.test(line) && !/\.test\.tsx?$/.test(file)) {
+      schemes.push(`  ${file}: ${line.slice(1).trim()}`);
     }
   }
-  if (hits.length === 0) return;
-  console.log("\n=== New upstream ~/.t3 path literals (check S5 ~/.s5code home) ===");
-  console.log(hits.join("\n"));
+  if (hits.length > 0) {
+    console.log("\n=== New upstream ~/.t3 path literals (check S5 ~/.s5code home) ===");
+    console.log(hits.join("\n"));
+  }
+  // Widgets and deep links must open the S5 app, not an installed T3 Code.
+  if (schemes.length > 0) {
+    console.log("\n=== New upstream t3code:// / t3nitro:// links (use s5code:// / s5nitro://) ===");
+    console.log(schemes.join("\n"));
+  }
 }
 
 // The Bun server binary has no node:sqlite; server code must go through provider/sqliteCompat.ts.
