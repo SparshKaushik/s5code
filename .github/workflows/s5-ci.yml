@@ -16,6 +16,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A sync fast-forwards main to a commit that S5 CI already passed on its
+  # `upstream-sync/**` branch. Re-running the same tests on the same commit proves
+  # nothing new, so a push to main skips them when that run exists. Lint still runs,
+  # to save the dependency caches on main where other branches can read them, and so
+  # do the mobile native jobs, which compare against the previous push. Any failure
+  # to look up the earlier run means everything runs.
+  already_tested:
+    name: Already Tested
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.find.outputs.skip }}
+    steps:
+      - name: Find a passing sync run of this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skip=false
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/s5-ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&status=success&per_page=100" \
+              --jq '[.workflow_runs[] | select(.head_branch | startswith("upstream-sync/"))] | length') || passed=0
+            if [[ "$passed" =~ ^[1-9][0-9]*$ ]]; then
+              skip=true
+            fi
+          fi
+          echo "skip=$skip" | tee -a "$GITHUB_OUTPUT"
+
   # Lint, typecheck, and the desktop build each get a runner so they run side by
   # side instead of one after another. The `Check` job at the end of this file
   # passes only when every other job does.
@@ -82,6 +112,8 @@ jobs:
 
   typecheck:
     name: Typecheck
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -108,6 +140,8 @@ jobs:
 
   build:
     name: Build
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -284,6 +318,8 @@ jobs:
       contents: read
       id-token: write
     name: Test
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -357,6 +393,8 @@ jobs:
       contents: read
       id-token: write
     name: Test Web ${{ matrix.shard }}
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -411,6 +449,8 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -496,6 +536,8 @@ jobs:
   # for checks that take under 3s, on the critical path of every PR.
   rust:
     name: Rust
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -639,6 +681,8 @@ jobs:
       contents: read
       id-token: write
     name: Release Smoke
+    needs: already_tested
+    if: ${{ !cancelled() && needs.already_tested.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -672,6 +716,7 @@ jobs:
     if: ${{ always() }}
     needs:
       [
+        already_tested,
         lint,
         typecheck,
         build,
@@ -690,9 +735,15 @@ jobs:
       - name: Require every job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
+          ALREADY_TESTED: ${{ needs.already_tested.outputs.skip }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          # Only the macOS lint skips on purpose, when no native mobile code changed.
-          echo "$RESULTS" | jq -e 'all(to_entries[];
+          # Two skips are on purpose: the macOS lint when no native mobile code changed,
+          # and the tests when this commit already passed on its sync branch.
+          echo "$RESULTS" | jq -e --arg tested "$ALREADY_TESTED" 'all(to_entries[];
             .value.result == "success"
-            or (.key == "mobile_native_static_analysis" and .value.result == "skipped"))' > /dev/null
+            or (.value.result == "skipped"
+              and (.key == "mobile_native_static_analysis"
+                or ($tested == "true" and (.key | IN(
+                  "typecheck", "build", "test", "test_web", "test_server",
+                  "transfer-report", "rust", "release_smoke"))))))' > /dev/null
