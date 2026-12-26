@@ -256,7 +256,12 @@ export function createWrappedViewAtom(options: WrappedAtomOptions) {
           options.server.usageSummary({
             environmentId,
             // T3 Code's own spend starts and ends on UTC days, so the rest has to as well.
-            input: { sinceDay: utcDay(sinceAt), untilDay: utcDay(LAST_AT), timeZone: "UTC" },
+            input: {
+              sinceDay: utcDay(sinceAt),
+              untilDay: utcDay(LAST_AT),
+              timeZone: "UTC",
+              modelAliases: [],
+            },
           }),
         );
         if (session._tag === "Success" && (result._tag === "Initial" || result.waiting)) {
