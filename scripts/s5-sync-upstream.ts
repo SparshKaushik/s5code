@@ -185,6 +185,7 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   let file = "";
   const hits: Array<string> = [];
   const schemes: Array<string> = [];
+  const appIds: Array<string> = [];
   for (const line of added.split("\n")) {
     if (line.startsWith("+++ b/")) file = line.slice(6);
     else if (!line.startsWith("+")) continue;
@@ -196,6 +197,8 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
       !/\bt3code(-dev)?:\/\/app\b/.test(line)
     ) {
       schemes.push(`  ${file}: ${line.slice(1).trim()}`);
+    } else if (/\bcom\.t3tools\.t3code\b/.test(line)) {
+      appIds.push(`  ${file}: ${line.slice(1).trim()}`);
     }
   }
   if (hits.length > 0) {
@@ -206,6 +209,11 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   if (schemes.length > 0) {
     console.log("\n=== New upstream t3code:// / t3nitro:// links (use s5code:// / s5nitro://) ===");
     console.log(schemes.join("\n"));
+  }
+  // e.g. ShipIt cache paths derive from appUserModelId, which is club.touchtech.s5code in S5.
+  if (appIds.length > 0) {
+    console.log("\n=== New upstream com.t3tools.t3code IDs (S5 uses club.touchtech.s5code*) ===");
+    console.log(appIds.join("\n"));
   }
 }
 
