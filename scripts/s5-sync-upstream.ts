@@ -190,7 +190,11 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
     else if (!line.startsWith("+")) continue;
     else if (/\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line)) {
       hits.push(`  ${file}: ${line.slice(1).trim()}`);
-    } else if (/\bt3(code|nitro)(-dev)?:\/\//.test(line)) {
+    } else if (
+      /\bt3(code|nitro)(-dev)?:\/\//.test(line) &&
+      // Renderer origins (`t3code://app`) stay allowed in httpCors.ts; only deep links matter.
+      !/\bt3code(-dev)?:\/\/app\b/.test(line)
+    ) {
       schemes.push(`  ${file}: ${line.slice(1).trim()}`);
     }
   }
