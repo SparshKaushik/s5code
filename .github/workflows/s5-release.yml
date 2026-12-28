@@ -500,18 +500,6 @@ jobs:
       resource_key: darwin-arm64
       launch_check: true
 
-  mobile:
-    name: Reconcile Mobile Release
-    needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/s5-mobile-eas-production.yml
-    with:
-      release_version: ${{ needs.preflight.outputs.version }}
-      release_ref: ${{ needs.preflight.outputs.ref }}
-    secrets: inherit
-
   mobile_nitro:
     name: Build Mobile Nitro APK
     needs: preflight
@@ -641,18 +629,8 @@ jobs:
     # Quality and the split test jobs gate publishing the same way upstream's
     # publish job does; the desktop jobs are the fork's arm64-only set.
     needs:
-      [
-        preflight,
-        quality,
-        test,
-        test_web,
-        test_server,
-        mobile,
-        mobile_nitro,
-        server,
-        desktop_mac_arm64,
-      ]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.mobile.result == 'success' && needs.mobile_nitro.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
+      [preflight, quality, test, test_web, test_server, mobile_nitro, server, desktop_mac_arm64]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.mobile_nitro.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -673,12 +651,9 @@ jobs:
           install-args: --filter=@t3tools/scripts...
 
       # `desktop-*` is the macOS build, `server-*` the self-updating Linux
-      # binaries and their CLI archives, `android-nitro-apk` the side-by-side
-      # Nitro Android APK (staged in its own subdirectory so RN's optional APK
-      # check stays independent), and `android-apk` the optional RN mobile
-      # release artifact (the APK plus fingerprint.txt). Patterns stay narrow
-      # so internal artifacts like the JS bundle never reach the release
-      # staging directory.
+      # binaries and their CLI archives, and `android-nitro-apk` the Nitro Android
+      # APK. Patterns stay narrow so internal artifacts like the JS bundle never
+      # reach the release staging directory.
       - name: Download desktop artifacts
         uses: actions/download-artifact@v8
         with:
@@ -699,14 +674,6 @@ jobs:
           pattern: android-nitro-apk
           merge-multiple: true
           path: release-assets/mobile-nitro
-
-      - name: Download mobile release artifact
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          pattern: android-apk
-          merge-multiple: true
-          path: release-assets
 
       # The desktop build omits the publish config for preview versions, so
       # electron-builder emits no updater manifests for them. Refuse to publish
@@ -755,22 +722,6 @@ jobs:
             echo 'release-assets/SHA256SUMS'
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
-
-      - id: release-apk
-        name: Detect optional mobile APK
-        shell: bash
-        run: |
-          shopt -s nullglob
-          apks=(release-assets/*.apk)
-          if (( ${#apks[@]} > 1 )); then
-            echo "Expected at most one mobile APK, found ${#apks[@]}." >&2
-            exit 1
-          fi
-          if (( ${#apks[@]} == 1 )); then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
 
       # A preview release gets a warning instead of generated notes. Generated
       # notes would list every commit since the previous preview, which is
@@ -822,17 +773,6 @@ jobs:
           files: ${{ steps.release_files.outputs.files }}
           fail_on_unmatched_files: true
           token: ${{ github.token }}
-
-      - name: Attach native mobile build
-        if: steps.release-apk.outputs.present == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # fingerprint.txt records the Android native fingerprint this APK was
-          # built from, so the next release's mobile-eas-production job can
-          # decide OTA-vs-build without relying on EAS's cloud build history
-          # (which `eas build --local` never populates).
-          gh release upload "${{ needs.preflight.outputs.tag }}" release-assets/*.apk release-assets/fingerprint.txt --clobber
 
       # The action keeps a stable release a draft until its assets finish uploading, but publishes a
       # prerelease first. Desktop clients update connected servers from the CLI archives as soon as

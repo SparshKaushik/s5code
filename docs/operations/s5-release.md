@@ -33,10 +33,8 @@ This document covers the unified release workflow for stable and nightly desktop
   `release-desktop.yml`) gated on the JS bundle: a macOS `arm64` DMG plus its zip and updater
   metadata. The fork ships no Windows, Linux, or Intel desktop builds.
 - Builds self-updating Linux server binaries (`s5code-server-<version>-linux-<arch>`) on matching-arch runners; the binary self-update path in `apps/server/src/cloud/selfUpdate.ts` downloads them from the release. The same binary, renamed `t3` inside `t3-<version>-linux-<arch>.tar.gz`, is published as the Linux CLI archive, with `SHA256SUMS` covering the archives and binaries. No macOS or Windows CLI archives are built.
-- Reconciles the Android mobile release through EAS:
-  - if the current native fingerprint matches the fingerprint recorded on the previous GitHub Release, publishes an OTA update reusing that release's mobile version
-  - otherwise, injects the unified release version, builds a new Android APK locally on the runner (`eas build --local`, signed with EAS-managed remote credentials but not run on EAS's cloud queue), and attaches it as `s5code-<version>.apk` alongside a `fingerprint.txt` recording the native fingerprint it was built from
-- Publishes one GitHub Release with all produced files. OTA-only releases intentionally reuse the previous mobile binary and therefore have no new APK asset.
+- Builds the Nitro Android app (`.github/workflows/s5-mobile-nitro-android.yml`) and attaches it as `s5code-nitro-<version>.apk`. The Expo app in `apps/mobile` is not built or updated.
+- Publishes one GitHub Release with all produced files.
 
   - Stable tags with a suffix after `X.Y.Z` (for example `1.2.3-alpha.1`) are published as GitHub prereleases.
   - Only plain stable `X.Y.Z` releases are marked as the repository's latest release.
@@ -44,28 +42,7 @@ This document covers the unified release workflow for stable and nightly desktop
   - Automatically generated release notes are pinned to the previous tag in the same channel, so stable compares to the previous stable tag and nightly compares to the previous nightly tag.
 
 - Includes Electron auto-update metadata (`latest-mac.yml` or `nightly-mac.yml`, plus `*.blockmap`) in release assets.
-- Signing is optional and auto-detected: Apple secrets sign the DMG. Android APKs are always signed, using the credentials EAS manages remotely for the "production" build profile (downloaded to the runner over `EXPO_TOKEN` at build time). Mobile reconciliation requires EAS configuration and fails rather than silently omitting a requested OTA or build.
-
-## Mobile release invariant
-
-Mobile app versions are CI-owned release metadata. Never edit or add a mobile release version in a source commit. `apps/mobile/app.config.ts` omits the version field unless CI supplies `MOBILE_VERSION`; release build and update commands always receive that value from CI.
-
-The production runtime policy is `appVersion`; Expo Fingerprint is the release decision input, not the runtime version. Because `MOBILE_VERSION` supplies that app version and therefore participates in the native fingerprint, CI generates the comparison fingerprint with the previous binary's version. A match publishes JavaScript and assets to that exact runtime version. A mismatch generates a second fingerprint with the unified release version, builds that new binary, and records that second hash in `fingerprint.txt`. This ensures the recorded hash always describes the APK that was actually built rather than whichever version happened to be present in the EAS environment before reconciliation. Before publishing or building, CI synchronizes the selected version to the EAS production environment so local and remote app-config evaluation agree; source files remain unchanged. `eas.json`'s `autoIncrement` for `versionCode` is unaffected by local builds: with `appVersionSource: "remote"`, the version code is a counter EAS's servers track and bump via API on every build, independent of `eas build:list` history.
-
-### Why builds run locally instead of on EAS's cloud queue
-
-Android builds run with `eas build --local`, which executes the actual Gradle build on the GitHub Actions runner instead of queueing it on EAS's cloud build infrastructure. This avoids EAS's shared build queue wait times. Credentials are unaffected: `eas.json`'s `credentialsSource` for the `production` profile still defaults to `remote`, so the signing keystore is downloaded from EAS (authenticated via `EXPO_TOKEN`) at build time, the same as a cloud build. No keystore or signing secret lives in this repository.
-
-The tradeoff: `eas build --local` builds are never recorded in EAS's build history (`eas build:list` only sees cloud builds), which is what the OTA-vs-new-build fingerprint comparison used previously. This repo now tracks that itself: every native build attaches a `fingerprint.txt` file next to the APK on its GitHub Release, and the next release compares against the most recent release that carries a `fingerprint.txt` (skipping past OTA-only releases, which attach none) instead of querying EAS. If no release yet carries a `fingerprint.txt` — a first release, or every prior release predates this mechanism — the run falls back to building rather than guessing.
-
-PR preview builds (`.github/workflows/s5-mobile-eas-preview.yml`) only publish OTA updates for this same reason: a fresh per-PR dev-client APK can no longer be tracked against EAS's build history to decide when one is actually needed, and building one on every push is wasteful. When a PR's native fingerprint changes, reviewers rebuild their local dev client with `pnpm --filter @t3tools/mobile eas:android:preview:dev` (still an EAS cloud build; this is a manual, infrequent developer action, not CI).
-
-Required repository configuration:
-
-- Secret `EXPO_TOKEN`
-- Variables `EAS_PROJECT_ID` and `EAS_OWNER`
-
-The EAS `production` environment must contain the public mobile build configuration used by the app. Manual runs of `.github/workflows/s5-mobile-eas-production.yml` are recovery controls and require an explicit mobile version.
+- Signing is optional and auto-detected: Apple secrets sign the DMG. The Android APK is always signed, and its build fails if the signing secret is missing.
 
 ## Pull request macOS previews
 
@@ -98,9 +75,8 @@ when the label is removed by hand before a build consumed it, and never checks o
 
 ## Mobile signing
 
-Android APK signing uses the credentials EAS manages for the configured project (see
-`eas.json`, `credentialsSource` defaults to `remote`). No Android secrets are stored in this
-repository.
+The Nitro APK is signed with the keystore in the `ANDROID_DEBUG_KEYSTORE_BASE64` repository secret.
+Changing it stops installed apps from updating.
 
 ## T3 Connect relay deployment
 
@@ -393,7 +369,7 @@ Notes:
    - preflight passes
    - release quality checks pass
    - `build_bundle` and all platform builds pass
-   - `mobile` and `server` jobs pass so the release carries mobile and server assets
+   - `mobile_nitro` and `server` jobs pass so the release carries mobile and server assets
    - release job uploads expected files
 6. Smoke test downloaded artifacts.
 
