@@ -95,8 +95,9 @@ These are the things a sync must never regress. Grep for them after a merge:
 Upstream's workflows are kept exactly as upstream ships them and are disabled on
 the fork (`gh workflow disable`), so a sync never conflicts in `.github/`. The
 fork's own pipelines are separate files: `s5-ci.yml`, `s5-release.yml`,
-`s5-deploy-relay.yml`, `s5-deploy-web.yml`, `s5-mobile-eas-production.yml`, and
-`s5-mobile-eas-preview.yml`. Take upstream's side for every conflict in an
+`s5-deploy-relay.yml`, `s5-deploy-web.yml`, and `s5-mobile-nitro-android.yml`.
+The fork ships only the Nitro mobile app: `apps/mobile` stays as upstream has it,
+but no fork workflow builds or updates it. Take upstream's side for every conflict in an
 upstream workflow, and port a change the fork wants into its `s5-*` copy. A new
 upstream workflow that runs on push or pull requests needs disabling once.
 The fork's release runbook is [s5-release.md](./s5-release.md).
