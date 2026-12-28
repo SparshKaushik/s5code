@@ -261,6 +261,32 @@ function warnBarrelImports(): void {
   console.log(hits);
 }
 
+// Clean auto-merges can repeat an import both sides added (e.g. `ChildProcess` in
+// DesktopUpdates.ts), which fails to parse. Drop exact repeats of single-line imports.
+function dedupeMergedImports(): void {
+  const merged = gitRun(["diff", "--cached", "--name-only", "--diff-filter=M", "HEAD"])
+    .stdout.split("\n")
+    .filter((filePath) => /\.(c|m)?tsx?$/.test(filePath) && NodeFS.existsSync(filePath));
+  const deduped: Array<string> = [];
+  for (const filePath of merged) {
+    const lines = NodeFS.readFileSync(filePath, "utf8").split("\n");
+    const seen = new Set<string>();
+    const kept = lines.filter((line) => {
+      if (!/^import .* from ["'][^"']+["'];?$/.test(line)) return true;
+      if (seen.has(line)) return false;
+      seen.add(line);
+      return true;
+    });
+    if (kept.length === lines.length) continue;
+    NodeFS.writeFileSync(filePath, kept.join("\n"));
+    git(["add", filePath]);
+    deduped.push(filePath);
+  }
+  if (deduped.length === 0) return;
+  console.log("\n=== Removed duplicate imports from auto-merged files ===");
+  for (const filePath of deduped) console.log(`  ${filePath}`);
+}
+
 // Upstream can add new files under an intentionally deleted path (e.g. telemetry UI); drop them too
 // and name what still imports them, since those importers need a manual edit.
 function removeUpstreamAddedDeletions(baseRef: string): Array<string> {
@@ -371,6 +397,7 @@ function main(): void {
   warnNodeSqliteUsage();
   warnBarrelImports();
   removeUpstreamAddedDeletions(baseRef);
+  dedupeMergedImports();
 
   if (merge.status === 0) {
     console.log("Clean merge with 0 conflicts!");
