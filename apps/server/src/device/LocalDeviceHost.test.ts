@@ -1,15 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -50,6 +53,9 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     cleanup: Effect.void,
     spawnedEnvironments: [] as Array<ChildProcess.CommandOptions["env"]>,
     spawnedArgs: [] as Array<ReadonlyArray<unknown>>,
+    spawnedPids: yield* Queue.unbounded<number>(),
+    killedPids: [] as Array<number>,
+    cpuSecondsAt: (_nowSeconds: number) => 0,
   };
   const daemonStopRequested = yield* Deferred.make<ReadonlyArray<string>>();
   const stateDir = agentDeviceStateDir(path, path.join(baseDir, "userdata"));
@@ -77,38 +83,49 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,
       ChildProcessSpawner.make((command) =>
-        Effect.addFinalizer(() => hub.cleanup).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (command._tag !== "StandardCommand") return;
-              hub.spawnedArgs.push(command.args);
-              hub.spawnedEnvironments.push(command.options.env);
-            }),
-          ),
-          Effect.as(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(123),
-              stdout: Stream.empty,
-              stderr: Stream.empty,
-              all: Stream.encodeText(
-                Stream.make("  Local:   http://localhost:1/?token=hub-token\n"),
-              ),
-              exitCode: Effect.never,
-              exitStatus: Effect.never,
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          ),
-        ),
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => hub.cleanup);
+          if (command._tag === "StandardCommand") {
+            hub.spawnedArgs.push(command.args);
+            hub.spawnedEnvironments.push(command.options.env);
+          }
+          const pid = 122 + hub.spawnedArgs.length;
+          const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+          yield* Queue.offer(hub.spawnedPids, pid);
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(pid),
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.encodeText(Stream.make("  Local:   http://localhost:1/?token=hub-token\n")),
+            exitCode: Deferred.await(exit),
+            exitStatus: Effect.never,
+            isRunning: Effect.map(Deferred.isDone(exit), (exited) => !exited),
+            // Like a stuck event loop, only SIGKILL ends it.
+            kill: (options) =>
+              options?.forceKillAfter === undefined
+                ? Effect.never
+                : Effect.suspend(() => {
+                    hub.killedPids.push(pid);
+                    return Deferred.succeed(exit, ChildProcessSpawner.ExitCode(137));
+                  }),
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.succeed(Effect.void),
+          });
+        }),
       ),
     ),
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (input) => {
         runs.push(input);
+        if (input.command === "ps" && input.args.includes("time=")) {
+          return Effect.map(Clock.currentTimeMillis, (now) => {
+            const seconds = hub.cpuSecondsAt(now / 1_000);
+            const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+            return processOutput(0, `  ${clock}.00\n`);
+          });
+        }
         return input.args.includes("devices")
           ? startup(stateDir)
           : input.args.includes("daemon")
@@ -244,6 +261,22 @@ describe("AgentDevice startup", () => {
         path.join(baseDir, "userdata", "device", "hub"),
       );
       expect((yield* host.current)?.hub.token).toBe("hub-token");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // regression: an unused hub spun a full core for days until someone killed it by hand
+  it.effect("replaces a hub stuck using a full core but not one that is briefly busy", () =>
+    Effect.gen(function* () {
+      const { hub } = yield* agentFixture(() => Effect.succeed(processOutput(0)));
+      const stuckPid = yield* Queue.take(hub.spawnedPids);
+      // Busy for 8 minutes, idle until minute 30, then stuck.
+      hub.cpuSecondsAt = (now) => Math.min(now, 8 * 60) + Math.max(0, now - 30 * 60);
+      yield* TestClock.adjust("39 minutes");
+      expect(hub.killedPids).toEqual([]);
+
+      yield* TestClock.adjust("1 minute");
+      expect(hub.killedPids).toEqual([stuckPid]);
+      expect(yield* Queue.take(hub.spawnedPids)).not.toBe(stuckPid);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

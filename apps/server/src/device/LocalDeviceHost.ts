@@ -61,6 +61,9 @@ const DAEMON_READY_TIMEOUT_MS = 30_000;
 const DAEMON_POLL_MS = 100;
 const HUB_RESTART_STABLE_UPTIME_MS = 60_000;
 const HUB_RESTART_MAX_DELAY_MS = 30_000;
+const HUB_CPU_SAMPLE_INTERVAL = Duration.minutes(1);
+const HUB_RUNAWAY_CORE_SHARE = 0.9;
+const HUB_RUNAWAY_SAMPLES = 10;
 
 // Persist hub state so restarts without finalizers can clean up orphaned loopback listeners.
 const HubStateFile = Schema.Struct({
@@ -92,6 +95,17 @@ const decodeAgentDeviceFailure = Schema.decodeUnknownOption(
     }),
   ),
 );
+
+/**
+ * Whole seconds in a `ps -o time=` value: `[[dd-]hh:]mm:ss`, or on macOS `mm:ss.cc` with unbounded
+ * minutes and the locale's decimal separator.
+ */
+const parsePsCpuSeconds = (output: string): number | undefined => {
+  const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)(?:[^\d:]\d+)?$/.exec(output.trim());
+  if (!match) return undefined;
+  const [, days = "0", hours = "0", minutes, seconds] = match;
+  return Number(days) * 86_400 + Number(hours) * 3_600 + Number(minutes) * 60 + Number(seconds);
+};
 
 interface HubProcess {
   readonly nodePath: string;
@@ -546,6 +560,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         emulatorStamp: stamp,
       };
       yield* recordHub(hub, hubTool);
+      yield* Effect.forkIn(stopRunawayHub(child).pipe(Effect.ignoreCause), scope);
       yield* Effect.logInfo("Device hub started", { pid: Number(child.pid), port });
       return hub;
     }).pipe(Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)));
@@ -574,6 +589,46 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       }),
       Effect.ignoreCause,
     );
+
+  const hubCpuSeconds = (pid: number) =>
+    runner
+      .run({
+        command: "ps",
+        args: ["-o", "time=", "-p", String(pid)],
+        timeout: Duration.seconds(5),
+        timeoutBehavior: "timedOutResult",
+      })
+      .pipe(
+        Effect.map((result) => parsePsCpuSeconds(result.stdout)),
+        Effect.orElseSucceed(() => undefined),
+      );
+
+  // The hub only relays device streams, so a full core for minutes means it is stuck in a loop.
+  // Ending it hands over to superviseHub, which starts a replacement.
+  const stopRunawayHub = Effect.fnUntraced(function* (
+    child: ChildProcessSpawner.ChildProcessHandle,
+  ) {
+    if (hostPlatform === "win32") return;
+    const pid = Number(child.pid);
+    let busySamples = 0;
+    let previous = { cpuSeconds: yield* hubCpuSeconds(pid), at: yield* Clock.currentTimeMillis };
+    while (true) {
+      yield* Effect.sleep(HUB_CPU_SAMPLE_INTERVAL);
+      if (!(yield* child.isRunning)) return;
+      const next = { cpuSeconds: yield* hubCpuSeconds(pid), at: yield* Clock.currentTimeMillis };
+      const busy =
+        previous.cpuSeconds !== undefined &&
+        next.cpuSeconds !== undefined &&
+        next.cpuSeconds - previous.cpuSeconds >=
+          ((next.at - previous.at) / 1_000) * HUB_RUNAWAY_CORE_SHARE;
+      busySamples = busy ? busySamples + 1 : 0;
+      previous = next;
+      if (busySamples < HUB_RUNAWAY_SAMPLES) continue;
+      yield* Effect.logWarning("Device hub is stuck using a full CPU core; stopping it", { pid });
+      // A stuck event loop never runs the hub's own SIGTERM handler.
+      return yield* child.kill({ forceKillAfter: Duration.seconds(5) });
+    }
+  });
 
   // Waits for the hub's lifetime and re-forks on restart; a span would nest across restarts.
   const superviseHub: (hub: HubProcess, hubTool: DeviceToolPaths) => Effect.Effect<void> =
