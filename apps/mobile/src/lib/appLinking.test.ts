@@ -57,7 +57,43 @@ describe("consumeInitialAppURL", () => {
     expect(consumeNativeLaunchIntent).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves non-Android, dev-client, and expo-sharing launch URLs untouched", async () => {
+  it("does not reopen a handled iOS launch URL after a JS reload", async () => {
+    let launchUrl: string | null = "s5code://threads/env-1/launch-thread";
+    const read = () =>
+      consumeInitialAppURL({
+        getInitialURL: async () => launchUrl,
+        consumeNativeLaunchIntent: async () => {
+          launchUrl = null;
+          return true;
+        },
+        cloudConfigured: true,
+        isAndroid: false,
+      });
+
+    await expect(read()).resolves.toBe("s5code://threads/env-1/launch-thread");
+    await expect(read()).resolves.toBeNull();
+  });
+
+  it("drops an iOS launch URL that an earlier JS instance consumed", async () => {
+    const url = "s5code://threads/env-1/launch-thread";
+    let consumedUrl: string | null = null;
+    const read = () =>
+      consumeInitialAppURL({
+        getInitialURL: async () => url,
+        consumeNativeLaunchIntent: (launchUrl) => {
+          if (consumedUrl === launchUrl) return false;
+          consumedUrl = launchUrl;
+          return true;
+        },
+        cloudConfigured: true,
+        isAndroid: false,
+      });
+
+    await expect(read()).resolves.toBe(url);
+    await expect(read()).resolves.toBeNull();
+  });
+
+  it("leaves dev-client and expo-sharing launch URLs untouched", async () => {
     const clearInitialURL = vi.fn();
     const consumeNativeLaunchIntent = vi.fn(async () => true);
 
@@ -81,16 +117,6 @@ describe("consumeInitialAppURL", () => {
         isAndroid: true,
       }),
     ).resolves.toBe("s5code://expo-sharing/anything");
-
-    await expect(
-      consumeInitialAppURL({
-        getInitialURL: async () => "s5code://threads/env-1/thread-1",
-        clearInitialURL,
-        consumeNativeLaunchIntent,
-        cloudConfigured: true,
-        isAndroid: false,
-      }),
-    ).resolves.toBe("s5code://threads/env-1/thread-1");
 
     expect(clearInitialURL).not.toHaveBeenCalled();
     expect(consumeNativeLaunchIntent).not.toHaveBeenCalled();
@@ -146,12 +172,12 @@ describe("takeCachedAndroidNotificationPath", () => {
   });
 
   it("leaves other cached links and a newer cached tap alone", () => {
-    const other = cachedLinking("t3code://pair?pairingUrl=x");
+    const other = cachedLinking("s5code://pair?pairingUrl=x");
     expect(takeCachedAndroidNotificationPath(other)).toBeUndefined();
 
-    const newer = cachedLinking("t3code://threads/env-1/thread-2");
+    const newer = cachedLinking("s5code://threads/env-1/thread-2");
     expect(
-      takeCachedAndroidNotificationPath(newer, "t3code://threads/env-1/thread-1"),
+      takeCachedAndroidNotificationPath(newer, "s5code://threads/env-1/thread-1"),
     ).toBeUndefined();
     expect(other.clearInitialURL).not.toHaveBeenCalled();
     expect(newer.clearInitialURL).not.toHaveBeenCalled();

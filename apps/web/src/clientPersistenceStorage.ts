@@ -1,4 +1,5 @@
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import { PersistedSavedClientSettings } from "@t3tools/shared/clientSettingsFile";
 import { PersistedClientSettings } from "@t3tools/shared/s5SettingsKeys";
 
 import { getLocalStorageItem, setLocalStorageItem } from "./hooks/useLocalStorage";
@@ -14,7 +15,7 @@ export function readBrowserClientSettings(): ClientSettings | null {
     return null;
   }
 
-  return getLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, PersistedClientSettings);
+  return getLocalStorageItem(CLIENT_SETTINGS_STORAGE_KEY, PersistedSavedClientSettings);
 }
 
 export function writeBrowserClientSettings(settings: ClientSettings): void {

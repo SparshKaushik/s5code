@@ -68,6 +68,10 @@ Story suites (`stories/*.story.ts`) boot the real relay runtime (`src/runtime.ts
 `HookInboxStore`, faking only external boundaries (`IdentityProvider`, Cloudflare,
 APNs/FCM/T3 Chat HTTP).
 
+Use your own user, never the one the deploy workflow uses: a tunnel your run leaves behind counts
+against that user's limit and can block deploys. Local runs all link the same environment, so run one
+at a time per user and stage.
+
 Before considering a change complete, run the repository-wide checks from the root:
 
 ```sh

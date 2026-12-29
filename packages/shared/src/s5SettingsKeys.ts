@@ -27,19 +27,23 @@ export function adoptS5ServerSettingsKeys(raw: string): string {
   }
 }
 
+/** Reads `schema` from persisted client settings, accepting the pre-rename gateway tag key. */
+export const withS5ClientSettingsKeys = (schema: typeof ClientSettingsSchema) =>
+  Schema.Unknown.pipe(
+    Schema.decodeTo(
+      schema,
+      SchemaTransformation.transform({
+        // `schema` validates the result.
+        decode: (document) =>
+          renameKey(
+            document,
+            "usageModelAliases",
+            "usageModelTags",
+          ) as typeof ClientSettingsSchema.Encoded,
+        encode: (settings) => settings,
+      }),
+    ),
+  );
+
 /** Client settings as persisted, accepting the pre-rename gateway tag key. */
-export const PersistedClientSettings = Schema.Unknown.pipe(
-  Schema.decodeTo(
-    ClientSettingsSchema,
-    SchemaTransformation.transform({
-      // ClientSettingsSchema validates the result.
-      decode: (document) =>
-        renameKey(
-          document,
-          "usageModelAliases",
-          "usageModelTags",
-        ) as typeof ClientSettingsSchema.Encoded,
-      encode: (settings) => settings,
-    }),
-  ),
-);
+export const PersistedClientSettings = withS5ClientSettingsKeys(ClientSettingsSchema);
