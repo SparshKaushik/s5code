@@ -189,7 +189,11 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   for (const line of added.split("\n")) {
     if (line.startsWith("+++ b/")) file = line.slice(6);
     else if (!line.startsWith("+")) continue;
-    else if (/\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line)) {
+    else if (
+      /\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line) ||
+      // Bare home folder names, e.g. `join(homeDirectory, ".t3")` in code or test fixtures.
+      /["'`]\.t3["'`]/.test(line)
+    ) {
       hits.push(`  ${file}: ${line.slice(1).trim()}`);
     } else if (
       /\bt3(code|nitro)(-dev)?:\/\//.test(line) &&
