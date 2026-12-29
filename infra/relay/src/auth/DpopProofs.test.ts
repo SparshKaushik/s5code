@@ -71,7 +71,7 @@ describe("DpopProofReplay", () => {
           thumbprint: "thumbprint",
           jti: "jti",
           iat: 1_771_000_000,
-          expiresAt: "2026-05-25T12:00:00.000Z",
+          expiresAt: "2026-05-25T12:01:00.000Z",
         },
       ]);
     }).pipe(
@@ -100,9 +100,9 @@ describe("DpopProofReplay", () => {
     return Effect.gen(function* () {
       const replay = yield* DpopProofs.DpopProofReplay;
       yield* replay.pruneExpired;
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 60 }));
       expect(conditions.map((condition) => new PgDialect().sqlToQuery(condition))).toEqual([
-        { sql: '"relay_dpop_proofs"."expires_at" < $1', params: [now] },
+        { sql: '"relay_dpop_proofs"."expires_at" < $1', params: [before] },
       ]);
     }).pipe(
       Effect.provide(

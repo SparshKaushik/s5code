@@ -74,7 +74,7 @@ function shortenTraceId(traceId: string): string {
   return `${traceId.slice(0, 18)}...${traceId.slice(-10)}`;
 }
 
-export function StatBlock({
+function StatBlock({
   label,
   value,
   tooltip,

@@ -1721,6 +1721,7 @@ it.live.each([
 
 // Pings over one plain and one compressed socket each time it reads a line.
 const PING_CLIENT = `
+import { WebSocket } from "@effect/platform-node/NodeWS";
 const open = (perMessageDeflate) => new Promise((resolve, reject) => {
   const socket = new WebSocket(process.argv[1], { perMessageDeflate });
   socket.once("open", () => resolve(socket));

@@ -266,7 +266,8 @@ function warnBarrelImports(): void {
 }
 
 // Clean auto-merges can repeat an import both sides added (e.g. `ChildProcess` in
-// DesktopUpdates.ts), which fails to parse. Drop exact repeats of single-line imports.
+// DesktopUpdates.ts), which fails to parse. Drop exact repeats of single-line imports
+// in the header only: tests embed child scripts whose own imports live in template strings.
 function dedupeMergedImports(): void {
   const merged = gitRun(["diff", "--cached", "--name-only", "--diff-filter=M", "HEAD"])
     .stdout.split("\n")
@@ -274,9 +275,11 @@ function dedupeMergedImports(): void {
   const deduped: Array<string> = [];
   for (const filePath of merged) {
     const lines = NodeFS.readFileSync(filePath, "utf8").split("\n");
+    const firstTemplate = lines.findIndex((line) => line.includes("`"));
+    const headerEnd = firstTemplate === -1 ? lines.length : firstTemplate;
     const seen = new Set<string>();
-    const kept = lines.filter((line) => {
-      if (!/^import .* from ["'][^"']+["'];?$/.test(line)) return true;
+    const kept = lines.filter((line, index) => {
+      if (index >= headerEnd || !/^import .* from ["'][^"']+["'];?$/.test(line)) return true;
       if (seen.has(line)) return false;
       seen.add(line);
       return true;

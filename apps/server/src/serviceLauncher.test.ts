@@ -511,6 +511,7 @@ process.exit(0);
           path,
           versionDir(version),
           `
+import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./started", import.meta.url), "");
 process.exit(0);
 `,
@@ -558,6 +559,7 @@ process.exit(0);
         path,
         versionDir,
         `
+import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./started", import.meta.url), "");
 process.exit(0);
 `,
@@ -1635,6 +1637,7 @@ require("node:fs").copyFileSync(source, destination);
         yield* fs.writeFileString(path.join(retained, "database"), "previous rollback");
         const encoded = JSON.stringify({ databasePath, replyPath, trialMarker });
         const childSource = `
+import { writeFileSync } from "node:fs";
 const paths = ${encoded};
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 if (context.update?.status === "pending") {
@@ -1720,6 +1723,7 @@ if (context.update?.status === "pending") {
       yield* fs.writeFileString(databasePath, "database");
       const encoded = JSON.stringify({ statePath, restartPending, databasePath, replyPath });
       const childSource = `
+import { writeFileSync } from "node:fs";
 const paths = ${encoded};
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 if (context.update === undefined) {
