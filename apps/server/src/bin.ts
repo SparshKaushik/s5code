@@ -3,8 +3,6 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 
-import { isEntrypoint } from "./entrypoint.ts";
-
 // Bun has no `node:sea`; a static import would kill the compiled server binary at startup.
 const NodeSea = process.getBuiltinModule?.("node:sea") as typeof import("node:sea") | undefined;
 
@@ -47,13 +45,7 @@ async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
 
 function ignoreOutputError(): void {}
 
-if (
-  isEntrypoint({
-    moduleUrl: import.meta.url,
-    entryPath: process.argv[1],
-    runtimeMain: import.meta.main,
-  })
-) {
+if (import.meta.main) {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- The bootstrap runs before the CLI runtime.
   if (process.platform === "linux") {
     // Write /proc/self/comm instead of setting process.title so /proc/self/cmdline and
