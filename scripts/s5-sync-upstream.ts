@@ -245,6 +245,39 @@ function warnNodeSqliteUsage(): void {
 }
 
 // Upstream removed the contracts barrel and bans Effect barrel imports; S5-only files miss that codemod.
+// Client analytics IDs and socket params can arrive in clean auto-merges (e.g. the mobile
+// analytics device ID and `appendClientAnalyticsParams` in client-runtime), so S5's
+// zero-telemetry stance needs a look even where nothing conflicted.
+function warnClientAnalytics(): void {
+  const added = gitRun([
+    "diff",
+    "--cached",
+    "-U0",
+    "--no-color",
+    "HEAD",
+    "--",
+    "apps",
+    "packages",
+    ":!*.md",
+  ]).stdout;
+  let file = "";
+  const hits: Array<string> = [];
+  for (const line of added.split("\n")) {
+    if (line.startsWith("+++ b/")) file = line.slice(6);
+    else if (
+      line.startsWith("+") &&
+      /\b(\w*AnalyticsDeviceId|ANALYTICS_DEVICE_ID_KEY|\w*ClientAnalyticsParams|hashTelemetryId)\b/.test(
+        line,
+      )
+    ) {
+      hits.push(`  ${file}: ${line.slice(1).trim()}`);
+    }
+  }
+  if (hits.length === 0) return;
+  console.log("\n=== Upstream client analytics IDs/params (remove; S5 sends no telemetry) ===");
+  console.log(hits.join("\n"));
+}
+
 function warnBarrelImports(): void {
   const hits = gitRun([
     "grep",
@@ -403,6 +436,7 @@ function main(): void {
   warnUpstreamT3HomePaths(baseRef);
   warnNodeSqliteUsage();
   warnBarrelImports();
+  warnClientAnalytics();
   removeUpstreamAddedDeletions(baseRef);
   dedupeMergedImports();
 

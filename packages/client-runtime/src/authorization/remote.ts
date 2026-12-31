@@ -91,6 +91,10 @@ export const exchangeRemoteDpopAccessToken = Effect.fn(
   readonly credential: string;
   /** An access token renews its own session on hosts that advertise `accessTokenRenewal`. */
   readonly credentialType?: typeof AuthEnvironmentBootstrapTokenType | typeof AuthAccessTokenType;
+  /** The account sign-in a new T3 Connect session comes from. */
+  readonly accountSession?: string;
+  /** Proves that sign-in is live. Only for renewing a T3 Connect session, and only over HTTPS. */
+  readonly accountToken?: string;
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope>;
   readonly clientMetadata?: AuthClientPresentationMetadata;
   readonly dpopProof: string;
@@ -107,6 +111,8 @@ export const exchangeRemoteDpopAccessToken = Effect.fn(
         subject_token: input.credential,
         subject_token_type: input.credentialType ?? AuthEnvironmentBootstrapTokenType,
         requested_token_type: AuthAccessTokenType,
+        ...(input.accountSession === undefined ? {} : { account_session: input.accountSession }),
+        ...(input.accountToken === undefined ? {} : { account_token: input.accountToken }),
         ...(input.scopes ? { scope: encodeOAuthScope(input.scopes) } : {}),
         ...clientMetadataTokenExchangeFields(input.clientMetadata),
       },
@@ -268,6 +274,47 @@ export const resolveDirectBearerWebSocketConnection = Effect.fn(
   };
 });
 
+/** The HTTP request a server sees for an upgrade, which is what a DPoP proof signs. */
+const upgradeRequestUrl = (url: URL) =>
+  `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname}`;
+
+/** Where a direct socket opens, without any credential. */
+export const directWebSocketUrl = (input: {
+  readonly wsBaseUrl: string;
+  readonly clientMetadata?: AuthClientPresentationMetadata;
+}) =>
+  Effect.sync(() => {
+    const url = rpcSocketUrl(input.wsBaseUrl);
+    appendClientConnectionParams(url, input.clientMetadata, "direct");
+    return url;
+  });
+
+/**
+ * Where the socket can set headers, a DPoP client authenticates the upgrade as
+ * it does any HTTP request, without waiting for a ticket.
+ */
+export const resolveDirectDpopWebSocketConnection = Effect.fn(
+  "clientRuntime.authorization.resolveDirectDpopWebSocketConnection",
+)(function* <E>(input: {
+  readonly url: URL;
+  readonly accessToken: string;
+  readonly createProof: (input: {
+    readonly method: "GET";
+    readonly url: string;
+    readonly accessToken: string;
+  }) => Effect.Effect<string, E>;
+}) {
+  const upgradeProof = yield* input.createProof({
+    method: "GET",
+    url: upgradeRequestUrl(input.url),
+    accessToken: input.accessToken,
+  });
+  return {
+    socketUrl: input.url.toString(),
+    socketHeaders: { authorization: `DPoP ${input.accessToken}`, dpop: upgradeProof },
+  };
+});
+
 export const resolveRemoteWebSocketConnectionUrl = Effect.fn(
   "clientRuntime.authorization.resolveRemoteWebSocketConnectionUrl",
 )(function* (input: {
@@ -333,7 +380,7 @@ export const resolveRemoteDpopWebSocketConnectionUrl = Effect.fn(
   const url = rpcSocketUrl(input.wsBaseUrl);
   const upgradeProof = yield* input.createProof({
     method: "GET",
-    url: `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}${url.pathname}`,
+    url: upgradeRequestUrl(url),
     accessToken: Redacted.value(issued.ticket),
   });
   url.searchParams.set("wsTicket", Redacted.value(issued.ticket));
