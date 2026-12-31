@@ -236,6 +236,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       return {} as Electron.BrowserWindow;
     }),
     activate: Effect.void,
+    activateForCapture: Effect.void,
     createMainIfBackendReady: Effect.void,
     showConnectingSplash: Effect.void,
     handleBackendReady: () => Effect.void,
@@ -246,6 +247,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     allowThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.void,
     threadPopout: () => Effect.succeedNone,
+    workingThreadPopout: Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
     syncAppearance: Effect.void,
     prepareCaptureReveal: Effect.void,

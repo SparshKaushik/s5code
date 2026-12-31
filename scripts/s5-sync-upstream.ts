@@ -266,7 +266,8 @@ function warnClientAnalytics(): void {
     if (line.startsWith("+++ b/")) file = line.slice(6);
     else if (
       line.startsWith("+") &&
-      /\b(\w*AnalyticsDeviceId|ANALYTICS_DEVICE_ID_KEY|\w*ClientAnalyticsParams|hashTelemetryId)\b/.test(
+      // makeTestAnalytics marks upstream tests that await analytics events S5 never sends.
+      /\b(\w*AnalyticsDevice(Id)?|ANALYTICS_DEVICE_ID_KEY|\w*ClientAnalyticsParams|hashTelemetryId|makeTestAnalytics)\b/.test(
         line,
       )
     ) {
@@ -274,7 +275,7 @@ function warnClientAnalytics(): void {
     }
   }
   if (hits.length === 0) return;
-  console.log("\n=== Upstream client analytics IDs/params (remove; S5 sends no telemetry) ===");
+  console.log("\n=== Upstream analytics IDs/params/tests (remove; S5 sends no telemetry) ===");
   console.log(hits.join("\n"));
 }
 
