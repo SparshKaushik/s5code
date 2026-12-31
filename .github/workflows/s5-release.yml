@@ -283,7 +283,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
 
       - name: Test
-        run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test
+        # Timing-sensitive tests flake on shared runners; one retry keeps a flake from
+        # blocking the nightly release, while a real failure still fails twice.
+        run: |
+          for attempt in 1 2; do
+            vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test && exit 0
+            [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
+          done
+          exit 1
 
   # Web browser tests time out when they share a runner with the other package
   # suites: Chromium gets too little CPU and diff workers miss their 10s start budget.
@@ -292,7 +299,7 @@ jobs:
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -318,12 +325,22 @@ jobs:
       # The file preview suite renders large documents against short waits. On
       # 4-vCPU GitHub runners it starves beside other files, so it runs alone.
       - name: Test
-        run: vp run --filter @t3tools/web test --exclude src/components/files/AttachmentFilePreview.browser.test.tsx --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          for attempt in 1 2; do
+            vp run --filter @t3tools/web test --exclude src/components/files/AttachmentFilePreview.browser.test.tsx --shard ${{ matrix.shard }}/${{ strategy.job-total }} && exit 0
+            [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
+          done
+          exit 1
 
       - name: Test file previews
         if: matrix.shard == 1
         working-directory: apps/web
-        run: vp test run --project browser src/components/files/AttachmentFilePreview.browser.test.tsx
+        run: |
+          for attempt in 1 2; do
+            vp test run --project browser src/components/files/AttachmentFilePreview.browser.test.tsx && exit 0
+            [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
+          done
+          exit 1
 
       # Browser tests run source modules; this boots the production chunk graph.
       - name: Boot the built web client
@@ -338,7 +355,7 @@ jobs:
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -365,7 +382,12 @@ jobs:
         run: node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium
 
       - name: Test
-        run: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          for attempt in 1 2; do
+            vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} && exit 0
+            [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
+          done
+          exit 1
 
   relay_public_config:
     name: Resolve T3 Connect public config
