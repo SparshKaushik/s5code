@@ -39,6 +39,7 @@
     "./git": "./src/git.ts",
     "./sourceControl": "./src/sourceControl.ts",
     "./logging": "./src/logging.ts",
+    "./releaseResource": "./src/releaseResource.ts",
     "./routineSpan": "./src/routineSpan.ts",
     "./observability": "./src/observability.ts",
     "./otelEnvironment": "./src/otelEnvironment.ts",

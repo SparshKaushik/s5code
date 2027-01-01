@@ -192,7 +192,9 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
     else if (
       /\.t3\/(ssh-launch|userdata|worktrees|runtime)\b/.test(line) ||
       // Bare home folder names, e.g. `join(homeDirectory, ".t3")` in code or test fixtures.
-      /["'`]\.t3["'`]/.test(line)
+      /["'`]\.t3["'`]/.test(line) ||
+      // Upstream's desktop userData folder; S5's is `s5code` (DesktopUserData.ts).
+      /\bt3code-v2\b/.test(line)
     ) {
       hits.push(`  ${file}: ${line.slice(1).trim()}`);
     } else if (
