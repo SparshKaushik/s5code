@@ -258,7 +258,7 @@ jobs:
     needs: [preflight]
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -287,7 +287,16 @@ jobs:
         # blocking the nightly release, while a real failure still fails twice.
         run: |
           for attempt in 1 2; do
-            vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' test && exit 0
+            vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' --filter '!@t3tools/client-runtime' test && exit 0
+            [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
+          done
+          exit 1
+
+      # The routing benchmark's 5s budget is too tight beside three other suites.
+      - name: Test client runtime
+        run: |
+          for attempt in 1 2; do
+            vp run --filter @t3tools/client-runtime test && exit 0
             [[ $attempt == 1 ]] && echo "::warning::Tests failed; retrying once."
           done
           exit 1
