@@ -186,6 +186,7 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   const hits: Array<string> = [];
   const schemes: Array<string> = [];
   const appIds: Array<string> = [];
+  const hostedLinks: Array<string> = [];
   for (const line of added.split("\n")) {
     if (line.startsWith("+++ b/")) file = line.slice(6);
     else if (!line.startsWith("+")) continue;
@@ -205,6 +206,8 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
       schemes.push(`  ${file}: ${line.slice(1).trim()}`);
     } else if (/\bcom\.t3tools\.t3code\b/.test(line)) {
       appIds.push(`  ${file}: ${line.slice(1).trim()}`);
+    } else if (/\.test\.tsx?$/.test(file) && /app\.t3\.codes\/threads\//.test(line)) {
+      hostedLinks.push(`  ${file}: ${line.slice(1).trim()}`);
     }
   }
   if (hits.length > 0) {
@@ -220,6 +223,13 @@ function warnUpstreamT3HomePaths(baseRef: string): void {
   if (appIds.length > 0) {
     console.log("\n=== New upstream com.t3tools.t3code IDs (S5 uses club.touchtech.s5code*) ===");
     console.log(appIds.join("\n"));
+  }
+  // DEFAULT_HOSTED_APP_URL is app.s5code.touchtech.club, so upstream thread-link fixtures never match.
+  if (hostedLinks.length > 0) {
+    console.log(
+      "\n=== New upstream app.t3.codes thread links in tests (use app.s5code.touchtech.club) ===",
+    );
+    console.log(hostedLinks.join("\n"));
   }
 }
 
