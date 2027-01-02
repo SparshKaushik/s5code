@@ -1,0 +1,23 @@
+name: S5 Release retry
+
+# GitHub-side failures (no macOS runner, a git fetch cut off) fail a release that
+# would pass as-is. Re-run the failed jobs once; a second failure is left for a human.
+on:
+  workflow_run:
+    workflows: [S5 Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Re-run failed release jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"

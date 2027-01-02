@@ -46,8 +46,12 @@ jobs:
     name: Resolve release commit
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
+      ci_passed: ${{ steps.ci.outputs.passed }}
       nightly_version: ${{ steps.resolve.outputs.nightly_version }}
       has_changes: ${{ steps.resolve.outputs.has_changes }}
     steps:
@@ -91,6 +95,29 @@ jobs:
             } else {
               core.setOutput('ref', context.sha);
             }
+
+      # main only moves after S5 CI passes, so re-running the suite here only adds chances
+      # for a timing-sensitive test to block a verified commit. Unverified commits still test.
+      - id: ci
+        name: Check S5 CI on the release commit
+        uses: actions/github-script@v8
+        env:
+          REF: ${{ steps.resolve.outputs.ref }}
+        with:
+          script: |
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: 's5-ci.yml',
+              head_sha: process.env.REF,
+              status: 'success',
+              per_page: 1,
+            });
+            const passed = data.total_count > 0;
+            core.setOutput('passed', String(passed));
+            core.notice(passed
+              ? `S5 CI passed on ${process.env.REF}; release test jobs are skipped.`
+              : `S5 CI has not passed on ${process.env.REF}; release test jobs run.`);
 
   preflight:
     name: Preflight
@@ -255,8 +282,8 @@ jobs:
   # shards as CI (test, test_web, test_server in s5-ci.yml). Keep the two in sync.
   test:
     name: Release tests
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    needs: [resolve_commit, preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.resolve_commit.outputs.ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -310,8 +337,8 @@ jobs:
   # suites: Chromium gets too little CPU and diff workers miss their 10s start budget.
   test_web:
     name: Release web tests ${{ matrix.shard }}
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    needs: [resolve_commit, preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.resolve_commit.outputs.ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -366,8 +393,8 @@ jobs:
   # Server test files run one at a time, so more small runners beat fewer big ones.
   test_server:
     name: Release server tests ${{ matrix.shard }}
-    needs: [preflight]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    needs: [resolve_commit, preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.resolve_commit.outputs.ci_passed != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -666,7 +693,7 @@ jobs:
     # publish job does; the desktop jobs are the fork's arm64-only set.
     needs:
       [preflight, quality, test, test_web, test_server, mobile_nitro, server, desktop_mac_arm64]
-    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.test.result == 'success' && needs.test_web.result == 'success' && needs.test_server.result == 'success' && needs.mobile_nitro.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' && needs.quality.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.test_web.result == 'success' || needs.test_web.result == 'skipped') && (needs.test_server.result == 'success' || needs.test_server.result == 'skipped') && needs.mobile_nitro.result == 'success' && needs.server.result == 'success' && needs.desktop_mac_arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
