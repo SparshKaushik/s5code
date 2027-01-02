@@ -5113,7 +5113,10 @@ export const makeWsRoute = <E, R>(
             upgrade: {
               value: Effect.map(request.upgrade, (socket) => {
                 // Not before: a refused upgrade leaves the connection to requests for other routes.
-                batchRpcFrames(NodeHttpServerRequest.toIncomingMessage(request).socket);
+                // Bun's upgrade has no Node socket, and its frames never go through `ws`.
+                if (!(request.source instanceof Request)) {
+                  batchRpcFrames(NodeHttpServerRequest.toIncomingMessage(request).socket);
+                }
                 return withSocketHeartbeat(splitFrames ? splitLargeSocketFrames(socket) : socket);
               }),
             },

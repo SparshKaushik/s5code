@@ -307,6 +307,13 @@ jobs:
           }
           NODE
 
+      # HTTP readiness alone missed v0.2.107, whose RPC socket upgrades all failed under Bun.
+      - name: Verify standalone server RPC socket
+        timeout-minutes: 3
+        run: |
+          binary=("$RUNNER_TEMP"/s5code-binary/s5code-server-*-linux-x64)
+          node scripts/smoke-standalone-rpc-socket.mjs "${binary[0]}"
+
   # Everything except `t3` (apps/server) and the web app, which has its own job
   # below. `--parallel` drops the package dependency ordering that `vp run`
   # applies by default: these `test` tasks declare no `dependsOn` and resolve
