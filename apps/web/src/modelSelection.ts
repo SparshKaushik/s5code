@@ -80,6 +80,7 @@ export interface AppModelOption {
   isLegacy?: boolean;
   notice?: string;
   isUnavailable?: boolean;
+  isHidden?: boolean;
 }
 
 function appendUnavailableDynamicModelSelection(
@@ -150,16 +151,13 @@ function applyInstanceModelPreferences(
 ): AppModelOption[] {
   const hiddenModels = new Set(preferences.hiddenModels);
   return sortModelsForProviderInstance(
-    options
-      .filter(
-        (option) => option.isCustom || !hiddenModels.has(option.slug) || option.slug === keptSlug,
-      )
-      .map((option) => {
-        const subProvider = resolveModelSubProvider(driver, option);
-        return subProvider && subProvider !== option.subProvider
-          ? { ...option, subProvider }
-          : option;
-      }),
+    options.flatMap((option) => {
+      const subProvider = resolveModelSubProvider(driver, option);
+      const resolved =
+        subProvider && subProvider !== option.subProvider ? { ...option, subProvider } : option;
+      if (option.isCustom || !hiddenModels.has(option.slug)) return [resolved];
+      return option.slug === keptSlug ? [{ ...resolved, isHidden: true }] : [];
+    }),
     { modelOrder: preferences.modelOrder },
   );
 }
