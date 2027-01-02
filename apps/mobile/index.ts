@@ -7,9 +7,7 @@ import "./src/launch-reads-entry";
 import "./src/i18n/intl-polyfills";
 import "./src/features/files/text-decoder-polyfill";
 import "./src/i18n/initializeI18n";
-// Record errors thrown while the rest of the app loads. Importing expo-observe installs its handler,
-// and only a bare import loads here (see `metro.base.js`).
-import "expo-observe";
+// Record errors thrown while the rest of the app loads.
 import "./src/features/observability/observe";
 import { runWhenFibersWait } from "@t3tools/client-runtime/platform";
 // Pin the splash screen and start storage/connection startup before evaluating App's UI graph.

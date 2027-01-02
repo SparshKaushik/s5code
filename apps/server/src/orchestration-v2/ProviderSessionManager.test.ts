@@ -3666,6 +3666,8 @@ it.effect(
           yield* Deferred.await(delivered);
           if (enabled) yield* Deferred.await(attached);
           assert.deepEqual(calls, enabled ? [laterThreadId] : []);
+          // Shutdown waits for a consuming subscriber to close.
+          yield* subscription.close;
         }).pipe(
           Effect.provide(
             layerTest({

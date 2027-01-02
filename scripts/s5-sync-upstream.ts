@@ -279,7 +279,8 @@ function warnClientAnalytics(): void {
     else if (
       line.startsWith("+") &&
       // makeTestAnalytics marks upstream tests that await analytics events S5 never sends.
-      /\b(\w*AnalyticsDevice(Id)?|ANALYTICS_DEVICE_ID_KEY|\w*ClientAnalyticsParams|hashTelemetryId|makeTestAnalytics)\b/.test(
+      // S5 mobile has no expo-observe (crash reporting); upstream imports of it fail typecheck.
+      /\b(\w*AnalyticsDevice(Id)?|ANALYTICS_DEVICE_ID_KEY|\w*ClientAnalyticsParams|hashTelemetryId|makeTestAnalytics)\b|["']expo-observe["']/.test(
         line,
       )
     ) {
